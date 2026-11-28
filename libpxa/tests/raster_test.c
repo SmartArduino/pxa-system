@@ -365,7 +365,7 @@ static void test_sprite_scaling_and_clipping(void) {
     uint8_t bytes[PXA_RASTER_DRAW_HEADER_BYTES + PXA_RASTER_SPRITE_BYTES];
     uint8_t texture[3 * 2] = {1, 2, 3, 4, 5, 6};
     uint16_t palette[256] = {0};
-    uint16_t pixels[5 * 4] = {0};
+    uint16_t pixels[8 * 4];
     pxa_raster_resources_t resources;
     pxa_raster_target_t target = {0};
     pxa_raster_draw_list_view_t list;
@@ -380,7 +380,7 @@ static void test_sprite_scaling_and_clipping(void) {
     resources.textures[0].width = 3;
     resources.textures[0].height = 2;
     target.pixels = pixels;
-    target.stride_pixels = 5;
+    target.stride_pixels = 8;
     target.width = 5;
     target.height = 4;
     begin_list(bytes, 0, 1, 2, sizeof(bytes));
@@ -395,13 +395,26 @@ static void test_sprite_scaling_and_clipping(void) {
     put_u16(record + 22, 2);
     assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target,
                                          &resources, &list) == PXA_STATUS_OK);
-    pxa_raster_execute_draw_list(bytes, &list, &target, &resources, NULL);
-    for (y = 0; y < target.height; ++y) {
-        const uint32_t source_y = (y + 1u) * 2u / 6u;
-        for (x = 0; x < target.width; ++x) {
-            const uint32_t source_x = (x + 2u) * 3u / 9u;
-            const uint8_t texel = texture[source_y * 3u + source_x];
-            assert(pixels[y * target.stride_pixels + x] == palette[texel]);
+    for (unsigned split = 0; split < target.height; ++split) {
+        memset(pixels, 0x5a, sizeof(pixels));
+        pxa_raster_telemetry_t telemetry = {0};
+        /* The lower band can start on a repeated row before the upper
+         * band has written its preceding destination row. */
+        pxa_raster_execute_draw_list_rows(bytes, &list, &target, &resources,
+                                         split, target.height, &telemetry);
+        if (split != 0)
+            pxa_raster_execute_draw_list_rows(bytes, &list, &target, &resources,
+                                             0, split, &telemetry);
+        assert(telemetry.covered_pixels == target.width * target.height);
+        for (y = 0; y < target.height; ++y) {
+            const uint32_t source_y = (y + 1u) * 2u / 6u;
+            for (x = 0; x < target.width; ++x) {
+                const uint32_t source_x = (x + 2u) * 3u / 9u;
+                const uint8_t texel = texture[source_y * 3u + source_x];
+                assert(pixels[y * target.stride_pixels + x] == palette[texel]);
+            }
+            for (; x < target.stride_pixels; ++x)
+                assert(pixels[y * target.stride_pixels + x] == UINT16_C(0x5a5a));
         }
     }
 }

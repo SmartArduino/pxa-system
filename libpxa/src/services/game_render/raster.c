@@ -2330,12 +2330,47 @@ static uint32_t draw_sprite_instance(
     uint32_t y_error = y_numerator % height;
     uint32_t covered = 0;
     uint32_t dy;
-    /* Select the operation per row and preserve exact scaling. At unit
-     * horizontal scale both INDEX8 sprites and glyph masks are contiguous. */
+    if (flags == 0) {
+        const uint32_t count = dx_end - dx_begin;
+        const size_t row_bytes = (size_t)count * sizeof(uint16_t);
+        const uint16_t *palette = resources->palette;
+        uint32_t previous_ty = UINT32_MAX;
+        for (dy = dy_begin; dy < dy_end; ++dy) {
+            uint16_t *destination = target->pixels +
+                (size_t)(y0 + (int32_t)dy) * target->stride_pixels + x0 + (int32_t)dx_begin;
+            /* Nearest sampling can repeat an opaque row during enlargement.
+             * The first row of each worker's band always samples the texture. */
+            if (ty == previous_ty) {
+                memcpy(destination, destination - target->stride_pixels, row_bytes);
+            } else {
+                const uint8_t *source = texture->pixels + (size_t)ty * texture->width;
+                if (source_width == width) {
+                    source += tx_begin;
+                    for (uint32_t dx = 0; dx < count; ++dx)
+                        destination[dx] = palette[source[dx]];
+                } else {
+                    uint32_t tx = tx_begin;
+                    uint32_t error = x_error_begin;
+                    for (uint32_t dx = 0; dx < count; ++dx) {
+                        destination[dx] = palette[source[tx]];
+                        tx += x_advance;
+                        error += x_remainder_step;
+                        if (error >= width) { error -= width; ++tx; }
+                    }
+                }
+            }
+            previous_ty = ty;
+            ty += y_advance;
+            y_error += y_remainder_step;
+            if (y_error >= height) { y_error -= height; ++ty; }
+        }
+        return count * (dy_end - dy_begin);
+    }
+
     const uint8_t masked = PXA_RASTER_SPRITE_TRANSPARENT_INDEX0;
     const uint8_t glyph = masked | PXA_RASTER_SPRITE_SOLID_COLOR |
                          PXA_RASTER_SPRITE_TEXEL_ALPHA;
-    if (flags == masked || (source_width == width && (flags == 0 || flags == glyph))) {
+    if (flags == masked || (source_width == width && flags == glyph)) {
         const uint32_t count = dx_end - dx_begin;
         const uint16_t *palette = resources->palette;
         for (dy = dy_begin; dy < dy_end; ++dy) {
@@ -2343,10 +2378,7 @@ static uint32_t draw_sprite_instance(
             uint16_t *destination = target->pixels +
                 (size_t)(y0 + (int32_t)dy) * target->stride_pixels + x0 + (int32_t)dx_begin;
             uint32_t dx;
-            if (flags == 0) {
-                for (dx = 0; dx < count; ++dx)
-                    destination[dx] = palette[source[dx]];
-            } else if (flags == masked) {
+            if (flags == masked) {
                 if (source_width == width)
                     covered += draw_masked_sprite_row(destination, source, palette,
                                                      count, 1, 0, 0, 1);
@@ -2367,7 +2399,7 @@ static uint32_t draw_sprite_instance(
             y_error += y_remainder_step;
             if (y_error >= height) { y_error -= height; ++ty; }
         }
-        return flags == 0 ? count * (dy_end - dy_begin) : covered;
+        return covered;
     }
     for (dy = dy_begin; dy < dy_end; ++dy) {
         const int32_t y = y0 + (int32_t)dy;
