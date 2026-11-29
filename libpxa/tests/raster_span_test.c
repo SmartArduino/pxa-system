@@ -86,6 +86,55 @@ static void test_perspective_edge_depth(void) {
     }
 }
 
+/* An off-screen Q4 rectangle maps each visible pixel center to the
+ * matching texel. Both axes can span almost the full wire coordinate range. */
+static void test_clipped_texture_coordinates(void) {
+    enum { width = 9, height = 6, stride = 12 };
+    const int16_t x[] = {INT16_MIN, INT16_MAX, INT16_MAX, INT16_MIN};
+    const int16_t y[] = {INT16_MIN, INT16_MIN, INT16_MAX, INT16_MAX};
+    uint8_t texels[16 * 16];
+    uint16_t palette[256], pixels[height * stride], depth[height * stride];
+    const pxa_raster_texture_t texture = {texels, 16, 16};
+    const pxa_raster_target_t target = {
+        .width = width, .height = height, .stride_pixels = stride,
+        .depth_stride_pixels = stride, .pixels = pixels, .depth_pixels = depth,
+        .scratch_mode = PXA_RASTER_SCRATCH_DEPTH16,
+    };
+    for (unsigned i = 0; i < 256; ++i) {
+        texels[i] = (uint8_t)i;
+        palette[i] = (uint16_t)(1 + i);
+    }
+    for (int affine = 0; affine <= 1; ++affine) {
+        for (int reverse = 0; reverse <= 1; ++reverse) {
+            raster_vertex_t vertices[4];
+            for (int i = 0; i < 4; ++i) {
+                vertices[i] = (raster_vertex_t){
+                    .x = x[i], .y = y[i], .depth = UINT16_MAX,
+                    .u = reverse ? -1 - x[i] : x[i],
+                    .v = reverse ? -1 - y[i] : y[i],
+                };
+            }
+            memset(pixels, 0, sizeof(pixels));
+            memset(depth, 0, sizeof(depth));
+            const uint8_t flags = PXA_RASTER_QUAD_PAINTER |
+                PXA_RASTER_QUAD_LIT_PALETTE | (affine ? PXA_RASTER_QUAD_AFFINE_UV : 0);
+            assert(draw_painter_polygon(vertices, 4, flags, 0, &texture, palette,
+                                        &target, 1, height - 1, 3) == width * (height - 2));
+            for (int row = 0; row < height; ++row) {
+                for (int col = 0; col < stride; ++col) {
+                    const int visible = row > 0 && row < height - 1 && col < width;
+                    const unsigned u = (unsigned)(reverse ? -1 - col : col) & 15u;
+                    const unsigned v = (unsigned)(reverse ? -1 - row : row) & 15u;
+                    assert(pixels[row * stride + col] ==
+                           (visible ? palette[v * 16 + u] : 0));
+                    assert(depth[row * stride + col] ==
+                           (visible ? reciprocal_depth(UINT16_MAX) : 0));
+                }
+            }
+        }
+    }
+}
+
 int main(void) {
     static uint8_t texels[256 * 256];
     uint16_t palette[256];
@@ -214,6 +263,7 @@ int main(void) {
         }
         assert(painter_perspective_block(remaining, w, dw) == expected);
     }
+    test_clipped_texture_coordinates();
     test_polygon_area();
     test_perspective_edge_depth();
     test_constant_depth_projection();

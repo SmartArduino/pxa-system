@@ -1349,7 +1349,7 @@ static int painter_setup_edge(const raster_vertex_t *a,
     int32_t u0;
     int32_t v0;
     int32_t light0;
-    int64_t rows16;
+    int32_t rows16;
     if (dy <= 0) return 0;
     first_row = painter_row_ceil(a->y);
     if (first_row < start_row) first_row = start_row;
@@ -1357,7 +1357,9 @@ static int painter_setup_edge(const raster_vertex_t *a,
     if (edge->end_row <= first_row) return 0;
     per_row = 16.0f / (float)dy;
     edge->dx = (int32_t)((float)((int32_t)b->x - a->x) * per_row * 4096.0f);
-    rows16 = ((int64_t)first_row << 4) + RASTER_PAINTER_HALF_SUBPIXEL - a->y;
+    /* This pixel center is on the half-open Q4 edge, so its offset
+     * fits the difference of two int16_t endpoints. */
+    rows16 = first_row * 16 + RASTER_PAINTER_HALF_SUBPIXEL - a->y;
 #define PXA_PAINTER_EDGE_AT(start, step) \
     ((start) + (int32_t)(((int64_t)(step) * rows16) >> 4))
     edge->x = PXA_PAINTER_EDGE_AT((int32_t)a->x * 4096, edge->dx);
@@ -1728,18 +1730,26 @@ static RASTER_NOINLINE uint32_t painter_span_depth_flat(
  * Test existing depth directly, without allocating a coarse coverage cache.
  * Proving the whole row is in range also keeps block-end clamping irrelevant;
  * otherwise leave the uncommon case to the normal per-block path. */
-static RASTER_NOINLINE int painter_depth_span_occluded(
+static RASTER_NOINLINE int painter_depth_tail_occluded(
     const uint16_t *depth, uint32_t count, int32_t w, int32_t dw) {
-    if (count == 0) return 1;
     const int64_t end_w = (int64_t)w + (int64_t)dw * (count - 1u);
     if (w <= 0 || w > UINT16_MAX || end_w <= 0 || end_w > UINT16_MAX)
         return 0;
-    uint32_t current_w = (uint32_t)w;
-    for (uint32_t i = 0; i < count; ++i) {
+    uint32_t current_w = (uint32_t)w + (uint32_t)dw;
+    for (uint32_t i = 1; i < count; ++i) {
         if (current_w > depth[i]) return 0;
         current_w += (uint32_t)dw;
     }
     return 1;
+}
+
+/* A visible first pixel settles the common case before computing the
+ * depth at the far end or entering the occlusion scan. */
+static inline int painter_depth_span_occluded(
+    const uint16_t *depth, uint32_t count, int32_t w, int32_t dw) {
+    return count == 0 ||
+           (w <= (int32_t)depth[0] &&
+            painter_depth_tail_occluded(depth, count, w, dw));
 }
 
 static uint32_t draw_painter_polygon(
@@ -1883,7 +1893,9 @@ static uint32_t draw_painter_polygon(
                 per_pixel = 65536.0f / (float)width;
                 previous_width = width;
             }
-            const int64_t prestep = ((int64_t)x0 << 16) + 0x8000 - l->x;
+            /* Screen X is signed Q4 on the wire. A clipped pixel center
+             * and either Q16 edge are within 2049 pixels of the origin. */
+            const int32_t prestep = x0 * 65536 + 0x8000 - l->x;
             int32_t du = 0, dv = 0, dlight = 0;
             uint32_t u = 0, v = 0;
             int32_t light = (int32_t)min_light << 16;
