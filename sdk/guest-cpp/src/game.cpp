@@ -48,9 +48,14 @@ void write_vertex(std::byte* out, const Vertex& vertex) noexcept {
     wire::put16(out + 10, vertex.depth_q8);
 }
 
-bool nonzero_triangle(const Vertex& a, const Vertex& b, const Vertex& c) noexcept {
-    return std::int64_t(b.x_q4 - a.x_q4) * (c.y_q4 - a.y_q4) !=
-           std::int64_t(b.y_q4 - a.y_q4) * (c.x_q4 - a.x_q4);
+constexpr std::size_t quad_bytes = 56;
+
+// The cross product of the diagonals is the signed double area, including
+// for a triangle encoded with a repeated final vertex.
+bool has_quad_area(const Vertex& a, const Vertex& b,
+                   const Vertex& c, const Vertex& d) noexcept {
+    return std::int64_t(c.x_q4 - a.x_q4) * (d.y_q4 - b.y_q4) !=
+           std::int64_t(c.y_q4 - a.y_q4) * (d.x_q4 - b.x_q4);
 }
 
 } // namespace
@@ -69,121 +74,114 @@ bool Frame::valid_texture_slot(AtlasBinding binding) noexcept {
            supports(capability_bit(RenderCapability::texture_slots_48));
 }
 
-Frame& Frame::textured_quad(AtlasBinding binding,
-                            const std::array<Vertex, 4>& vertices,
-                            PolygonOptions options) noexcept {
-    if (error_ || !valid_texture_slot(binding)) return *this;
-    const auto flags = flags_for(options);
+std::uint32_t Frame::quad_capabilities(AtlasBinding binding, std::uint8_t flags) noexcept {
+    if (!(flags & solid_color) && !valid_texture_slot(binding)) return 0;
     const bool invalid_coverage =
         (flags & coverage_mask) && (!(flags & painter) || (flags & lit_palette));
     const bool invalid_resolve =
         (flags & coverage_resolve) &&
-        (flags & (coverage_mask | blend_75)) !=
-            (coverage_mask | blend_75);
+        (flags & (coverage_mask | blend_75)) != (coverage_mask | blend_75);
     if (invalid_coverage || invalid_resolve) {
         error_ = Error::invalid_argument;
-        return *this;
+        return 0;
     }
     const auto required = capability_bit(RenderCapability::textured_quad) |
                           capabilities_for(flags);
-    if (!supports(required)) return *this;
-    /* The host rejects a whole draw list when a polygon has zero projected
-     * area, which happens whenever clipping collapses a quad onto a screen
-     * edge. Drop such quads here, mirroring the triangle path's degenerate
-     * triangle filter. */
-    {
-        const auto area2 = [&vertices] {
-            std::int64_t total = 0;
-            for (std::size_t i = 0; i < vertices.size(); ++i) {
-                const auto& a = vertices[i];
-                const auto& b = vertices[(i + 1) % vertices.size()];
-                total += static_cast<std::int64_t>(a.x_q4) * b.y_q4 -
-                         static_cast<std::int64_t>(b.x_q4) * a.y_q4;
-            }
-            return total;
-        }();
-        if (area2 == 0) return *this;
-    }
-    auto record = append(3, 56);
-    if (record.empty()) return *this;
-    record[1] = std::byte(flags);
-    record[4] = std::byte(binding.slot);
-    for (std::size_t i = 0; i < vertices.size(); ++i)
-        write_vertex(record.data() + 8 + i * 12, vertices[i]);
+    return supports(required) ? required : 0;
+}
+
+// Capacity and material have been checked for the entire polygon. Write
+// every wire byte, including reserved fields, directly into the draw buffer.
+void Frame::write_quad(AtlasBinding binding, std::uint8_t flags, Color565 color,
+                       const Vertex& a, const Vertex& b,
+                       const Vertex& c, const Vertex& d) noexcept {
+    auto* out = bytes_.data() + used_;
+    out[0] = std::byte{3};
+    out[1] = std::byte(flags);
+    wire::put16(out + 2, quad_bytes);
+    out[4] = std::byte(binding.slot);
+    out[5] = std::byte{};
+    wire::put16(out + 6, color.value);
+    write_vertex(out + 8, a);
+    write_vertex(out + 20, b);
+    write_vertex(out + 32, c);
+    write_vertex(out + 44, d);
+    used_ += quad_bytes;
+    ++commands_;
+}
+
+Frame& Frame::textured_quad(AtlasBinding binding,
+                            const std::array<Vertex, 4>& vertices,
+                            PolygonOptions options) noexcept {
+    if (error_) return *this;
+    const auto flags = flags_for(options);
+    const auto required = quad_capabilities(binding, flags);
+    if (!required || !has_quad_area(vertices[0], vertices[1], vertices[2], vertices[3]) ||
+        !has_capacity(1, quad_bytes))
+        return *this;
+    write_quad(binding, flags, {}, vertices[0], vertices[1], vertices[2], vertices[3]);
     required_ |= required;
     return *this;
 }
 
 Frame& Frame::solid_depth_quad(const std::array<Vertex, 4>& vertices,
                                Color565 color, bool scanline) noexcept {
+    if (error_) return *this;
     const auto flags = static_cast<std::uint8_t>(solid_color |
         (scanline ? painter | lit_palette : 0));
-    const auto required = capability_bit(RenderCapability::textured_quad) |
-                          capabilities_for(flags);
-    if (error_ || !supports(required)) return *this;
-    auto record = append(3, 56);
-    if (record.empty()) return *this;
-    record[1] = std::byte(flags);
-    wire::put16(record.data() + 6, color.value);
-    for (std::size_t i = 0; i < vertices.size(); ++i)
-        write_vertex(record.data() + 8 + i * 12, vertices[i]);
+    const auto required = quad_capabilities({}, flags);
+    if (!required || !has_capacity(1, quad_bytes)) return *this;
+    write_quad({}, flags, color, vertices[0], vertices[1], vertices[2], vertices[3]);
     required_ |= required;
     return *this;
 }
 
-bool Frame::reserve_depth_polygon(std::span<const Vertex> vertices) noexcept {
-    if (error_) return false;
+Frame& Frame::append_depth_polygon(std::span<const Vertex> vertices, AtlasBinding binding,
+                                   std::uint8_t flags, Color565 color) noexcept {
+    if (error_) return *this;
     if (vertices.size() < 3 || vertices.size() > 10) {
         error_ = Error::invalid_argument;
-        return false;
+        return *this;
     }
-    std::size_t records = 0;
-    if (vertices.size() == 4) {
-        std::int64_t area = 0;
-        for (std::size_t i = 0; i < 4; ++i) {
-            const auto& a = vertices[i];
-            const auto& b = vertices[(i + 1) & 3];
-            area += std::int64_t(a.x_q4) * b.y_q4 - std::int64_t(b.x_q4) * a.y_q4;
-        }
-        if (!area) return false;
-        records = 1;
+    const bool quad = vertices.size() == 4;
+    unsigned fan_mask = 0;
+    unsigned records = 0;
+    if (quad) {
+        records = has_quad_area(vertices[0], vertices[1], vertices[2], vertices[3]);
     } else {
-        for (std::size_t i = 1; i + 1 < vertices.size(); ++i)
-            records += nonzero_triangle(vertices[0], vertices[i], vertices[i + 1]);
+        for (std::size_t i = 1; i + 1 < vertices.size(); ++i) {
+            if (has_quad_area(vertices[0], vertices[i], vertices[i + 1], vertices[i + 1])) {
+                fan_mask |= 1u << i;
+                ++records;
+            }
+        }
     }
-    if (records > 1024 - commands_ || records * 56 > bytes_.size() - used_) {
-        error_ = Error::limit_exceeded;
-        return false;
+    if (!records || !has_capacity(records, records * quad_bytes)) return *this;
+    const auto required = quad_capabilities(binding, flags);
+    if (!required) return *this;
+    if (quad) {
+        write_quad(binding, flags, color, vertices[0], vertices[1], vertices[2], vertices[3]);
+    } else {
+        for (std::size_t i = 1; i + 1 < vertices.size(); ++i) {
+            if (fan_mask & (1u << i))
+                write_quad(binding, flags, color, vertices[0], vertices[i],
+                           vertices[i + 1], vertices[i + 1]);
+        }
     }
-    return true;
+    required_ |= required;
+    return *this;
 }
 
 Frame& Frame::textured_depth_polygon(AtlasBinding binding,
                                      std::span<const Vertex> vertices,
                                      PolygonOptions options) noexcept {
-    if (!reserve_depth_polygon(vertices)) return *this;
     options.painter = options.lit_palette = true;
-    if (vertices.size() == 4) {
-        textured_quad(binding, {vertices[0], vertices[1], vertices[2], vertices[3]}, options);
-    } else {
-        for (std::size_t i = 1; i + 1 < vertices.size(); ++i)
-            if (nonzero_triangle(vertices[0], vertices[i], vertices[i + 1]))
-                textured_quad(binding, {vertices[0], vertices[i], vertices[i + 1], vertices[i + 1]}, options);
-    }
-    return *this;
+    return append_depth_polygon(vertices, binding, flags_for(options), {});
 }
 
 Frame& Frame::solid_depth_polygon(std::span<const Vertex> vertices,
                                   Color565 color) noexcept {
-    if (!reserve_depth_polygon(vertices)) return *this;
-    if (vertices.size() == 4) {
-        solid_depth_quad({vertices[0], vertices[1], vertices[2], vertices[3]}, color, true);
-    } else {
-        for (std::size_t i = 1; i + 1 < vertices.size(); ++i)
-            if (nonzero_triangle(vertices[0], vertices[i], vertices[i + 1]))
-                solid_depth_quad({vertices[0], vertices[i], vertices[i + 1], vertices[i + 1]}, color, true);
-    }
-    return *this;
+    return append_depth_polygon(vertices, {}, solid_color | painter | lit_palette, color);
 }
 
 Frame& Frame::append_triangles(std::span<const Vertex> vertices,

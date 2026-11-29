@@ -280,19 +280,25 @@ public:
     std::size_t bytes_used() const noexcept { return used_; }
 
 private:
-    bool reserve_depth_polygon(std::span<const Vertex> vertices) noexcept;
+    std::uint32_t quad_capabilities(AtlasBinding binding, std::uint8_t flags) noexcept;
+    void write_quad(AtlasBinding binding, std::uint8_t flags, Color565 color,
+                    const Vertex& a, const Vertex& b, const Vertex& c, const Vertex& d) noexcept;
+    Frame& append_depth_polygon(std::span<const Vertex> vertices, AtlasBinding binding,
+                                std::uint8_t flags, Color565 color) noexcept;
     bool supports(std::uint32_t capability) noexcept;
     bool valid_texture_slot(AtlasBinding binding) noexcept;
     Frame& append_triangles(std::span<const Vertex> vertices,
                             AtlasBinding binding, std::uint8_t flags,
                             Color565 color, std::uint32_t capabilities) noexcept;
+    bool has_capacity(std::size_t records, std::size_t bytes) noexcept {
+        if (records <= limits::draw_commands - commands_ && bytes <= bytes_.size() - used_)
+            return true;
+        error_ = Error::limit_exceeded;
+        return false;
+    }
     std::span<std::byte> append(std::uint8_t type,
                                 std::uint16_t size) noexcept {
-        if (error_) return {};
-        if (commands_ >= limits::draw_commands || size > bytes_.size() - used_) {
-            error_ = Error::limit_exceeded;
-            return {};
-        }
+        if (error_ || !has_capacity(1, size)) return {};
         auto record = bytes_.subspan(used_, size);
         // Encoders overwrite every payload byte; reserved bytes live in the header.
         for (std::size_t i = 0; i < size && i < 12; ++i)

@@ -241,6 +241,35 @@ int main() {
     assert(unsupported_polygon.submit().error() == pxa::Error::unsupported);
     assert(allocations == before);
 
+    // A maximally clipped perimeter fills eight quad records. Poison reused
+    // storage to check every reserved byte and compare the complete fan with
+    // individually encoded quads in the same winding order.
+    const std::array<pxa::game::Vertex, 10> decagon{{
+        {INT16_MIN, -2000}, {-28000, -20000}, {-5000, INT16_MIN},
+        {12000, -31000}, {29000, -21000}, {INT16_MAX, 0},
+        {27000, 24000}, {4000, INT16_MAX}, {-19000, 28000}, {-31000, 12000}
+    }};
+    std::ranges::fill(buffer.bytes(), std::byte{0xa5});
+    auto fan = polygon_renderer.frame(buffer);
+    fan.textured_depth_polygon({2}, decagon);
+    assert(fan.submit() && last_draw_size == 32 + 8 * 56);
+    const auto encoded_fan = last_draw;
+    std::ranges::fill(buffer.bytes(), std::byte{0x5a});
+    auto individual = polygon_renderer.frame(buffer);
+    for (std::size_t i = 1; i + 1 < decagon.size(); ++i)
+        individual.textured_quad({2}, {decagon[0], decagon[i], decagon[i + 1], decagon[i + 1]},
+                                 {.painter = true, .lit_palette = true});
+    assert(individual.submit() && last_draw_size == 32 + 8 * 56);
+    assert(std::memcmp(encoded_fan.data() + 32, last_draw.data() + 32, 8 * 56) == 0);
+    for (unsigned offset = 32; offset < last_draw_size; offset += 56) {
+        assert(last_draw[offset + 5] == std::byte{});
+        for (unsigned vertex = 0; vertex < 4; ++vertex)
+            assert(last_draw[offset + 8 + vertex * 12 + 9] == std::byte{});
+    }
+    auto bad_fan = polygon_renderer.frame(buffer);
+    bad_fan.textured_depth_polygon({48}, decagon);
+    assert(bad_fan.bytes_used() == 32 && bad_fan.submit().error() == pxa::Error::invalid_argument);
+
     auto projection = pxa::game3d::Projector::create(320, 240, 1.2f, 0.25f, 32.0f);
     assert(projection);
     std::array<pxa::game::Vertex, 21> projected{};
