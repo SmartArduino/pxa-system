@@ -100,14 +100,15 @@ extern "C" {
 #define PXA_RASTER_QUAD_TRANSPARENT_INDEX0 UINT8_C(8)
 /* Depth-tested textured polygon whose light value selects a row in the
  * uploaded lit palette. With PAINTER, selects the scanline depth kernel and
- * requires PXA_RASTER_CAP_PAINTER_DEPTH. */
+ * requires PXA_RASTER_CAP_PAINTER_DEPTH in the draw-list header. */
 #define PXA_RASTER_QUAD_LIT_PALETTE UINT8_C(16)
 /* Fixed 75% RGB565 source-over blend. Textured polygons only; depth-tested
  * polygons test but do not update depth so back-to-front translucent faces
  * can accumulate without an alpha buffer. */
 #define PXA_RASTER_QUAD_BLEND_75 UINT8_C(32)
 /* Front-to-back painter coverage. Opaque/cutout texels claim one bit per
- * pixel. Blended quads mark a second bit-plane and are resolved later. */
+ * pixel. Blended quads mark a second bit-plane and are resolved later.
+ * The list declares PXA_RASTER_CAP_COVERAGE_MASK so both planes are initialized. */
 #define PXA_RASTER_QUAD_COVERAGE_MASK UINT8_C(64)
 #define PXA_RASTER_QUAD_COVERAGE_RESOLVE UINT8_C(128)
 
@@ -207,6 +208,14 @@ void pxa_raster_execute_draw_list_rows(
     const pxa_raster_target_t *target,
     const pxa_raster_resources_t *resources, uint16_t row_begin,
     uint16_t row_end, pxa_raster_telemetry_t *telemetry);
+
+/* Same color and telemetry as execute_draw_list_rows. The caller grants
+ * exclusive use of its depth rows as scratch and discards their final
+ * contents. Disjoint workers need no additional storage or synchronization. */
+void pxa_raster_execute_transient_depth_rows(
+    const uint8_t *bytes, const pxa_raster_draw_list_view_t *list,
+    const pxa_raster_target_t *target, const pxa_raster_resources_t *resources,
+    uint16_t begin, uint16_t end, pxa_raster_telemetry_t *telemetry);
 
 #ifdef __cplusplus
 }

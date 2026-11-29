@@ -12,6 +12,31 @@ static uint32_t next_random(void) {
     return random_state;
 }
 
+static void test_polygon_area(void) {
+    raster_vertex_t vertices[4] = {0};
+    for (unsigned trial = 0; trial < 3000; ++trial) {
+        for (unsigned i = 0; i < 4; ++i) {
+            vertices[i].x = (int16_t)next_random();
+            vertices[i].y = (int16_t)next_random();
+        }
+        if (trial == 0) {
+            vertices[0].x = vertices[3].x = vertices[0].y = vertices[1].y = INT16_MIN;
+            vertices[1].x = vertices[2].x = vertices[2].y = vertices[3].y = INT16_MAX;
+        } else if (trial % 4 == 0) {
+            vertices[3] = vertices[2];
+        }
+        for (uint8_t count = 3; count <= 4; ++count) {
+            int64_t expected = 0;
+            for (unsigned i = 0; i < count; ++i) {
+                const raster_vertex_t *a = &vertices[i];
+                const raster_vertex_t *b = &vertices[(i + 1) % count];
+                expected += (int64_t)a->x * b->y - (int64_t)a->y * b->x;
+            }
+            assert(polygon_area2(vertices, count) == expected);
+        }
+    }
+}
+
 int main(void) {
     static uint8_t texels[256 * 256];
     uint16_t palette[256];
@@ -140,5 +165,6 @@ int main(void) {
         }
         assert(painter_perspective_block(remaining, w, dw) == expected);
     }
+    test_polygon_area();
     return 0;
 }

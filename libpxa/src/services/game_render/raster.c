@@ -171,15 +171,14 @@ static void decode_vertex(const uint8_t *bytes, raster_vertex_t *vertex) {
     vertex->depth = read_u16(bytes + 10);
 }
 
-static int64_t polygon_area2(const raster_vertex_t vertices[4]) {
-    int64_t area = 0;
-    uint8_t index;
-    for (index = 0; index < 4; ++index) {
-        const raster_vertex_t *a = &vertices[index];
-        const raster_vertex_t *b = &vertices[(index + 1u) & 3u];
-        area += (int64_t)a->x * b->y - (int64_t)b->x * a->y;
-    }
-    return area;
+/* Twice the signed area is the cross product of the diagonals. For a
+ * triangle the last vertex is also vertex 2, giving the same determinant.
+ * Q4 coordinate differences can exceed int16_t, and products can exceed
+ * int32_t at either winding. */
+static int64_t polygon_area2(const raster_vertex_t *v, uint8_t count) {
+    const raster_vertex_t *last = &v[count - 1u];
+    return (int64_t)(v[2].x - v[0].x) * (last->y - v[1].y) -
+           (int64_t)(v[2].y - v[0].y) * (last->x - v[1].x);
 }
 
 static pxa_status_t validate_quad(const uint8_t *record, uint16_t record_size,
@@ -301,7 +300,7 @@ static pxa_status_t validate_quad(const uint8_t *record, uint16_t record_size,
             vertices[index].y = read_i16(record + offset + index * 4u + 2u);
         }
     }
-    return polygon_area2(vertices) == 0 ? PXA_STATUS_INVALID_ARGUMENT
+    return polygon_area2(vertices, 4) == 0 ? PXA_STATUS_INVALID_ARGUMENT
                                        : PXA_STATUS_OK;
 }
 
@@ -460,7 +459,6 @@ static pxa_status_t validate_triangle_batch(
     for (triangle = 0; triangle < count; ++triangle) {
         raster_vertex_t vertices[3];
         uint8_t vertex;
-        int64_t area;
         for (vertex = 0; vertex < 3; ++vertex) {
             const uint8_t *wire =
                 record + PXA_RASTER_TRIANGLE_BATCH_HEADER_BYTES +
@@ -473,11 +471,7 @@ static pxa_status_t validate_triangle_batch(
                               : vertices[vertex].depth == 0))
                 return PXA_STATUS_PROTOCOL_ERROR;
         }
-        area = (int64_t)(vertices[1].x - vertices[0].x) *
-                   (vertices[2].y - vertices[0].y) -
-               (int64_t)(vertices[1].y - vertices[0].y) *
-                   (vertices[2].x - vertices[0].x);
-        if (area == 0) return PXA_STATUS_INVALID_ARGUMENT;
+        if (polygon_area2(vertices, 3) == 0) return PXA_STATUS_INVALID_ARGUMENT;
     }
     return PXA_STATUS_OK;
 }
@@ -586,20 +580,6 @@ pxa_status_t pxa_raster_validate_draw_list(
             return PXA_STATUS_UNSUPPORTED;
         }
         if (status != PXA_STATUS_OK) return status;
-        if ((type == PXA_RASTER_RECORD_TEXTURED_QUAD && abi_minor >= 1 &&
-             (bytes[offset + 1] & PXA_RASTER_QUAD_PAINTER) == 0) ||
-            (type == PXA_RASTER_RECORD_TRIANGLE_BATCH &&
-             (bytes[offset + 1] & PXA_RASTER_QUAD_PAINTER) == 0))
-            uses_depth = 1;
-        if ((type == PXA_RASTER_RECORD_TEXTURED_QUAD ||
-             type == PXA_RASTER_RECORD_TRIANGLE_BATCH) &&
-            (((bytes[offset + 1] & PXA_RASTER_QUAD_PAINTER) == 0 &&
-              (type == PXA_RASTER_RECORD_TRIANGLE_BATCH || abi_minor >= 1)) ||
-             ((bytes[offset + 1] &
-               (PXA_RASTER_QUAD_PAINTER | PXA_RASTER_QUAD_LIT_PALETTE)) ==
-              (PXA_RASTER_QUAD_PAINTER | PXA_RASTER_QUAD_LIT_PALETTE))) &&
-            target->scratch_mode != PXA_RASTER_SCRATCH_DEPTH16)
-            return PXA_STATUS_BAD_STATE;
         /* Record only execution dependencies, after slot/flag validation.
          * Solid sprites still sample the texture as a coverage mask. Solid
          * painter polygons use a palette index except the quad kernels whose
@@ -611,7 +591,20 @@ pxa_status_t pxa_raster_validate_draw_list(
                 uses_palette = 1;
         } else if (type == PXA_RASTER_RECORD_TEXTURED_QUAD ||
                    type == PXA_RASTER_RECORD_TRIANGLE_BATCH) {
-            uint8_t flags = bytes[offset + 1];
+            const uint8_t flags = bytes[offset + 1];
+            if (flags & PXA_RASTER_QUAD_PAINTER) {
+                /* Scratch initialization follows the declared layout. The
+                 * painter must select the same layout when drawing. */
+                if (((flags & PXA_RASTER_QUAD_COVERAGE_MASK) &&
+                     !(required & PXA_RASTER_CAP_COVERAGE_MASK)) ||
+                    ((flags & PXA_RASTER_QUAD_LIT_PALETTE) &&
+                     !(required & PXA_RASTER_CAP_PAINTER_DEPTH)))
+                    return PXA_STATUS_PROTOCOL_ERROR;
+            } else if (type == PXA_RASTER_RECORD_TRIANGLE_BATCH || abi_minor >= 1) {
+                if (target->scratch_mode != PXA_RASTER_SCRATCH_DEPTH16)
+                    return PXA_STATUS_BAD_STATE;
+                uses_depth = 1;
+            }
             if (!(flags & PXA_RASTER_QUAD_SOLID_COLOR)) {
                 texture_mask |= UINT64_C(1) << bytes[offset + 4];
                 uses_palette = 1;
@@ -2580,17 +2573,15 @@ static void clear_depth_rows(const pxa_raster_target_t *target,
     }
 }
 
-void pxa_raster_execute_draw_list_rows(
+static uint32_t execute_rows(
     const uint8_t *bytes, const pxa_raster_draw_list_view_t *list,
     const pxa_raster_target_t *target,
     const pxa_raster_resources_t *resources, uint16_t row_begin,
-    uint16_t row_end, pxa_raster_telemetry_t *telemetry) {
+    uint16_t row_end, const uint16_t *offsets, uint32_t count,
+    pxa_raster_telemetry_t *telemetry) {
     uint32_t offset = PXA_RASTER_DRAW_HEADER_BYTES;
     uint32_t index;
     uint32_t covered = 0;
-    if (bytes == NULL || list == NULL || target == NULL || resources == NULL ||
-        row_begin >= row_end || row_end > target->height)
-        return;
     if (list->uses_depth &&
         (target->prefilled_commands != 0 ||
          bytes[PXA_RASTER_DRAW_HEADER_BYTES] != PXA_RASTER_RECORD_CLEAR_RGB565)) {
@@ -2604,8 +2595,8 @@ void pxa_raster_execute_draw_list_rows(
         memset(masks + mask_stride * target->height + row_offset, 0,
                row_bytes);
     }
-    for (index = 0; index < list->command_count; ++index) {
-        const uint8_t *record = bytes + offset;
+    for (index = 0; index < count; ++index) {
+        const uint8_t *record = bytes + (offsets ? offsets[index] : offset);
         const uint16_t size = read_u16(record + 2);
         if (index < target->prefilled_commands) {
             /* Accelerated color writes still count as rendered work. Depth
@@ -2677,6 +2668,130 @@ void pxa_raster_execute_draw_list_rows(
         telemetry->last_draw_list_bytes = list->total_size;
         telemetry->last_covered_pixels = covered;
     }
+    return covered;
+}
+
+void pxa_raster_execute_draw_list_rows(
+    const uint8_t *bytes, const pxa_raster_draw_list_view_t *list,
+    const pxa_raster_target_t *target,
+    const pxa_raster_resources_t *resources, uint16_t row_begin,
+    uint16_t row_end, pxa_raster_telemetry_t *telemetry) {
+    if (bytes == NULL || list == NULL || target == NULL || resources == NULL ||
+        row_begin >= row_end || row_end > target->height)
+        return;
+    (void)execute_rows(bytes, list, target, resources, row_begin, row_end,
+                       NULL, list->command_count, telemetry);
+}
+
+/* The worker's disposable depth rows hold counts and stable 16-bit command
+ * offsets at the beginning, and one band of depth at the end. A fixed capacity
+ * per band lets us build the index in a single pass without allocating. */
+static int draw_depth_bands(const uint8_t *bytes,
+    const pxa_raster_draw_list_view_t *list, const pxa_raster_target_t *target,
+    const pxa_raster_resources_t *resources, uint16_t begin, uint16_t end,
+    pxa_raster_telemetry_t *telemetry) {
+    enum { band_rows = 32, min_commands = 128 };
+    const uint32_t rows = end - begin;
+    const uint32_t bands = (rows + band_rows - 1u) / band_rows;
+    const uint32_t commands = list->command_count;
+    if (rows <= band_rows || commands < min_commands ||
+        target->depth_stride_pixels != target->width ||
+        (size_t)bands * (1u + commands) > (size_t)(rows - band_rows) * target->width)
+        return 0;
+    _Static_assert(PXA_RASTER_MAX_DRAW_BYTES <= UINT16_MAX &&
+                   PXA_RASTER_MAX_COMMANDS <= UINT16_MAX, "band index width");
+    uint16_t *counts = target->depth_pixels + (size_t)begin * target->width;
+    uint16_t *offsets = counts + bands;
+    memset(counts, 0, bands * sizeof(*counts));
+    uint32_t offset = PXA_RASTER_DRAW_HEADER_BYTES;
+    const uint32_t pad = bands * band_rows - rows;
+    uint32_t quads = 0, flat = 0, sprites = 0, clears = 0;
+    for (uint32_t i = 0; i < commands; ++i) {
+        const uint8_t *record = bytes + offset;
+        int32_t first = begin, last = end;
+        if (record[0] == PXA_RASTER_RECORD_TEXTURED_QUAD &&
+            (record[1] & (PXA_RASTER_QUAD_PAINTER | PXA_RASTER_QUAD_LIT_PALETTE)) ==
+                (PXA_RASTER_QUAD_PAINTER | PXA_RASTER_QUAD_LIT_PALETTE)) {
+            int32_t low = read_i16(record + 10), high = low;
+            for (size_t v = 1; v < 4; ++v) {
+                int32_t y = read_i16(record + 10 + v * PXA_RASTER_VERTEX_BYTES);
+                if (y < low) low = y;
+                if (y > high) high = y;
+            }
+            first = painter_row_ceil(low);
+            last = painter_row_ceil(high);
+            ++quads;
+        } else if (record[0] == PXA_RASTER_RECORD_SPRITE ||
+                   record[0] == PXA_RASTER_RECORD_SPRITE_BATCH) {
+            const int batch = record[0] == PXA_RASTER_RECORD_SPRITE_BATCH;
+            const uint16_t count = batch ? read_u16(record + 8) : 1u;
+            if (count == 1) {
+                const uint8_t *instance = record + (batch ? PXA_RASTER_SPRITE_BATCH_HEADER_BYTES : 8u);
+                first = read_i16(instance + 2);
+                last = first + read_u16(instance + 6);
+            }
+            sprites += count;
+        } else if (record[0] == PXA_RASTER_RECORD_FLAT_QUAD) {
+            ++flat;
+        } else if (record[0] == PXA_RASTER_RECORD_CLEAR_RGB565) {
+            ++clears;
+        } else {
+            /* No color has been touched. The full renderer initializes the
+             * disposable depth region before executing the original list. */
+            return 0;
+        }
+        /* Prefilled clears and flat quads occur in every band. Other prefix
+         * records retain the ordinary executor's skip and telemetry rules. */
+        if (i < target->prefilled_commands &&
+            record[0] != PXA_RASTER_RECORD_CLEAR_RGB565 &&
+            record[0] != PXA_RASTER_RECORD_FLAT_QUAD)
+            return 0;
+        if (first < begin) first = begin;
+        if (last > end) last = end;
+        if (first < last) {
+            const uint32_t limit = ((uint32_t)(last - begin - 1) + pad) / band_rows;
+            for (uint32_t band = ((uint32_t)(first - begin) + pad) / band_rows; band <= limit; ++band)
+                offsets[band * commands + counts[band]++] = (uint16_t)offset;
+        }
+        offset += read_u16(record + 2);
+    }
+
+    /* Align backwards from end so the final band has exactly band_rows
+     * rows. Rebase the target pointer within the allocated plane. Absolute
+     * screen row indices then address this worker's last band on every pass. */
+    pxa_raster_target_t band_target = *target;
+    uint32_t covered = 0;
+    uint16_t first = begin;
+    for (uint32_t band = 0; band < bands; ++band) {
+        const uint16_t last = (uint16_t)(end - (bands - 1u - band) * band_rows);
+        band_target.depth_pixels = target->depth_pixels +
+            (size_t)(end - band_rows - first) * target->width;
+        covered += execute_rows(bytes, list, &band_target, resources, first, last,
+                                offsets + band * commands, counts[band], NULL);
+        first = last;
+    }
+    if (telemetry) {
+        telemetry->flat_quad_commands += flat;
+        telemetry->clear_commands += clears;
+        telemetry->textured_quad_commands += quads;
+        telemetry->sprite_commands += sprites;
+        telemetry->draw_list_bytes += list->total_size;
+        telemetry->last_draw_list_bytes = list->total_size;
+        telemetry->covered_pixels += covered;
+        telemetry->last_covered_pixels = covered;
+    }
+    return 1;
+}
+
+void pxa_raster_execute_transient_depth_rows(
+    const uint8_t *bytes, const pxa_raster_draw_list_view_t *list,
+    const pxa_raster_target_t *target, const pxa_raster_resources_t *resources,
+    uint16_t begin, uint16_t end, pxa_raster_telemetry_t *telemetry) {
+    if (bytes && list && target && resources && begin < end && end <= target->height &&
+        (list->required_capabilities & PXA_RASTER_CAP_PAINTER_DEPTH) &&
+        draw_depth_bands(bytes, list, target, resources, begin, end, telemetry))
+        return;
+    pxa_raster_execute_draw_list_rows(bytes, list, target, resources, begin, end, telemetry);
 }
 
 void pxa_raster_execute_draw_list(const uint8_t *bytes,

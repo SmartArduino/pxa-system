@@ -816,6 +816,11 @@ static void test_painter_depth(void) {
                                          &resources, &list) ==
            PXA_STATUS_UNSUPPORTED);
     resources.capabilities |= PXA_RASTER_CAP_PAINTER_DEPTH;
+    put_u32(bytes + 12, resources.capabilities & ~PXA_RASTER_CAP_PAINTER_DEPTH);
+    assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target,
+                                         &resources, &list) ==
+           PXA_STATUS_PROTOCOL_ERROR);
+    put_u32(bytes + 12, resources.capabilities);
     assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target,
                                          &resources, &list) == PXA_STATUS_OK);
     memset(depth, 0xff, sizeof(depth));
@@ -1259,6 +1264,11 @@ static void test_solid_coverage_occlusion(void) {
         put_vertex_depth(record + 8 + vertex * PXA_RASTER_VERTEX_BYTES,
                          (vertex == 1 || vertex == 2) ? WIDTH * 16 : 0,
                          vertex >= 2 ? HEIGHT * 16 : 0, 0, 0, 0, 256);
+    put_u32(bytes + 12, resources.capabilities & ~PXA_RASTER_CAP_COVERAGE_MASK);
+    assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target,
+                                         &resources, &list) ==
+           PXA_STATUS_PROTOCOL_ERROR);
+    put_u32(bytes + 12, resources.capabilities);
     assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target,
                                          &resources, &list) == PXA_STATUS_OK);
     put_u16(bytes + 6, 6);
@@ -1722,7 +1732,111 @@ static void test_prefilled_clear(void) {
     assert(a.covered_pixels == b.covered_pixels && a.clear_commands == b.clear_commands);
 }
 
+static void test_transient_depth_rows(void) {
+    enum { width = 64, height = 101, first = 3, last = 98, sprites = 255 };
+    uint8_t bytes[PXA_RASTER_DRAW_HEADER_BYTES + PXA_RASTER_TEXTURED_QUAD_BYTES +
+                  sprites * PXA_RASTER_SPRITE_BYTES + PXA_RASTER_SPRITE_BATCH_HEADER_BYTES +
+                  2 * PXA_RASTER_SPRITE_INSTANCE_BYTES + PXA_RASTER_TEXTURED_QUAD_BYTES +
+                  PXA_RASTER_CLEAR_BYTES + PXA_RASTER_FLAT_QUAD_BYTES];
+    uint16_t pixels[width * height], expected[width * height], depth[width * height];
+    uint8_t texel = 1;
+    uint16_t palette[256] = {0, 0xf800};
+    pxa_raster_resources_t resources = {.palette = palette, .palette_light_levels = 1,
+        .capabilities = PXA_RASTER_CAP_TEXTURED_QUAD | PXA_RASTER_CAP_PAINTER_POLYGON |
+                        PXA_RASTER_CAP_LIT_PALETTE_DEPTH | PXA_RASTER_CAP_PAINTER_DEPTH |
+                        PXA_RASTER_CAP_SPRITE_BATCH};
+    resources.textures[0] = (pxa_raster_texture_t){&texel, 1, 1};
+    pxa_raster_target_t target = {.pixels = pixels, .depth_pixels = depth,
+        .stride_pixels = width, .depth_stride_pixels = width, .width = width, .height = height};
+    const size_t body = PXA_RASTER_DRAW_HEADER_BYTES + PXA_RASTER_TEXTURED_QUAD_BYTES +
+                        sprites * PXA_RASTER_SPRITE_BYTES + PXA_RASTER_SPRITE_BATCH_HEADER_BYTES +
+                        2 * PXA_RASTER_SPRITE_INSTANCE_BYTES;
+    for (int variant = 0; variant < 5; ++variant) {
+        const int clear_last = variant == 1, triangle_fallback = variant == 2;
+        const int prefilled = variant == 3;
+        const uint32_t size = (uint32_t)body + clear_last * PXA_RASTER_CLEAR_BYTES +
+            triangle_fallback * PXA_RASTER_TEXTURED_QUAD_BYTES +
+            prefilled * (PXA_RASTER_CLEAR_BYTES + PXA_RASTER_FLAT_QUAD_BYTES);
+        target.prefilled_commands = prefilled ? 2 : variant == 4 ? 1 : 0;
+        resources.capabilities |= PXA_RASTER_CAP_FLAT_QUAD;
+        uint8_t *r = bytes + begin_list(bytes, resources.capabilities,
+            sprites + 2 + clear_last + triangle_fallback + 2 * prefilled, 1, size);
+        if (prefilled) {
+            r[0] = PXA_RASTER_RECORD_CLEAR_RGB565;
+            put_u16(r + 2, PXA_RASTER_CLEAR_BYTES);
+            put_u16(r + 4, 0x7f7f);
+            r += PXA_RASTER_CLEAR_BYTES;
+            r[0] = PXA_RASTER_RECORD_FLAT_QUAD;
+            put_u16(r + 2, PXA_RASTER_FLAT_QUAD_BYTES);
+            put_u16(r + 4, 0x7f7f);
+            for (unsigned i = 0; i < 4; ++i) {
+                put_u16(r + 8 + i * 4, i == 1 || i == 2 ? width * 16 : 0);
+                put_u16(r + 10 + i * 4, i >= 2 ? 48 * 16 : 0);
+            }
+            r += PXA_RASTER_FLAT_QUAD_BYTES;
+        }
+        uint8_t *first_quad = r;
+        r[0] = PXA_RASTER_RECORD_TEXTURED_QUAD;
+        r[1] = PXA_RASTER_QUAD_PAINTER | PXA_RASTER_QUAD_LIT_PALETTE | PXA_RASTER_QUAD_SOLID_COLOR;
+        put_u16(r + 2, PXA_RASTER_TEXTURED_QUAD_BYTES);
+        put_u16(r + 6, 0x07e0);
+        for (unsigned i = 0; i < 4; ++i)
+            put_vertex_depth(r + 8 + i * PXA_RASTER_VERTEX_BYTES,
+                             i == 1 || i == 2 ? width * 16 : 0,
+                             i >= 2 ? height * 16 : 0, 0, 0, 0, 256);
+        r += PXA_RASTER_TEXTURED_QUAD_BYTES;
+        for (unsigned i = 0; i < sprites; ++i, r += PXA_RASTER_SPRITE_BYTES) {
+            r[0] = PXA_RASTER_RECORD_SPRITE;
+            put_u16(r + 2, PXA_RASTER_SPRITE_BYTES);
+            put_u16(r + 8, i % width);
+            put_u16(r + 10, (uint16_t)((int)(i % 107) - 4));
+            put_u16(r + 12, 2);
+            put_u16(r + 14, 9);
+            put_u16(r + 20, 1);
+            put_u16(r + 22, 1);
+        }
+        r[0] = PXA_RASTER_RECORD_SPRITE_BATCH;
+        put_u16(r + 2, PXA_RASTER_SPRITE_BATCH_HEADER_BYTES + 2 * PXA_RASTER_SPRITE_INSTANCE_BYTES);
+        put_u16(r + 8, 2);
+        r += PXA_RASTER_SPRITE_BATCH_HEADER_BYTES;
+        for (unsigned i = 0; i < 2; ++i, r += PXA_RASTER_SPRITE_INSTANCE_BYTES) {
+            put_u16(r, i * 4);
+            put_u16(r + 2, 32);
+            put_u16(r + 4, 4);
+            put_u16(r + 6, 44);
+            put_u16(r + 12, 1);
+            put_u16(r + 14, 1);
+        }
+        if (clear_last) {
+            r[0] = PXA_RASTER_RECORD_CLEAR_RGB565;
+            put_u16(r + 2, PXA_RASTER_CLEAR_BYTES);
+            put_u16(r + 4, 0x001f);
+        }
+        if (triangle_fallback) {
+            memcpy(r, first_quad, PXA_RASTER_TEXTURED_QUAD_BYTES);
+            r[1] = 0; /* Conventional depth triangles at the end of the indexed prefix. */
+            put_u16(r + 6, 0);
+        }
+        pxa_raster_draw_list_view_t list;
+        assert(pxa_raster_validate_draw_list(bytes, size, &target, &resources, &list) == PXA_STATUS_OK);
+        pxa_raster_telemetry_t a = {0}, b = {0};
+        memset(pixels, 0x7f, sizeof pixels);
+        pxa_raster_execute_draw_list_rows(bytes, &list, &target, &resources, first, last, &a);
+        memcpy(expected, pixels, sizeof pixels);
+        memset(pixels, 0x7f, sizeof pixels);
+        memset(depth, 0x5a, sizeof depth);
+        pxa_raster_execute_transient_depth_rows(bytes, &list, &target, &resources, first, last, &b);
+        assert(memcmp(pixels, expected, sizeof pixels) == 0);
+        assert(a.covered_pixels == b.covered_pixels && a.clear_commands == b.clear_commands &&
+               a.textured_quad_commands == b.textured_quad_commands && a.sprite_commands == b.sprite_commands &&
+               a.flat_quad_commands == b.flat_quad_commands && a.last_covered_pixels == b.last_covered_pixels);
+        for (unsigned i = 0; i < width * height; ++i)
+            if (i < first * width || i >= last * width) assert(depth[i] == 0x5a5a);
+    }
+}
+
 int main(void) {
+    test_transient_depth_rows();
     test_prefilled_clear();
     test_upload_validation();
     test_painter_lit_palette_and_transparency();
