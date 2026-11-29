@@ -37,6 +37,55 @@ static void test_polygon_area(void) {
     }
 }
 
+static void test_constant_depth_projection(void) {
+    for (uint32_t w = 2; w <= UINT16_MAX; ++w) {
+        const uint32_t multiplier = UINT32_MAX / w + 1u;
+        const int32_t multiple = (RASTER_PERSPECTIVE_UV_LIMIT / (int32_t)w) *
+                                 (int32_t)w;
+        const int32_t inputs[] = {
+            INT32_MIN, -RASTER_PERSPECTIVE_UV_LIMIT, -multiple - 1,
+            -multiple, -multiple + 1, -1, 0, 1, multiple - 1, multiple,
+            multiple + 1, RASTER_PERSPECTIVE_UV_LIMIT, INT32_MAX,
+            (int32_t)(next_random() % (2u * RASTER_PERSPECTIVE_UV_LIMIT)) -
+                RASTER_PERSPECTIVE_UV_LIMIT,
+        };
+        for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i)
+            assert(painter_project_constant_depth(inputs[i], w, multiplier) ==
+                   painter_texture_q8(inputs[i], (int32_t)w));
+    }
+}
+
+/* A perspective face uses one UV representation for its entire edge.
+ * Exercise the first and last covered centers for every possible positive
+ * Q4 height, including clipped starts and the two extreme depth directions.
+ * The intervening depth steps are monotone. */
+static void test_perspective_edge_depth(void) {
+    for (int32_t dy = 1; dy <= UINT16_MAX; ++dy) {
+        // End just past a pixel center, so even a one-subpixel edge has a row.
+        const int16_t bottom = dy <= UINT16_MAX - 6 ? INT16_MAX - 6 : INT16_MAX;
+        const int32_t top = bottom - dy;
+        const raster_vertex_t a = {.y = (int16_t)top, .u = 8, .v = -3};
+        const raster_vertex_t b = {.y = bottom, .u = -2, .v = 7};
+        const int32_t first = painter_row_ceil(a.y) > 0 ? painter_row_ceil(a.y) : 0;
+        const int32_t last = painter_row_ceil(b.y) - 1;
+        for (int direction = 0; direction < 2; ++direction) {
+            const int32_t wa = (int32_t)reciprocal_depth(direction ? UINT16_MAX : 1);
+            const int32_t wb = (int32_t)reciprocal_depth(direction ? 1 : UINT16_MAX);
+            raster_painter_edge_t edge;
+            assert(painter_setup_edge(&a, &b, first, wa, wb, 1, &edge));
+            const int64_t last_w = edge.w + (int64_t)(last - first) * edge.dw;
+            assert(edge.w > 0 && last_w > 0);
+            assert(painter_setup_edge(&a, &b, last, wa, wb, 1, &edge));
+            assert(edge.w == last_w);
+            const int32_t u0 = (int32_t)a.u * wa;
+            const int32_t du = (int32_t)((float)((int32_t)b.u * wb - u0) *
+                                         (16.0f / (float)dy));
+            const int32_t offset = last * 16 + 8 - top;
+            assert(edge.u == u0 + (((int64_t)du * offset) >> 4));
+        }
+    }
+}
+
 int main(void) {
     static uint8_t texels[256 * 256];
     uint16_t palette[256];
@@ -166,5 +215,7 @@ int main(void) {
         assert(painter_perspective_block(remaining, w, dw) == expected);
     }
     test_polygon_area();
+    test_perspective_edge_depth();
+    test_constant_depth_projection();
     return 0;
 }

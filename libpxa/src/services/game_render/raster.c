@@ -1265,13 +1265,9 @@ static uint32_t draw_triangle(const raster_vertex_t *a,
 typedef struct {
     int32_t x, u, v, light;
     int32_t dx, du, dv, dlight;
-    /* Perspective interpolants. On a planar face u/z, v/z and 1/z are linear
-     * in screen space, so stepping them per row and per column and dividing
-     * once per short block keeps the texture straight without a per-texel
-     * divide. `w` is zero when the Guest sent no depth, which selects the
-     * screen-linear mapping. */
-    int32_t uw, vw, w;
-    int32_t duw, dvw, dw;
+    /* u and v hold Q16 affine coordinates or the face's u/z and v/z.
+     * The polygon selects the representation before starting either edge. */
+    int32_t w, dw;
     int32_t end_row;
 } raster_painter_edge_t;
 
@@ -1325,42 +1321,39 @@ static int painter_setup_edge(const raster_vertex_t *a,
     if (edge->end_row <= first_row) return 0;
     per_row = 16.0f / (float)dy;
     edge->dx = (int32_t)((float)((int32_t)b->x - a->x) * per_row * 4096.0f);
-    u0 = (int32_t)a->u * 4096;
-    v0 = (int32_t)a->v * 4096;
-    light0 = (int32_t)a->light * 65536;
-    edge->du = (int32_t)((float)((int32_t)b->u * 4096 - u0) * per_row);
-    edge->dv = (int32_t)((float)((int32_t)b->v * 4096 - v0) * per_row);
-    edge->dlight =
-        (int32_t)((float)((int32_t)b->light * 65536 - light0) * per_row);
     rows16 = ((int64_t)first_row << 4) + RASTER_PAINTER_HALF_SUBPIXEL - a->y;
 #define PXA_PAINTER_EDGE_AT(start, step) \
     ((start) + (int32_t)(((int64_t)(step) * rows16) >> 4))
     edge->x = PXA_PAINTER_EDGE_AT((int32_t)a->x * 4096, edge->dx);
-    edge->u = PXA_PAINTER_EDGE_AT(u0, edge->du);
-    edge->v = PXA_PAINTER_EDGE_AT(v0, edge->dv);
-    edge->light = PXA_PAINTER_EDGE_AT(light0, edge->dlight);
-    if (wa != 0 || wb != 0) {
+    light0 = (int32_t)a->light * 65536;
+    edge->light = light0;
+    edge->dlight = 0;
+    if (a->light != b->light) {
+        edge->dlight =
+            (int32_t)((float)((int32_t)b->light * 65536 - light0) * per_row);
+        edge->light = PXA_PAINTER_EDGE_AT(light0, edge->dlight);
+    }
+    if (wa == wb) {
+        edge->dw = 0;
+        edge->w = wa;
+    } else {
         edge->dw = (int32_t)((float)(wb - wa) * per_row);
         edge->w = painter_clamp32(wa + (((int64_t)edge->dw * rows16) >> 4));
-        if (perspective) {
-            const int32_t uwa = (int32_t)a->u * wa;
-            const int32_t uwb = (int32_t)b->u * wb;
-            const int32_t vwa = (int32_t)a->v * wa;
-            const int32_t vwb = (int32_t)b->v * wb;
-            edge->duw = (int32_t)((float)(uwb - uwa) * per_row);
-            edge->dvw = (int32_t)((float)(vwb - vwa) * per_row);
-            edge->uw = painter_clamp32(uwa + (((int64_t)edge->duw * rows16) >> 4));
-            edge->vw = painter_clamp32(vwa + (((int64_t)edge->dvw * rows16) >> 4));
-        } else {
-            edge->uw = edge->vw = edge->duw = edge->dvw = 0;
-        }
+    }
+    if (perspective) {
+        u0 = (int32_t)a->u * wa;
+        v0 = (int32_t)a->v * wa;
+        edge->du = (int32_t)((float)((int32_t)b->u * wb - u0) * per_row);
+        edge->dv = (int32_t)((float)((int32_t)b->v * wb - v0) * per_row);
+        edge->u = painter_clamp32(u0 + (((int64_t)edge->du * rows16) >> 4));
+        edge->v = painter_clamp32(v0 + (((int64_t)edge->dv * rows16) >> 4));
     } else {
-        edge->w = 0;
-        edge->uw = 0;
-        edge->vw = 0;
-        edge->dw = 0;
-        edge->duw = 0;
-        edge->dvw = 0;
+        u0 = (int32_t)a->u * 4096;
+        v0 = (int32_t)a->v * 4096;
+        edge->du = (int32_t)((float)((int32_t)b->u * 4096 - u0) * per_row);
+        edge->dv = (int32_t)((float)((int32_t)b->v * 4096 - v0) * per_row);
+        edge->u = PXA_PAINTER_EDGE_AT(u0, edge->du);
+        edge->v = PXA_PAINTER_EDGE_AT(v0, edge->dv);
     }
 #undef PXA_PAINTER_EDGE_AT
     return 1;
@@ -1393,8 +1386,6 @@ static void painter_step_edge(raster_painter_edge_t *edge) {
     edge->u += edge->du;
     edge->v += edge->dv;
     edge->light += edge->dlight;
-    edge->uw += edge->duw;
-    edge->vw += edge->dvw;
     edge->w += edge->dw;
 }
 
@@ -1603,6 +1594,66 @@ static RASTER_NOINLINE uint32_t painter_span_depth_textured(
         mask_u, mask_v, log2_width, w, dw, transparent);
 }
 
+/* For a positive 16-bit depth greater than one, ceil(2^32 / w) fits
+ * uint32_t. The high product gives the magnitude quotient or one more.
+ * The clamped numerator plus w still fits uint32_t, including the correction. */
+static inline int32_t painter_project_constant_depth(
+    int32_t uv, uint32_t w, uint32_t multiplier) {
+    if (uv > RASTER_PERSPECTIVE_UV_LIMIT) uv = RASTER_PERSPECTIVE_UV_LIMIT;
+    if (uv < -RASTER_PERSPECTIVE_UV_LIMIT) uv = -RASTER_PERSPECTIVE_UV_LIMIT;
+    const uint32_t magnitude = (uint32_t)(uv < 0 ? -uv : uv) *
+                               RASTER_TEXTURE_Q8_FROM_UV_Q4;
+    uint32_t quotient = (uint32_t)(((uint64_t)magnitude * multiplier) >> 32);
+    quotient -= quotient * w > magnitude;
+    return uv < 0 ? -(int32_t)quotient : (int32_t)quotient;
+}
+
+/* A quantized horizontal depth step of zero is frequent even on slanted
+ * faces. Keep the normal block endpoints and signed rounding so that the
+ * same texels win depth tests at clipped edges and at block boundaries. */
+static RASTER_NOINLINE uint32_t painter_perspective_constant_depth(
+    uint16_t *out, uint16_t *depth, int32_t count, uint32_t w,
+    int32_t uw, int32_t vw, int32_t duw, int32_t dvw,
+    const uint8_t *texels, const uint16_t *lit, uint32_t mask_u,
+    uint32_t mask_v, uint8_t log2_width, int transparent) {
+    const uint32_t multiplier = UINT32_MAX / w + 1u;
+    int32_t uq = painter_project_constant_depth(uw, w, multiplier);
+    int32_t vq = painter_project_constant_depth(vw, w, multiplier);
+    uint32_t covered = 0;
+    while (count > 0) {
+        const uint32_t u = (uint32_t)uq << 8;
+        const uint32_t v = (uint32_t)vq << 8;
+        const int32_t block = count < RASTER_PERSPECTIVE_BLOCK_MAX_PIXELS
+            ? count : RASTER_PERSPECTIVE_BLOCK_MAX_PIXELS;
+        int32_t du = 0, dv = 0;
+        if (block > 1) {
+            uw = painter_clamp32(uw + (int64_t)duw * block);
+            vw = painter_clamp32(vw + (int64_t)dvw * block);
+            const int32_t end_u = painter_project_constant_depth(uw, w, multiplier);
+            const int32_t end_v = painter_project_constant_depth(vw, w, multiplier);
+            du = painter_block_step(end_u - uq, block);
+            dv = painter_block_step(end_v - vq, block);
+            uq = end_u;
+            vq = end_v;
+        }
+        const uint32_t row_v = v << log2_width;
+        const uint32_t row_step = (uint32_t)dv << log2_width;
+        const uint32_t row_mask = mask_v << log2_width;
+        if (transparent)
+            covered += painter_span_depth_textured_bounded(
+                out, depth, (uint32_t)block, u, row_v, du, row_step, texels, lit,
+                mask_u, row_mask, w, 0, 1);
+        else
+            covered += painter_span_depth_textured_bounded(
+                out, depth, (uint32_t)block, u, row_v, du, row_step, texels, lit,
+                mask_u, row_mask, w, 0, 0);
+        count -= block;
+        out += block;
+        depth += block;
+    }
+    return covered;
+}
+
 /* Solid faces need neither UV nor palette sampling. Prove the depth range
  * once, as for textured spans, instead of clamping each pixel. Keep the rare
  * out-of-range path wide so clipped/degenerate interpolants cannot overflow. */
@@ -1748,6 +1799,10 @@ static uint32_t draw_painter_polygon(
         for (i = 0; i < count; ++i)
             reciprocal[i] = (int32_t)reciprocal_depth(vertices[i].depth);
     }
+    /* With perspective enabled all vertex reciprocals are in [8, 524288].
+     * Row centers lie on the half-open edge. Truncating its slope towards
+     * zero moves the interpolant towards the start; float rounding over the
+     * entire edge is below one depth unit. Both edge depths stay positive. */
     left.vertices = right.vertices = vertices;
     left.reciprocal = right.reciprocal = reciprocal;
     left.count = right.count = count;
@@ -1793,19 +1848,15 @@ static uint32_t draw_painter_polygon(
                 previous_width = width;
             }
             const int64_t prestep = ((int64_t)x0 << 16) + 0x8000 - l->x;
-            const int perspective_span =
-                perspective && l->w > 0 && r->w > 0;
             int32_t du = 0, dv = 0, dlight = 0;
             uint32_t u = 0, v = 0;
             int32_t light = (int32_t)min_light << 16;
             const int32_t light_low = (int32_t)min_light << 16;
             const int32_t light_high = ((int32_t)max_light << 16) | 0xffff;
             int32_t light_end = light;
-            /* Perspective blocks replace screen-linear UVs before use. Solid
-             * spans do not sample a texture. Keep the affine fallback when
-             * reciprocal endpoints are invalid, without paying for it on
-             * every normal perspective span. */
-            if (!flat && !perspective_span) {
+            /* Depthless faces and UV products outside the supported range
+             * already selected the affine representation at polygon setup. */
+            if (!flat && !perspective) {
                 du = (int32_t)((float)(r->u - l->u) * per_pixel);
                 dv = (int32_t)((float)(r->v - l->v) * per_pixel);
                 u = (uint32_t)(l->u +
@@ -1857,7 +1908,7 @@ static uint32_t draw_painter_polygon(
             int32_t u_texture_q8 = 0;
             int32_t v_texture_q8 = 0;
             int32_t bx0 = x0;
-            if ((coverage_mode == 3 || perspective_span) && l->w > 0 && r->w > 0) {
+            if ((coverage_mode == 3 || perspective) && l->w > 0 && r->w > 0) {
                 dw = (int32_t)((float)(r->w - l->w) * per_pixel);
                 w = painter_clamp32(l->w + (((int64_t)dw * prestep) >> 16));
                 if (w <= 0) {
@@ -1865,21 +1916,28 @@ static uint32_t draw_painter_polygon(
                     dw = 0;
                 }
             }
-            if (coverage_mode == 3 && perspective_span &&
+            if (coverage_mode == 3 && perspective &&
                 painter_depth_span_occluded(depth_out, (uint32_t)(x1 - x0), w, dw))
                 goto next_row;
-            if (perspective_span) {
-                duw = (int32_t)((float)(r->uw - l->uw) * per_pixel);
-                dvw = (int32_t)((float)(r->vw - l->vw) * per_pixel);
-                uw = painter_clamp32(l->uw + (((int64_t)duw * prestep) >> 16));
-                vw = painter_clamp32(l->vw + (((int64_t)dvw * prestep) >> 16));
+            if (perspective) {
+                duw = (int32_t)((float)(r->u - l->u) * per_pixel);
+                dvw = (int32_t)((float)(r->v - l->v) * per_pixel);
+                uw = painter_clamp32(l->u + (((int64_t)duw * prestep) >> 16));
+                vw = painter_clamp32(l->v + (((int64_t)dvw * prestep) >> 16));
+                if (dw == 0 && w > 1 && w <= UINT16_MAX && depth_palette != NULL) {
+                    covered += painter_perspective_constant_depth(
+                        out, depth_out, x1 - x0, (uint32_t)w, uw, vw, duw, dvw,
+                        texture->pixels, depth_palette, texture_mask_u,
+                        texture_mask_v, texture_log2_width, transparent);
+                    goto next_row;
+                }
                 u_texture_q8 = painter_texture_q8(uw, w);
                 v_texture_q8 = painter_texture_q8(vw, w);
             }
             while (bx0 < x1) {
                 int32_t bx1 = x1;
                 int32_t depth_w = w;
-                if (perspective_span) {
+                if (perspective) {
                     const int32_t block =
                         painter_perspective_block(x1 - bx0, w, dw);
                     int32_t w_end =
