@@ -63,7 +63,7 @@ static pxa_status_t backend_query(void *context, uint64_t provider_context,
     backend_t *backend = context;
     assert(provider_context == UINT64_C(0x1234));
     memset(telemetry, 0, sizeof(*telemetry));
-    telemetry->submitted_frames = 12;
+    telemetry->submitted_frames = UINT64_C(0x0123456789abcdef);
     telemetry->draw_list_bytes = 4096;
     telemetry->last_host_raster_us = 321;
     telemetry->rendered_frames = 10;
@@ -194,7 +194,8 @@ int main(void) {
     assert(pxa_runtime_io(runtime, component, handle,
                           PXA_GAME_RENDER_IO_TELEMETRY, io, sizeof(io)) ==
            (int32_t)sizeof(io));
-    assert(pxa_read_u64(io) == 12 && pxa_read_u64(io + 8) == 4096 &&
+    assert(pxa_read_u64(io) == UINT64_C(0x0123456789abcdef) &&
+           pxa_read_u64(io + 8) == 4096 &&
            pxa_read_u32(io + 84) == 321 && pxa_read_u64(io + 88) == 10 &&
            pxa_read_u64(io + 96) == 9);
     assert(pxa_handle_close(runtime, component, handle) == PXA_STATUS_OK);
@@ -289,14 +290,22 @@ int main(void) {
     assert((int32_t)pxa_read_u32(event.payload.data) == PXA_STATUS_OK);
     {
         pxa_handle64_t wide = pxa_read_u64(event.payload.data + 4);
+        union {
+            uint64_t alignment;
+            uint8_t bytes[PXA_GAME_RENDER_TELEMETRY_BYTES + 2];
+        } unaligned;
+        memset(unaligned.bytes, 0xa5, sizeof(unaligned.bytes));
         assert((uint32_t)(wide >> 32) == UINT16_MAX + UINT32_C(1));
         assert(pxa_read_u16(event.payload.data + 28) == 400);
         assert(pxa_event_consume(runtime, component, view.token) ==
                PXA_STATUS_OK);
         assert(pxa_component_begin_event(runtime, component) == PXA_STATUS_OK);
         assert(pxa_runtime_io64(runtime, component, wide,
-                                PXA_GAME_RENDER_IO_TELEMETRY, io,
+                                PXA_GAME_RENDER_IO_TELEMETRY, unaligned.bytes + 1,
                                 sizeof(io)) == (int32_t)sizeof(io));
+        assert(unaligned.bytes[0] == 0xa5 &&
+               unaligned.bytes[sizeof(unaligned.bytes) - 1] == 0xa5);
+        assert(memcmp(unaligned.bytes + 1, io, sizeof(io)) == 0);
         assert(pxa_handle_close64(runtime, component, wide) == PXA_STATUS_OK);
         assert(pxa_runtime_io64(runtime, component, wide,
                                 PXA_GAME_RENDER_IO_TELEMETRY, io,

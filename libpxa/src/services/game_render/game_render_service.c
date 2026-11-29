@@ -361,23 +361,23 @@ static int32_t context_io(void *context, uint32_t operation, uint8_t *data,
             resource->service->backend.context, resource->provider_context,
             &telemetry));
         if (status == PXA_STATUS_OK) {
-            pxa_write_u64(data, telemetry.submitted_frames);
-            pxa_write_u64(data + 8, telemetry.draw_list_bytes);
-            pxa_write_u64(data + 16, telemetry.covered_pixels);
-            pxa_write_u64(data + 24, telemetry.host_raster_us);
-            pxa_write_u64(data + 32, telemetry.queue_wait_us);
-            pxa_write_u64(data + 40, telemetry.present_us);
-            pxa_write_u64(data + 48, telemetry.dropped_frames);
-            pxa_write_u32(data + 56, telemetry.clear_commands);
-            pxa_write_u32(data + 60, telemetry.flat_quad_commands);
-            pxa_write_u32(data + 64, telemetry.textured_quad_commands);
-            pxa_write_u32(data + 68, telemetry.sprite_commands);
-            pxa_write_u32(data + 72, telemetry.rejected_lists);
-            pxa_write_u32(data + 76, telemetry.last_draw_list_bytes);
-            pxa_write_u32(data + 80, telemetry.last_covered_pixels);
-            pxa_write_u32(data + 84, telemetry.last_host_raster_us);
-            pxa_write_u64(data + 88, telemetry.rendered_frames);
-            pxa_write_u64(data + 96, telemetry.visible_frames);
+            pxa_wire_generated_store_u64(data, telemetry.submitted_frames);
+            pxa_wire_generated_store_u64(data + 8, telemetry.draw_list_bytes);
+            pxa_wire_generated_store_u64(data + 16, telemetry.covered_pixels);
+            pxa_wire_generated_store_u64(data + 24, telemetry.host_raster_us);
+            pxa_wire_generated_store_u64(data + 32, telemetry.queue_wait_us);
+            pxa_wire_generated_store_u64(data + 40, telemetry.present_us);
+            pxa_wire_generated_store_u64(data + 48, telemetry.dropped_frames);
+            pxa_wire_generated_store_u32(data + 56, telemetry.clear_commands);
+            pxa_wire_generated_store_u32(data + 60, telemetry.flat_quad_commands);
+            pxa_wire_generated_store_u32(data + 64, telemetry.textured_quad_commands);
+            pxa_wire_generated_store_u32(data + 68, telemetry.sprite_commands);
+            pxa_wire_generated_store_u32(data + 72, telemetry.rejected_lists);
+            pxa_wire_generated_store_u32(data + 76, telemetry.last_draw_list_bytes);
+            pxa_wire_generated_store_u32(data + 80, telemetry.last_covered_pixels);
+            pxa_wire_generated_store_u32(data + 84, telemetry.last_host_raster_us);
+            pxa_wire_generated_store_u64(data + 88, telemetry.rendered_frames);
+            pxa_wire_generated_store_u64(data + 96, telemetry.visible_frames);
         }
     } else {
         return PXA_STATUS_UNSUPPORTED;
