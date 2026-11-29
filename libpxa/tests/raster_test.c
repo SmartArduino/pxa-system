@@ -854,6 +854,35 @@ static void test_painter_depth(void) {
     pxa_raster_execute_draw_list(bytes, &list, &target, &resources, NULL);
     assert(pixels[3 * 8 + 1] == UINT16_C(0x07e0));
     assert(pixels[3 * 8 + 6] == UINT16_C(0xf800));
+
+    /* The second quad can reuse the first material. Its vertices still
+     * determine validity, and a changed material must be checked anew. */
+    uint8_t *first = bytes + PXA_RASTER_DRAW_HEADER_BYTES + PXA_RASTER_CLEAR_BYTES;
+    uint8_t *second = first + PXA_RASTER_TEXTURED_QUAD_BYTES;
+    second[4] = first[4];
+    assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target, &resources, &list) ==
+           PXA_STATUS_OK);
+    assert(list.texture_mask == 1 && list.uses_palette && list.uses_depth);
+    uint8_t *last_vertex = second + 8 + 3 * PXA_RASTER_VERTEX_BYTES;
+    last_vertex[9] = 1;
+    assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target, &resources, &list) ==
+           PXA_STATUS_PROTOCOL_ERROR);
+    last_vertex[9] = 0;
+    last_vertex[8] = (uint8_t)resources.palette_light_levels;
+    assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target, &resources, &list) ==
+           PXA_STATUS_PROTOCOL_ERROR);
+    last_vertex[8] = 0;
+    put_u16(last_vertex + 10, 0);
+    assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target, &resources, &list) ==
+           PXA_STATUS_PROTOCOL_ERROR);
+    put_u16(last_vertex + 10, 128);
+    second[4] = PXA_RASTER_MAX_TEXTURES;
+    assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target, &resources, &list) ==
+           PXA_STATUS_BAD_STATE);
+    second[4] = first[4];
+    memcpy(last_vertex, second + 8 + PXA_RASTER_VERTEX_BYTES, 4);
+    assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target, &resources, &list) ==
+           PXA_STATUS_INVALID_ARGUMENT);
 }
 
 static void test_depth_span_equivalence(void) {

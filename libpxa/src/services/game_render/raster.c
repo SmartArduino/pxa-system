@@ -181,6 +181,27 @@ static int64_t polygon_area2(const raster_vertex_t *v, uint8_t count) {
            (int64_t)(v[2].y - v[0].y) * (last->x - v[1].x);
 }
 
+/* Painter-depth textured quads share their material header, but every
+ * vertex still supplies independent light, depth and geometry. */
+static pxa_status_t validate_depth_texture_vertices(const uint8_t *record,
+                                                    uint16_t light_levels) {
+    const uint8_t *v0 = record + 8;
+    const uint8_t *v1 = v0 + PXA_RASTER_VERTEX_BYTES;
+    const uint8_t *v2 = v1 + PXA_RASTER_VERTEX_BYTES;
+    const uint8_t *v3 = v2 + PXA_RASTER_VERTEX_BYTES;
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t *v = v0 + i * PXA_RASTER_VERTEX_BYTES;
+        if (v[9] != 0 || v[8] >= light_levels || read_u16(v + 10) == 0)
+            return PXA_STATUS_PROTOCOL_ERROR;
+    }
+    const int32_t dx02 = read_i16(v2) - read_i16(v0);
+    const int32_t dy02 = read_i16(v2 + 2) - read_i16(v0 + 2);
+    const int32_t dx13 = read_i16(v3) - read_i16(v1);
+    const int32_t dy13 = read_i16(v3 + 2) - read_i16(v1 + 2);
+    return (int64_t)dx02 * dy13 == (int64_t)dy02 * dx13
+        ? PXA_STATUS_INVALID_ARGUMENT : PXA_STATUS_OK;
+}
+
 static pxa_status_t validate_quad(const uint8_t *record, uint16_t record_size,
                                   uint8_t textured,
                                   uint16_t abi_minor,
@@ -600,6 +621,21 @@ pxa_status_t pxa_raster_validate_draw_list(
                     ((flags & PXA_RASTER_QUAD_LIT_PALETTE) &&
                      !(required & PXA_RASTER_CAP_PAINTER_DEPTH)))
                     return PXA_STATUS_PROTOCOL_ERROR;
+                if (type == PXA_RASTER_RECORD_TEXTURED_QUAD &&
+                    (flags & (PXA_RASTER_QUAD_LIT_PALETTE | PXA_RASTER_QUAD_SOLID_COLOR)) ==
+                        PXA_RASTER_QUAD_LIT_PALETTE) {
+                    /* Identical validated headers carry the same bindings. Check
+                     * each quad's own vertices before recording the run's dependencies. */
+                    const uint8_t *header = bytes + offset;
+                    while (index + 1u < command_count && size - offset - record_size >= record_size &&
+                           memcmp(bytes + offset + record_size, header, 8) == 0) {
+                        offset += record_size;
+                        ++index;
+                        status = validate_depth_texture_vertices(bytes + offset,
+                                                                 resources->palette_light_levels);
+                        if (status != PXA_STATUS_OK) return status;
+                    }
+                }
             } else if (type == PXA_RASTER_RECORD_TRIANGLE_BATCH || abi_minor >= 1) {
                 if (target->scratch_mode != PXA_RASTER_SCRATCH_DEPTH16)
                     return PXA_STATUS_BAD_STATE;
