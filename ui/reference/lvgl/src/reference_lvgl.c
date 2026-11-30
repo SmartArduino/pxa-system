@@ -4363,6 +4363,16 @@ static int32_t page_row_gap(const pxsys_reference_lvgl_t* ui,
     return ui_px(ui, layout->size_class == PXSYS_UI_SIZE_COMPACT ? 8 : 12);
 }
 
+static void page_scroll_begin(lv_event_t* event) {
+    lv_indev_t* device = lv_indev_active();
+    if (device == NULL || lv_indev_get_type(device) != LV_INDEV_TYPE_POINTER ||
+        lv_event_get_param(event) != NULL)
+        return;
+    lv_obj_t* content = lv_event_get_current_target(event);
+    lv_timer_t* refresh = lv_display_get_refr_timer(lv_obj_get_display(content));
+    if (refresh != NULL) lv_timer_ready(refresh);
+}
+
 static void page_content_init(pxsys_reference_lvgl_t* ui,
                               const pxsys_reference_layout_t* layout) {
     lv_obj_set_layout(ui->content, LV_LAYOUT_FLEX);
@@ -4375,6 +4385,7 @@ static void page_content_init(pxsys_reference_lvgl_t* ui,
     lv_obj_set_scroll_dir(ui->content, LV_DIR_VER);
     lv_obj_set_scroll_elastic(ui->content, false);
     lv_obj_set_scrollbar_mode(ui->content, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_add_event_cb(ui->content, page_scroll_begin, LV_EVENT_SCROLL_BEGIN, NULL);
 }
 
 static lv_obj_t* make_settings_header_button(pxsys_reference_lvgl_t* ui,
@@ -9603,9 +9614,10 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
             layout.size_class == PXSYS_UI_SIZE_COMPACT ? 34 : 38,
             title_font != NULL ? (int32_t)title_font->line_height + 6 : 34);
         const int32_t header_height = LV_MAX(title_height, ui_px(ui, 42));
-        const int32_t list_top = header_height + page_row_gap(ui, &layout);
+        const bool settings = ui->active_page == REFERENCE_PAGE_SETTINGS;
+        const int32_t list_top = (settings ? title_height : header_height) + page_row_gap(ui, &layout);
         const bool fixed_header = (int32_t)layout.content.height >= list_top + ui_px(ui, 88) &&
-            (ui->active_page == REFERENCE_PAGE_APP_MANAGER ||
+            (settings || ui->active_page == REFERENCE_PAGE_APP_MANAGER ||
              ui->active_page == REFERENCE_PAGE_INPUT_METHOD_APPS ||
              (ui->active_page == REFERENCE_PAGE_FILE_MANAGER && ui->file_edit_mode == 0) ||
              (ui->active_page == REFERENCE_PAGE_WIFI && ui->wifi_input_stage == 0));
@@ -9682,8 +9694,8 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
                 title_key = "input-method.apps.title";
                 title_default = "Input method apps";
             }
-            lv_obj_t* title_parent = ui->content;
-            if (ui->active_page != REFERENCE_PAGE_SETTINGS) {
+            lv_obj_t* title_parent = fixed_header ? ui->page_frame : ui->content;
+            if (!settings) {
                 lv_obj_t* header = lv_obj_create(fixed_header ? ui->page_frame : ui->content);
                 style_plain(header);
                 lv_obj_set_size(header, fixed_header ? (int32_t)layout.content.width :
@@ -9706,9 +9718,10 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
                                    translated(ui, title_key, title_default),
                                    title_font,
                                    color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
-            if (title_parent == ui->content) {
-                lv_obj_set_width(ui->title, LV_PCT(100));
-                lv_obj_set_height(ui->title, title_height);
+            if (settings) {
+                if (fixed_header) lv_obj_set_pos(ui->title, layout.content.x - frame_x, 0);
+                lv_obj_set_size(ui->title, fixed_header ? (int32_t)layout.content.width : LV_PCT(100),
+                                title_height);
             } else {
                 lv_obj_set_flex_grow(ui->title, 1);
             }

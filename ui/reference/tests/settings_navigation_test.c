@@ -262,6 +262,20 @@ static void check_toast(fixture_t* f) {
     assert(!lv_obj_is_hidden(label) && !lv_timer_get_paused(timer));
     toast_hide(timer);
 }
+static void check_settings_header(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    assert(ui->active_page == REFERENCE_PAGE_SETTINGS);
+    assert(ui->page_frame != NULL && lv_obj_get_parent(ui->title) == ui->page_frame);
+    lv_obj_update_layout(ui->content);
+    lv_area_t title_before, title_after;
+    lv_obj_get_coords(ui->title, &title_before);
+    lv_obj_scroll_to_y(ui->content, 70, LV_ANIM_OFF);
+    assert(lv_obj_get_scroll_y(ui->content) > 0);
+    lv_obj_get_coords(ui->title, &title_after);
+    assert(lv_area_is_equal(&title_before, &title_after));
+    lv_obj_scroll_to_y(ui->content, 0, LV_ANIM_OFF);
+}
+
 static void check_roles(fixture_t* f) {
     static const char* const roles[] = {PXSYS_ROLE_SOUND_SETTINGS, PXSYS_ROLE_DEVICE_INFO,
         PXSYS_ROLE_APP_MANAGER, PXSYS_ROLE_FILE_MANAGER};
@@ -705,6 +719,7 @@ int main(void) {
             create(&f, display, mode == 1, mode == 0 ? LV_INDEV_TYPE_KEYPAD :
                 mode == 1 ? LV_INDEV_TYPE_ENCODER : LV_INDEV_TYPE_POINTER);
             check_toast(&f);
+            if (i == 2) check_settings_header(&f);
             check_roles(&f);
             check_subpages(&f);
             check_connected_wifi(&f);
