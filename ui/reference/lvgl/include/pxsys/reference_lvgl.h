@@ -503,6 +503,8 @@ pxsys_status_t pxsys_reference_lvgl_key_activate(pxsys_reference_lvgl_t* ui,
 pxsys_status_t pxsys_reference_lvgl_set_locked(pxsys_reference_lvgl_t* ui,
                                                bool locked);
 bool pxsys_reference_lvgl_is_locked(const pxsys_reference_lvgl_t* ui);
+/* The launcher owns the visible content. Call on the LVGL task or under its lock. */
+bool pxsys_reference_lvgl_is_launcher_visible(const pxsys_reference_lvgl_t* ui);
 /* Shared policy for every gamepad product. Call each input poll, including zero,
  * on the LVGL task before shortcuts, focus navigation or application delivery.
  * Aggregate physical and injected buttons. Any fresh press unlocks; true means

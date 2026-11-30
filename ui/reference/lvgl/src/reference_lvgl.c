@@ -4134,7 +4134,7 @@ static void launcher_rasterize_icon(launcher_item_t* item) {
     const int32_t width = lv_obj_get_width(image);
     const int32_t height = lv_obj_get_height(image);
     if (width <= 0 || height <= 0 || width > 128 || height > 128 ||
-        lv_image_get_scale(image) > LV_SCALE_NONE / 2)
+        lv_image_get_scale(image) >= LV_SCALE_NONE)
         return;
     /* Icons use CONTAIN and an alpha background. Rasterize at their desktop
      * size once so paging can blend native pixels without resampling a PNG. */
@@ -4155,7 +4155,8 @@ static void launcher_rasterize_icon(launcher_item_t* item) {
 
 static void launcher_icons_idle(lv_timer_t* timer) {
     pxsys_reference_lvgl_t* ui = lv_timer_get_user_data(timer);
-    if (ui->launcher_drag_item != NULL || status_interaction_active(ui)) return;
+    if (ui->launcher_drag_item != NULL || status_interaction_active(ui) ||
+        lv_obj_is_scrolling(ui->content)) return;
     /* Bring the visible page to its final appearance before prefetching
      * off-screen objects or opening any of their icon files. */
     if (ui->resolve_app_icon != NULL && launcher_load_icons(ui, ui->launcher_page, 0, 1) == 0)
@@ -11144,6 +11145,11 @@ pxsys_status_t pxsys_reference_lvgl_set_locked(pxsys_reference_lvgl_t* ui,
 
 bool pxsys_reference_lvgl_is_locked(const pxsys_reference_lvgl_t* ui) {
     return ui_valid(ui) && ui->locked;
+}
+
+bool pxsys_reference_lvgl_is_launcher_visible(const pxsys_reference_lvgl_t* ui) {
+    return ui_valid(ui) && !ui->locked && ui->content_active &&
+           ui->rendered_view_key == (uint32_t)REFERENCE_PAGE_HOME + 1u;
 }
 
 bool pxsys_reference_lvgl_handle_gamepad(pxsys_reference_lvgl_t* ui,

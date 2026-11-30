@@ -72,7 +72,7 @@ static bool resolve_icon(void* context, const pxsys_app_descriptor_t* app,
 }
 
 #if LV_USE_SNAPSHOT
-static void check_launcher_raster(lv_display_t* display) {
+static void check_launcher_raster(lv_display_t* display, int32_t size) {
     static uint32_t pixels[160 * 96];
     for (unsigned y = 16; y < 80; ++y)
         for (unsigned x = 20; x < 140; ++x)
@@ -84,21 +84,22 @@ static void check_launcher_raster(lv_display_t* display) {
     launcher_item_t item = {.icon = {.source = &source}};
     item.icon_marker = lv_obj_create(lv_display_get_layer_top(display));
     style_plain(item.icon_marker);
-    lv_obj_set_size(item.icon_marker, 48, 48);
+    lv_obj_set_size(item.icon_marker, size, size);
     lv_obj_t* image = lv_image_create(item.icon_marker);
     lv_obj_set_size(image, LV_PCT(100), LV_PCT(100));
     lv_image_set_src(image, &source);
     lv_image_set_inner_align(image, LV_IMAGE_ALIGN_CONTAIN);
     lv_obj_center(image);
     lv_draw_buf_t* original = lv_snapshot_take(image, LV_COLOR_FORMAT_ARGB8888);
-    assert(original != NULL && lv_image_get_scale(image) < LV_SCALE_NONE / 2);
+    assert(original != NULL && lv_image_get_scale(image) < LV_SCALE_NONE);
     launcher_rasterize_icon(&item);
     assert(item.icon.source != &source && lv_image_get_scale(image) == LV_SCALE_NONE);
     lv_draw_buf_t* raster = lv_snapshot_take(image, LV_COLOR_FORMAT_ARGB8888);
-    assert(raster != NULL && raster->header.w == 48 && raster->header.h == 48);
+    assert(raster != NULL && raster->header.w == (uint32_t)size &&
+           raster->header.h == (uint32_t)size);
     for (uint32_t y = 0; y < raster->header.h; ++y)
         assert(memcmp(lv_draw_buf_goto_xy(original, 0, y),
-                      lv_draw_buf_goto_xy(raster, 0, y), 48 * sizeof(uint32_t)) == 0);
+                      lv_draw_buf_goto_xy(raster, 0, y), (size_t)size * sizeof(uint32_t)) == 0);
     lv_draw_buf_destroy(original);
     lv_draw_buf_destroy(raster);
     lv_obj_delete(item.icon_marker);
@@ -197,6 +198,7 @@ static void check_paging(lv_display_t* display, bool animations) {
     assert(pxsys_reference_lvgl_create(&config, &ui) == PXSYS_STATUS_OK);
     assert(pxsys_reference_lvgl_set_animations_enabled(ui, animations) == PXSYS_STATUS_OK);
     assert(pxsys_reference_lvgl_start(ui) == PXSYS_STATUS_OK);
+    assert(pxsys_reference_lvgl_is_launcher_visible(ui));
     assert(ui->launcher_count == count);
     assert(!ui->launcher_keep_tiles);
     assert(lv_obj_get_child_count(ui->content) == per_page + 1u);
@@ -257,11 +259,13 @@ static void check_paging(lv_display_t* display, bool animations) {
     app_context_t home = {ui, REFERENCE_PAGE_HOME};
     for (unsigned round = 0; round < 3; ++round) {
         assert(app_background(NULL, &home) == PXSYS_STATUS_OK);
+        assert(!pxsys_reference_lvgl_is_launcher_visible(ui));
         assert(icons.live == 0);
         assert(icons.acquired == icons.released);
         rebuild(ui);
         assert(icons.live == 0);
         assert(app_foreground(NULL, &home) == PXSYS_STATUS_OK);
+        assert(pxsys_reference_lvgl_is_launcher_visible(ui));
         assert(ui->launcher_count == count && icons.live == 0);
         for (size_t i = 0; i < per_page; ++i) {
             lv_tick_inc(32);
@@ -353,6 +357,7 @@ static void check_recent_delete(lv_display_t* display) {
     (void)lv_timer_handler();
     assert(ui->task_switcher == NULL && ui->recent_items == NULL);
     assert(open_role(ui, PXSYS_ROLE_SETTINGS) == PXSYS_STATUS_OK);
+    assert(!pxsys_reference_lvgl_is_launcher_visible(ui));
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
     task_preview_t* preview = &ui->task_previews[0];
     assert(pxsys_task_manager_current(pxsys_standard_system_tasks(system), &preview->instance) ==
@@ -497,7 +502,8 @@ int main(void) {
     lv_display_set_buffers(display, buffer, NULL, sizeof(buffer), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
 #if LV_USE_SNAPSHOT
-    check_launcher_raster(display);
+    check_launcher_raster(display, 48);
+    check_launcher_raster(display, 96);
 #endif
     const int sizes[][2] = {{320, 240}, {240, 320}, {480, 320}};
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
