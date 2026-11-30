@@ -278,6 +278,12 @@ static void test_navigation_and_single_instance(void) {
                tasks, settings_instance, PXSYS_STOP_NORMAL) ==
            PXSYS_STATUS_PENDING);
     assert(pxsys_task_manager_count(tasks) == 2 && fake.active == 2);
+    assert(pxsys_task_manager_task(tasks, 0, &instance, &recent_snapshot) == PXSYS_STATUS_OK);
+    assert(instance.slot == home_instance.slot && instance.generation == home_instance.generation);
+    assert(recent_snapshot.lifecycle.state == PXSYS_APP_FOREGROUND);
+    assert(pxsys_task_manager_task(tasks, 1, &instance, &recent_snapshot) == PXSYS_STATUS_OK);
+    assert(instance.slot == settings_instance.slot && instance.generation == settings_instance.generation);
+    assert(recent_snapshot.lifecycle.state == PXSYS_APP_STOPPING);
     assert(pxsys_task_manager_report_stopped(tasks, settings_instance,
                                              PXSYS_STOP_NORMAL) ==
            PXSYS_STATUS_OK);

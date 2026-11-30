@@ -367,8 +367,12 @@ pxsys_status_t pxsys_task_manager_finish_top(pxsys_task_manager_t* manager,
     if (manager->count == 0)
         return PXSYS_STATUS_NOT_FOUND;
     status = pxsys_runtime_stop(manager->runtime, manager->stack[manager->count - 1u], reason);
-    if (status == PXSYS_STATUS_PENDING)
+    if (status == PXSYS_STATUS_PENDING) {
+        /* Keep the stop in the stack until its provider reports completion,
+         * but let a ready task take the screen while cleanup runs. */
+        (void)foreground_after_top(manager);
         return status;
+    }
     if (status != PXSYS_STATUS_OK)
         return status;
     manager->count--;
@@ -386,6 +390,8 @@ pxsys_status_t pxsys_task_manager_finish_instance(pxsys_task_manager_t* manager,
     if (index == manager->count)
         return PXSYS_STATUS_NOT_FOUND;
     status = pxsys_runtime_stop(manager->runtime, manager->stack[index], reason);
+    if (status == PXSYS_STATUS_PENDING && index + 1u == manager->count)
+        (void)foreground_after_top(manager);
     if (status != PXSYS_STATUS_OK)
         return status;
     return remove_task(manager, index);

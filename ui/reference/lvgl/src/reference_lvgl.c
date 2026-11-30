@@ -830,6 +830,7 @@ struct pxsys_reference_lvgl {
     pxsys_reference_lvgl_lock_changed_fn application_presentation_changed;
     lv_obj_t* application_motion_image;
     lv_draw_buf_t* application_motion_snapshot;
+    void (*interrupt_launch_animation)(void);
     uint8_t application_motion_capture_attempted;
     uint8_t application_presentation_hidden;
     void* performance_context;
@@ -1602,6 +1603,7 @@ static void navigation_back(pxsys_reference_lvgl_t* ui) {
         return;
     }
     if (ui->locked) return;
+    if (ui->interrupt_launch_animation != NULL) ui->interrupt_launch_animation();
     if (task_switcher_is_open(ui)) {
         close_task_switcher(ui);
         return;
@@ -2735,10 +2737,12 @@ static lv_draw_buf_t* capture_transformed_application(
     /* A Surface app may already have a clean frame from the drag. Reuse it
      * for the card instead of rendering the whole app off-screen again. */
     if (!borrowed) {
-        application_motion_set(ui, 256, 0, 0, 0);
+        const bool transformed_app = scale != LV_SCALE_NONE ||
+            translate_x != 0 || translate_y != 0 || radius != 0;
+        if (transformed_app) application_motion_set(ui, LV_SCALE_NONE, 0, 0, 0);
         lv_obj_get_coords(app, &untransformed);
         source = lv_snapshot_take(app, LV_COLOR_FORMAT_RGB565);
-        application_motion_set(ui, scale, translate_x, translate_y, radius);
+        if (transformed_app) application_motion_set(ui, scale, translate_x, translate_y, radius);
     }
     if (source == NULL) return NULL;
     ext = ((int32_t)source->header.w - source_width) / 2;
@@ -3233,10 +3237,10 @@ static void home_clicked(lv_event_t* event) {
 
 static void open_task_switcher(pxsys_reference_lvgl_t* ui) {
     if (!ui_valid(ui)) return;
+    if (ui->interrupt_launch_animation != NULL) ui->interrupt_launch_animation();
     if (ui->notification_shade_open) close_notification_shade(ui);
     capture_current_task(ui, 0);
     build_task_switcher(ui);
-    animate_application(ui, 232, 0, -18);
 }
 
 static void recents_clicked(lv_event_t* event) {
@@ -3714,10 +3718,8 @@ static void build_task_switcher(pxsys_reference_lvgl_t* ui) {
     if (start_task_transition(ui)) handoff = 1;
 #endif
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
-    if (ui->animations_enabled && !handoff) {
-        lv_obj_set_style_opa(ui->task_switcher, LV_OPA_TRANSP, 0);
-        lv_obj_fade_in(ui->task_switcher, 160, 0);
-    }
+    if (ui->animations_enabled && !handoff)
+        lv_obj_fade_in(panel, 120, 0);
 #else
     (void)handoff;
 #endif
@@ -6686,6 +6688,7 @@ static void navigation_gesture_event(lv_event_t* event) {
     navigation_handle_reset(ui);
     if (distance > NAVIGATION_GESTURE_COMMIT_DISTANCE) {
         if (ui->navigation_from_home) {
+            if (ui->interrupt_launch_animation != NULL) ui->interrupt_launch_animation();
             application_scale_reset(ui);
             ui->task_switcher_handoff = 1;
             build_task_switcher(ui);
@@ -10780,7 +10783,8 @@ pxsys_status_t pxsys_reference_lvgl_create(
     ui->app_manager_context = config->app_manager_context;
     ui->app_list = config->app_list;
     ui->app_action = config->app_action;
-    if (config->struct_size >= sizeof(*config)) ui->app_detail = config->app_detail;
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, interrupt_launch_animation))
+        ui->app_detail = config->app_detail;
     ui->launcher_order_context = config->launcher_order_context;
     ui->launcher_order_save = config->launcher_order_save;
     ui->launcher_order_capacity = LV_MAX(4096u,
@@ -10816,6 +10820,8 @@ pxsys_status_t pxsys_reference_lvgl_create(
     ui->application_presentation_context = config->application_presentation_context;
     ui->capture_application = config->capture_application;
     ui->application_presentation_changed = config->application_presentation_changed;
+    if (config->struct_size >= sizeof(*config))
+        ui->interrupt_launch_animation = config->interrupt_launch_animation;
     ui->system_overlay_context = config->system_overlay_context;
     ui->system_overlay_changed = config->system_overlay_changed;
     ui->system_overlay_objects_context = config->system_overlay_objects_context;
@@ -10970,6 +10976,7 @@ pxsys_status_t pxsys_reference_lvgl_home(pxsys_reference_lvgl_t* ui) {
     if (ui->locked) return PXSYS_STATUS_DENIED;
     if (!(ui->features & PXSYS_REFERENCE_UI_HOME))
         return PXSYS_STATUS_NOT_FOUND;
+    if (ui->interrupt_launch_animation != NULL) ui->interrupt_launch_animation();
     if (task_switcher_is_open(ui)) close_task_switcher(ui);
     if (ui->notification_shade_open) close_notification_shade(ui);
     capture_current_task(ui, 0);

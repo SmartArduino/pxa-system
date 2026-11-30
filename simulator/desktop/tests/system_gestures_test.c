@@ -389,6 +389,9 @@ static void check_input_method_app_manager(pxsys_reference_lvgl_t *ui) {
     ui->managed_apps[0].archived=0;ui->managed_apps[0].installed=1;ui->managed_apps[0].enabled=1;
 }
 
+static unsigned launch_interruptions;
+static void interrupt_launch(void) { ++launch_interruptions; }
+
 int main(void) {
     lv_init();
     lv_display_t *display = lv_display_create(480, 480);
@@ -433,6 +436,7 @@ int main(void) {
     ui_config.allocator = allocator;
     ui_config.parent = lv_layer_top();
     ui_config.navigation_mode = PXSYS_NAVIGATION_GESTURES;
+    ui_config.interrupt_launch_animation = interrupt_launch;
     ui_config.app_list=managed_apps; ui_config.app_action=managed_action;
     pxsys_reference_lvgl_t *ui;
     assert(!pxsys_reference_lvgl_create(&ui_config, &ui));
@@ -705,6 +709,15 @@ int main(void) {
     assert(ui->locked);
     swipe(indev, 240, 460, 240, 282);
     assert(!ui->locked && ui->lock_screen == NULL);
+
+    const unsigned interruptions_before = launch_interruptions;
+    assert(pxsys_reference_lvgl_show_recents(ui) == PXSYS_STATUS_OK);
+    assert(task_switcher_is_open(ui));
+    assert(lv_obj_get_style_opa(ui->task_switcher, 0) == LV_OPA_COVER);
+    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
+    assert(!task_switcher_is_open(ui));
+    assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
+    assert(launch_interruptions == interruptions_before + 3);
 
     assert(!pxsys_task_manager_finish_all(
         pxsys_standard_system_tasks(system_under_test), PXSYS_STOP_SHUTDOWN));

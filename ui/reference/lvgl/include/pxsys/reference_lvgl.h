@@ -457,6 +457,8 @@ typedef struct {
     bool (*pxadb_lan_endpoint)(char *address, size_t address_size,
                               char *pairing, size_t pairing_size);
     pxsys_reference_lvgl_app_detail_fn app_detail;
+    /* Called on Home, Back and Recents before their normal navigation action. */
+    void (*interrupt_launch_animation)(void);
 } pxsys_reference_lvgl_config_t;
 
 typedef struct pxsys_reference_lvgl pxsys_reference_lvgl_t;
