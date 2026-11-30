@@ -541,7 +541,7 @@ static pxa_status_t load_artifact(pxa_wamr_engine_t *engine,
         status = pxa_wamr_read_exact(&reader, 0, header, sizeof(header));
         if (status != PXA_STATUS_OK) goto close_reader;
         if (kind == PXA_ARTIFACT_AOT && get_package_type(header, sizeof(header)) == Wasm_Module_AoT) {
-            status = pxa_wamr_read_aot(&reader, &slot->module, &buffered,
+            status = pxa_wamr_read_aot(&reader, header, &slot->module, &buffered,
                 (slot->package_component->flags & PXA_PACKAGE_COMPONENT_FLAG_PINNED_MEMORY) != 0,
                 engine->host_managed_heap_size, error, error_size);
 #if defined(ESP_PLATFORM)

@@ -89,6 +89,7 @@ void __wrap_os_munmap(void *address,size_t size) {
 typedef struct {
     uint8_t *bytes;
     size_t size, limit, calls, fail_at, max_read;
+    size_t cursor, seeks, bytes_read;
 } Source;
 
 static pxa_status_t read_at(void *context, uint64_t offset, uint8_t *output,
@@ -102,6 +103,9 @@ static pxa_status_t read_at(void *context, uint64_t offset, uint8_t *output,
     size_t n = s->size - (size_t)offset;
     if (n > capacity) n = capacity;
     if (s->limit && n > s->limit) n = s->limit;
+    if (offset != s->cursor) ++s->seeks;
+    s->cursor = (size_t)offset + n;
+    s->bytes_read += n;
     memcpy(output, s->bytes + (size_t)offset, n);
     *size = n;
     return PXA_STATUS_OK;
@@ -110,13 +114,19 @@ static pxa_status_t read_at(void *context, uint64_t offset, uint8_t *output,
 static wasm_module_t load(Source *source, pxa_status_t *status, int *buffered) {
     pxa_wamr_artifact_reader_t reader = { .context=source, .size=source->size, .read_at=read_at };
     wasm_module_t module = NULL;
+    uint8_t header[8];
     char error[128] = {0};
     int pinned=0;
 #ifdef PXA_WAMR_TEST_LOAD_MEMORY
     pinned=test_pinned;
 #endif
-    *status = pxa_wamr_read_aot(&reader, &module, buffered, pinned, 16384, error, sizeof(error));
+    *buffered = 0;
+    *status = pxa_wamr_read_exact(&reader, 0, header, sizeof(header));
+    if (*status == PXA_STATUS_OK)
+        *status = pxa_wamr_read_aot(&reader, header, &module, buffered,
+                                   pinned, 16384, error, sizeof(error));
 #ifdef PXA_WAMR_TEST_LOAD_MEMORY
+    if (*buffered) assert(!load_arena);
     pxa_wamr_load_memory_ready();
     pxa_wamr_load_memory_end(); /* Poison scratch before executing the module. */
 #endif
@@ -224,7 +234,9 @@ int main(void) {
     Source good = {.bytes=input,.size=length};
     pxa_status_t status; int buffered;
     wasm_module_t module=load(&good,&status,&buffered);
-    assert(status==PXA_STATUS_OK && module); run(module);
+    assert(status==PXA_STATUS_OK && module);
+    assert(good.seeks==0 && good.bytes_read==length);
+    run(module);
     size_t allocation_count=allocations;
     Source allocation_probe={.bytes=input,.size=length};
     module=load(&allocation_probe,&status,&buffered);
@@ -251,13 +263,45 @@ int main(void) {
         assert(status!=PXA_STATUS_OK && !module);
         assert(mapped_bytes==0);
     }
-    uint8_t *trailing=calloc(1,length+8);assert(trailing);
+    size_t custom_offset=(length+3)&~(size_t)3;
+    uint8_t *trailing=calloc(1,custom_offset+12);assert(trailing);
     memcpy(trailing,original,length);
     for(size_t n=1;n<=8;++n) {
         Source bad={.bytes=trailing,.size=length+n};
         module=load(&bad,&status,&buffered);
         assert(status!=PXA_STATUS_OK && !module && mapped_bytes==0);
     }
+    /* The caller may allocate the buffered fallback immediately. A late
+     * custom section must release all partial sections, including TEXT. */
+    put32(trailing+custom_offset,100);
+    put32(trailing+custom_offset+4,4);
+    put32(trailing+custom_offset+8,2); /* Reserved access-control subsection. */
+    Source custom={.bytes=trailing,.size=custom_offset+12};
+    module=load(&custom,&status,&buffered);
+    assert(status==PXA_STATUS_OK && !module && buffered);
+    assert(custom.seeks==0 && custom.bytes_read==custom_offset+8);
+    assert(runtime_bytes==runtime_base && mapped_bytes==0);
+
+    /* A failed partial allocation must not suppress the buffered fallback. */
+    custom=(Source){.bytes=trailing,.size=custom_offset+12};
+#ifdef PXA_WAMR_TEST_LOAD_MEMORY
+    test_pinned=0;
+#endif
+    fail_allocation=allocations+1;
+    module=load(&custom,&status,&buffered);
+    fail_allocation=0;
+#ifdef PXA_WAMR_TEST_LOAD_MEMORY
+    test_pinned=1;
+#endif
+    assert(status==PXA_STATUS_OK && !module && buffered);
+    assert(custom.seeks>0 && runtime_bytes==runtime_base && mapped_bytes==0);
+
+    char custom_error[128];
+    LoadArgs custom_args={.name=""};
+    module=wasm_runtime_load_ex(trailing,(uint32_t)custom.size,&custom_args,
+                                custom_error,sizeof(custom_error));
+    assert(module);
+    run(module);
     free(trailing);
     input[20]=4; input[21]=0; /* TARGET_INFO e_type = XIP */
     Source xip={.bytes=input,.size=length};
@@ -288,6 +332,7 @@ int main(void) {
     total_peak=0;
     module=load(&source,&status,&buffered);
     assert(status==PXA_STATUS_OK && module && !buffered);
+    assert(source.seeks==0 && source.bytes_read==source.size);
     size_t stream_peak=total_peak, stream_live=runtime_bytes+mapped_bytes;
     wasm_runtime_unload(module);assert(mapped_bytes==0 && runtime_bytes==runtime_base);
     total_peak=0;artifact_bytes=length+extra;peak();

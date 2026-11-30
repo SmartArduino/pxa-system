@@ -55,14 +55,16 @@ static uint32_t u32(const uint8_t *p) {
 }
 
 pxa_status_t pxa_wamr_read_aot(pxa_wamr_artifact_reader_t *reader,
+                              const uint8_t file_header[8],
                               wasm_module_t *module, int *buffered,
                               int pinned, uint32_t host_heap_size, char *error, uint32_t error_size) {
-    aot_section_t sections[6] = {{0}};
-    uint32_t offsets[6] = {0};
-    uint8_t header[64];
-    uint64_t offset = 8;
-    unsigned count = 0;
+    enum { SECTION_COUNT = AOT_SECTION_TYPE_RELOCATION + 1 };
+    aot_section_t sections[SECTION_COUNT] = {{0}};
+    _Alignas(8) uint8_t header[64];
+    uint64_t offset = sizeof(header);
+    unsigned count = 1;
     pxa_status_t status = PXA_STATUS_UNSUPPORTED;
+    int allocation_failed = 0;
     int reserved = 0;
     (void)pinned;(void)host_heap_size;(void)reserved;
 #if defined(__APPLE__)
@@ -71,7 +73,8 @@ pxa_status_t pxa_wamr_read_aot(pxa_wamr_artifact_reader_t *reader,
     *module = NULL; *buffered = 0;
     if (reader->size < sizeof(header) || reader->size > UINT32_MAX)
         goto done;
-    status = pxa_wamr_read_exact(reader, 0, header, sizeof(header));
+    memcpy(header, file_header, 8);
+    status = pxa_wamr_read_exact(reader, 8, header + 8, sizeof(header) - 8);
     if (status != PXA_STATUS_OK) goto done;
     if (wasm_runtime_is_xip_file(header, sizeof(header))) {
         if (error_size) snprintf(error, error_size, "XIP is unsupported; build ordinary AOT");
@@ -79,101 +82,107 @@ pxa_status_t pxa_wamr_read_aot(pxa_wamr_artifact_reader_t *reader,
         goto done;
     }
     if (memcmp(header, "\0aot", 4) || u32(header + 4) != AOT_CURRENT_VERSION ||
-        u32(header + 8) != 0 || u32(header + 12) != 48) {
+        u32(header + 8) != AOT_SECTION_TYPE_TARGET_INFO || u32(header + 12) != 48) {
         status = PXA_STATUS_UNSUPPORTED;
         goto done;
     }
-    /* Validate the directory before allocating code, including trailing bytes,
-     * lengths and order. File and section sizes are unsigned 32-bit in AOT. */
-    while (offset < reader->size) {
-        if (reader->size - offset < 8) { status = PXA_STATUS_IO_ERROR; goto done; }
-        status = pxa_wamr_read_exact(reader, offset, header, 8);
-        if (status != PXA_STATUS_OK) goto done;
-        uint32_t type = u32(header), size = u32(header + 4);
-        if (size > reader->size - offset - 8) { status = PXA_STATUS_IO_ERROR; goto done; }
-        if (type == 100) { *buffered = 1; return PXA_STATUS_OK; }
-        if (count >= 6 || type != count) { status = PXA_STATUS_UNSUPPORTED; goto done; }
-        sections[count].section_type = (int)type;
-        sections[count].section_body_size = size;
-        offsets[count] = (uint32_t)(offset + 8);
-        if (count) sections[count - 1].next = &sections[count];
-        ++count;
-        offset += 8 + (uint64_t)size;
-        if (offset != reader->size) {
-            offset = (offset + 3) & ~(uint64_t)3;
-            if (offset >= reader->size) { status = PXA_STATUS_IO_ERROR; goto done; }
-        }
-    }
-    if (count != 6 || sections[2].section_body_size < 4) {
-        status = PXA_STATUS_UNSUPPORTED; goto done;
-    }
-#ifdef LOAD_MEMORY_RESERVATION
-    /* This is only a placement hint. The normal loader still validates every
-     * memory declaration, bound, import and relocation. Other memory layouts
-     * and custom-section AOT retain their existing allocation path. */
-    if (pinned && sections[1].section_body_size >= 24) {
-        status = pxa_wamr_read_exact(reader, offsets[1], header, 24);
-        if (status != PXA_STATUS_OK) goto done;
-        uint32_t page_bytes = u32(header + 12);
-        uint32_t initial = u32(header + 16), maximum = u32(header + 20);
-        int fixed_page = initial == 1 && maximum == 1;
-        if (u32(header) == 0 && u32(header + 4) == 1 && u32(header + 8) == 1
-            && page_bytes && (page_bytes == 65536 || fixed_page) && initial <= maximum) {
-            uint64_t bytes = (uint64_t)maximum * page_bytes;
-            if (fixed_page) {
-                /* WAMR may collapse fixed memory into one byte-sized page.
-                 * Instantiation appends its aligned Host heap to that page,
-                 * unless the module exports malloc/free. Reserve the bounded
-                 * upper size; the mapper can adopt a smaller validated size. */
-                uint64_t heap = ((uint64_t)host_heap_size + 7) & ~(uint64_t)7;
-                if (heap > APP_HEAP_SIZE_MAX) heap = APP_HEAP_SIZE_MAX;
-                bytes += heap;
-            }
-            if (bytes && bytes <= UINT32_MAX && bytes <= SIZE_MAX)
-                reserved = pxa_wamr_load_memory_begin((size_t)bytes);
-        }
-    }
-#endif
+    /* The first read already includes the complete TARGET_INFO. Keep the
+     * remaining reads sequential, including the alignment before each
+     * section header. FAT can walk the cluster chain again on a seek. */
+    sections[0].section_body = header + 16;
+    sections[0].section_body_size = 48;
 #if defined(__APPLE__)
     os_thread_jit_write_protect_np(false);
     code_writable = true;
 #endif
-    for (unsigned i = 0; i < 6; ++i) {
-        uint32_t size = sections[i].section_body_size;
-        if (i == 2) {
+    while (offset < reader->size) {
+        uint8_t metadata[11];
+        const size_t padding = (4u - (offset & 3u)) & 3u;
+        status = pxa_wamr_read_exact(reader, offset, metadata, padding + 8);
+        if (status != PXA_STATUS_OK) goto done;
+        uint32_t type = u32(metadata + padding), size = u32(metadata + padding + 4);
+        offset += padding + 8;
+        if (size > reader->size - offset) { status = PXA_STATUS_IO_ERROR; goto done; }
+        if (type == AOT_SECTION_TYPE_CUSTOM) { *buffered = 1; goto done; }
+        if (count >= SECTION_COUNT || type != count) { status = PXA_STATUS_UNSUPPORTED; goto done; }
+
+        aot_section_t *section = &sections[count++];
+        const uint64_t body_offset = offset;
+        offset += size;
+        if (allocation_failed) continue;
+        section->section_type = (int)type;
+        section->section_body_size = size;
+        uint8_t memory[24];
+        size_t prefix_size = 0;
+#ifdef LOAD_MEMORY_RESERVATION
+        /* Only a placement hint. WAMR validates the whole INIT_DATA section.
+         * Include the prefix in that section without reading it again. */
+        if (type == AOT_SECTION_TYPE_INIT_DATA && pinned && size >= sizeof(memory)) {
+            status = pxa_wamr_read_exact(reader, body_offset, memory, sizeof(memory));
+            if (status != PXA_STATUS_OK) goto done;
+            prefix_size = sizeof(memory);
+            uint32_t page_bytes = u32(memory + 12);
+            uint32_t initial = u32(memory + 16), maximum = u32(memory + 20);
+            int fixed_page = initial == 1 && maximum == 1;
+            if (u32(memory) == 0 && u32(memory + 4) == 1 && u32(memory + 8) == 1
+                && page_bytes && (page_bytes == 65536 || fixed_page) && initial <= maximum) {
+                uint64_t bytes = (uint64_t)maximum * page_bytes;
+                if (fixed_page) {
+                    /* A collapsed page can include the aligned Host heap. */
+                    uint64_t heap = ((uint64_t)host_heap_size + 7) & ~(uint64_t)7;
+                    if (heap > APP_HEAP_SIZE_MAX) heap = APP_HEAP_SIZE_MAX;
+                    bytes += heap;
+                }
+                if (bytes && bytes <= UINT32_MAX && bytes <= SIZE_MAX)
+                    reserved = pxa_wamr_load_memory_begin((size_t)bytes);
+            }
+        }
+#endif
+        if (type == AOT_SECTION_TYPE_TEXT) {
+            if (size < 4) { status = PXA_STATUS_UNSUPPORTED; goto done; }
             uint64_t mapped = ((uint64_t)size + aot_get_plt_table_size() + 3) & ~(uint64_t)3;
             if (mapped >= UINT32_MAX) { status = PXA_STATUS_RESOURCE_LIMIT; goto done; }
-            sections[i].section_body = os_mmap(NULL, (uint32_t)mapped,
+            section->section_body = os_mmap(NULL, (uint32_t)mapped,
                 MMAP_PROT_READ | MMAP_PROT_WRITE | MMAP_PROT_EXEC,
                 MMAP_MAP_32BIT, os_get_invalid_handle());
-            if (!sections[i].section_body)
-                sections[i].section_body = os_mmap(NULL, (uint32_t)mapped,
+            if (!section->section_body)
+                section->section_body = os_mmap(NULL, (uint32_t)mapped,
                     MMAP_PROT_READ | MMAP_PROT_WRITE | MMAP_PROT_EXEC,
                     MMAP_MAP_NONE, os_get_invalid_handle());
-            if (sections[i].section_body == (void *)-1) sections[i].section_body = NULL;
-            sections[i].section_body_size = (uint32_t)mapped;
+            if (section->section_body == (void *)-1) section->section_body = NULL;
+            section->section_body_size = (uint32_t)mapped;
         } else {
             void *scratch = NULL;
 #ifdef LOAD_MEMORY_RESERVATION
             if (reserved) scratch = pxa_wamr_load_memory_scratch(size ? size : 1);
 #endif
-            sections[i].section_body = scratch ? scratch : wasm_runtime_malloc(size ? size : 1);
+            section->section_body = scratch ? scratch : wasm_runtime_malloc(size ? size : 1);
         }
-        if (!sections[i].section_body) { status = PXA_STATUS_RESOURCE_LIMIT; goto done; }
-        uint8_t *destination = sections[i].section_body;
+        if (!section->section_body) {
+            /* A later custom section may still work with the buffered
+             * loader. Examine only the remaining headers on this path. */
+            allocation_failed = 1;
+            continue;
+        }
+        uint8_t *destination = section->section_body;
 #if WASM_MEM_DUAL_BUS_MIRROR != 0 || WASM_MEM_INTERNAL_DUAL_BUS_MIRROR != 0
-        if (i == 2) destination = os_get_dbus_mirror(destination);
+        if (type == AOT_SECTION_TYPE_TEXT) destination = os_get_dbus_mirror(destination);
 #endif
         if (!destination) { status = PXA_STATUS_INTERNAL; goto done; }
-        status = pxa_wamr_read_exact(reader, offsets[i], destination, size);
+        if (prefix_size) memcpy(destination, memory, prefix_size);
+        status = pxa_wamr_read_exact(reader, body_offset + prefix_size,
+                                    destination + prefix_size, size - prefix_size);
         if (status != PXA_STATUS_OK) goto done;
-        if (i == 2) {
+        if (type == AOT_SECTION_TYPE_TEXT) {
             if (u32(destination) > size - 4) { status = PXA_STATUS_UNSUPPORTED; goto done; }
-            memset(destination + size, 0, sections[i].section_body_size - size);
+            memset(destination + size, 0, section->section_body_size - size);
             os_dcache_flush();
-            os_icache_flush(sections[i].section_body, sections[i].section_body_size);
+            os_icache_flush(section->section_body, section->section_body_size);
         }
+        sections[count - 2].next = section;
     }
+    if (count != SECTION_COUNT) { status = PXA_STATUS_UNSUPPORTED; goto done; }
+    if (allocation_failed) { status = PXA_STATUS_RESOURCE_LIMIT; goto done; }
     /* The patched section API consumes TEXT on both success and failure,
      * clones initial data before returning, and flushes the instruction cache.
      * Other section buffers remain ours and are promptly discarded. */
@@ -184,9 +193,10 @@ done:
 #if defined(__APPLE__)
     if (code_writable) os_thread_jit_write_protect_np(true);
 #endif
-    for (unsigned i = 0; i < 6; ++i) {
+    for (unsigned i = 1; i < SECTION_COUNT; ++i) {
         if (!sections[i].section_body) continue;
-        if (i == 2) os_munmap(sections[i].section_body, sections[i].section_body_size);
+        if (i == AOT_SECTION_TYPE_TEXT)
+            os_munmap(sections[i].section_body, sections[i].section_body_size);
         else {
 #ifdef LOAD_MEMORY_RESERVATION
             if (reserved && pxa_wamr_load_memory_release(sections[i].section_body)) continue;
@@ -195,7 +205,8 @@ done:
         }
     }
 #ifdef LOAD_MEMORY_RESERVATION
-    if (reserved && status != PXA_STATUS_OK) pxa_wamr_load_memory_end();
+    if (reserved && (status != PXA_STATUS_OK || *buffered))
+        pxa_wamr_load_memory_end();
 #endif
     if (status != PXA_STATUS_OK && error_size && !*error)
         snprintf(error, error_size, "AOT reader failed: status=%d", (int)status);
@@ -203,9 +214,10 @@ done:
 }
 #else
 pxa_status_t pxa_wamr_read_aot(pxa_wamr_artifact_reader_t *reader,
+                              const uint8_t file_header[8],
                               wasm_module_t *module, int *buffered,
                               int pinned, uint32_t host_heap_size, char *error, uint32_t error_size) {
-    (void)reader;(void)pinned;(void)host_heap_size;
+    (void)reader;(void)file_header;(void)pinned;(void)host_heap_size;
     *module = NULL; *buffered = 0;
     if (error_size) snprintf(error, error_size, "AOT support is disabled");
     return PXA_STATUS_UNSUPPORTED;
