@@ -945,6 +945,7 @@ static void show_page_confirm(pxsys_reference_lvgl_t* ui,
 #endif
 static void navigation_back(pxsys_reference_lvgl_t* ui);
 static void build_task_switcher(pxsys_reference_lvgl_t* ui);
+static void schedule_task_switcher_refresh(pxsys_reference_lvgl_t* ui);
 static void close_task_switcher(pxsys_reference_lvgl_t* ui);
 static int task_switcher_is_open(const pxsys_reference_lvgl_t* ui);
 static void close_language_dialog(pxsys_reference_lvgl_t* ui);
@@ -3037,11 +3038,15 @@ void pxsys_reference_lvgl_task_foregrounded(pxsys_reference_lvgl_t* ui,
     const pxsys_app_identity_t* app, pxsys_instance_ref_t instance) {
     if (!ui_valid(ui) || app == NULL || app->app_id.data == NULL) return;
     record_recent_history(ui, app);
-#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
-    if (!task_switcher_is_open(ui)) {
-        task_preview_t* preview = find_task_preview(ui, instance);
-        if (preview != NULL) release_task_preview(ui, preview);
+    if (task_switcher_is_open(ui)) {
+        /* A Guest can become ready after Recents was opened over its launch. */
+        ui->task_switcher_handoff = 1;
+        schedule_task_switcher_refresh(ui);
+        return;
     }
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+    task_preview_t* preview = find_task_preview(ui, instance);
+    if (preview != NULL) release_task_preview(ui, preview);
 #else
     (void)instance;
 #endif

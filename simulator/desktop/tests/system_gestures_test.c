@@ -714,6 +714,14 @@ int main(void) {
     assert(pxsys_reference_lvgl_show_recents(ui) == PXSYS_STATUS_OK);
     assert(task_switcher_is_open(ui));
     assert(lv_obj_get_style_opa(ui->task_switcher, 0) == LV_OPA_COVER);
+    assert(ui->recent_items && !ui->recent_items[0].running);
+    assert(pxsys_task_manager_start(pxsys_standard_system_tasks(system_under_test),
+                                    &intent, &instance) == PXSYS_STATUS_OK);
+    pxsys_reference_lvgl_task_foregrounded(ui, &app.identity, instance);
+    assert(ui->task_switcher_refresh_pending);
+    advance(50);
+    assert(task_switcher_is_open(ui) && ui->recent_items[0].running);
+    assert(instance_same(ui->recent_items[0].instance, instance));
     assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
     assert(!task_switcher_is_open(ui));
     assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
