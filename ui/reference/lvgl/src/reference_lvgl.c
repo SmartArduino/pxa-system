@@ -584,6 +584,7 @@ typedef struct {
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
 typedef struct {
     pxsys_instance_ref_t instance;
+    recent_app_t app;
     lv_draw_buf_t* image;
     pxsys_rect_t capture_bounds;
     uint32_t last_used;
@@ -707,6 +708,10 @@ struct pxsys_reference_lvgl {
     size_t pending_dismissal_count;
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
     uint32_t preview_clock;
+    lv_timer_t* task_preview_timer;
+    pxsys_instance_ref_t task_preview_target;
+    uint8_t task_preview_attempts;
+    lv_draw_buf_t* (*capture_task_preview)(void*, const pxsys_rect_t*, uint32_t);
     task_preview_t task_previews[PXSYS_REFERENCE_UI_TASK_PREVIEW_COUNT];
     lv_obj_t* task_transition_image;
     lv_obj_t* task_transition_target;
@@ -2633,13 +2638,21 @@ static int instance_equal(pxsys_instance_ref_t left,
     return left.slot == right.slot && left.generation == right.generation;
 }
 
+static bool preview_matches_app(const recent_app_t* app,
+                                const pxsys_app_identity_t* identity) {
+    const size_t length = identity->app_id.size;
+    return length < sizeof(app->app_id) && app->app_id[length] == '\0' &&
+        memcmp(app->app_id, identity->app_id.data, length) == 0 &&
+        memcmp(app->publisher_root, identity->publisher_root,
+               PXSYS_PUBLISHER_ROOT_BYTES) == 0;
+}
+
 static task_preview_t* find_task_preview(pxsys_reference_lvgl_t* ui,
-                                         pxsys_instance_ref_t instance) {
-    size_t index;
-    for (index = 0; index < PXSYS_REFERENCE_UI_TASK_PREVIEW_COUNT; ++index) {
-        if (ui->task_previews[index].image != NULL &&
-            instance_equal(ui->task_previews[index].instance, instance))
-            return &ui->task_previews[index];
+                                        const pxsys_app_identity_t* identity) {
+    for (size_t i = 0; i < PXSYS_REFERENCE_UI_TASK_PREVIEW_COUNT; ++i) {
+        task_preview_t* preview = &ui->task_previews[i];
+        if (preview->image != NULL && preview_matches_app(&preview->app, identity))
+            return preview;
     }
     return NULL;
 }
@@ -2666,14 +2679,16 @@ static void release_task_preview(pxsys_reference_lvgl_t* ui, task_preview_t* pre
 }
 
 static void prune_task_previews(pxsys_reference_lvgl_t* ui) {
-    pxsys_runtime_t* runtime = pxsys_standard_system_runtime(ui->system);
+    pxsys_app_registry_t* apps = pxsys_standard_system_apps(ui->system);
     for (size_t i = 0; i < PXSYS_REFERENCE_UI_TASK_PREVIEW_COUNT; ++i) {
         task_preview_t* preview = &ui->task_previews[i];
         if (preview->image == NULL) continue;
-        pxsys_instance_snapshot_t snapshot = {.struct_size = sizeof(snapshot)};
-        if (pxsys_runtime_snapshot(runtime, preview->instance, &snapshot) != PXSYS_STATUS_OK ||
-            snapshot.lifecycle.state == PXSYS_APP_STOPPING ||
-            snapshot.lifecycle.state == PXSYS_APP_DESTROY_PENDING)
+        pxsys_app_identity_t identity = {
+            .app_id = pxsys_string_from_cstr(preview->app.app_id)};
+        memcpy(identity.publisher_root, preview->app.publisher_root,
+               sizeof(identity.publisher_root));
+        const pxsys_app_descriptor_t* app = pxsys_app_registry_find(apps, &identity);
+        if (app == NULL || !(app->flags & PXSYS_APP_FLAG_ENABLED))
             release_task_preview(ui, preview);
     }
 }
@@ -2681,16 +2696,10 @@ static void prune_task_previews(pxsys_reference_lvgl_t* ui) {
 static int preview_memory_available(pxsys_reference_lvgl_t* ui) {
     uint64_t available = 0;
     uint64_t total = 0;
-    uint64_t needed = (uint64_t)ui->display.width *
-                      ui->display.height * 6u + 262144u;
-    size_t index;
-    if (ui->memory_info == NULL || ui->task_transition_image != NULL ||
-        !ui->memory_info(ui->memory_info_context, &available, &total) ||
-        available >= needed)
-        return 1;
-    for (index = 0; index < PXSYS_REFERENCE_UI_TASK_PREVIEW_COUNT; ++index)
-        release_task_preview(ui, &ui->task_previews[index]);
-    return ui->memory_info(ui->memory_info_context, &available, &total) &&
+    const uint64_t needed = (uint64_t)ui->display.width *
+                            ui->display.height * 6u + 262144u;
+    return ui->memory_info == NULL ||
+           !ui->memory_info(ui->memory_info_context, &available, &total) ||
            available >= needed;
 }
 
@@ -2742,9 +2751,25 @@ static lv_draw_buf_t* capture_transformed_application(
     source_height = lv_obj_get_height(app);
 
     if (source_width <= 0 || source_height <= 0) return NULL;
+    capture_bounds->x = clipped.x1;
+    capture_bounds->y = clipped.y1;
+    capture_bounds->width = (uint32_t)lv_area_get_width(&clipped);
+    capture_bounds->height = (uint32_t)lv_area_get_height(&clipped);
+    const uint32_t sample = (LV_MAX(capture_bounds->width, capture_bounds->height) +
+        REFERENCE_PREVIEW_MAX_EDGE - 1) / REFERENCE_PREVIEW_MAX_EDGE;
+    if (!borrowed && scale == LV_SCALE_NONE && translate_x == 0 && translate_y == 0 &&
+        ui->capture_task_preview != NULL) {
+        result = ui->capture_task_preview(ui->application_presentation_context,
+                                          capture_bounds, sample);
+        if (result != NULL) return result;
+    }
     /* A Surface app may already have a clean frame from the drag. Reuse it
      * for the card instead of rendering the whole app off-screen again. */
     if (!borrowed) {
+        /* An empty Guest scene has no useful pixels yet. Preserve the last
+         * valid thumbnail and let the bounded startup retry catch first paint. */
+        if (lv_obj_get_child_count(app) == 0 || !preview_memory_available(ui))
+            return NULL;
         const bool transformed_app = scale != LV_SCALE_NONE ||
             translate_x != 0 || translate_y != 0 || radius != 0;
         if (transformed_app) application_motion_set(ui, LV_SCALE_NONE, 0, 0, 0);
@@ -2766,12 +2791,6 @@ static lv_draw_buf_t* capture_transformed_application(
     transformed_height = lv_area_get_height(&transformed);
     result_width = lv_area_get_width(&clipped);
     result_height = lv_area_get_height(&clipped);
-    capture_bounds->x = clipped.x1;
-    capture_bounds->y = clipped.y1;
-    capture_bounds->width = (uint32_t)result_width;
-    capture_bounds->height = (uint32_t)result_height;
-    const int32_t sample = (LV_MAX(result_width, result_height) +
-        (int32_t)REFERENCE_PREVIEW_MAX_EDGE - 1) / (int32_t)REFERENCE_PREVIEW_MAX_EDGE;
     if (sample == 1 && !borrowed && ext == 0 && source->header.w == (uint32_t)result_width &&
         source->header.h == (uint32_t)result_height && scale == LV_SCALE_NONE)
         return source;
@@ -2882,14 +2901,17 @@ static void capture_current_task(pxsys_reference_lvgl_t* ui,
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && \
     LV_USE_SNAPSHOT
     {
-        task_preview_t* preview = find_task_preview(ui, current);
+        const pxsys_app_identity_t* identity = &snapshot.app->identity;
+        if (identity->app_id.size == 0 ||
+            identity->app_id.size >= sizeof(ui->task_previews[0].app.app_id))
+            return;
+        task_preview_t* preview = find_task_preview(ui, identity);
         lv_draw_buf_t* image;
         pxsys_rect_t capture_bounds = {0};
         size_t index;
         for (index = 0; index < PXSYS_REFERENCE_UI_TASK_PREVIEW_COUNT;
              ++index)
             ui->task_previews[index].transition_pending = 0;
-        if (!preview_memory_available(ui)) return;
         if (preview == NULL) {
             for (index = 0; index < PXSYS_REFERENCE_UI_TASK_PREVIEW_COUNT;
                  ++index) {
@@ -2903,12 +2925,16 @@ static void capture_current_task(pxsys_reference_lvgl_t* ui,
             }
         }
         if (preview == NULL) return;
-        release_task_preview(ui, preview);
         image = capture_transformed_application(ui, &capture_bounds);
         if (image == NULL) return;
+        release_task_preview(ui, preview);
         preview->image = image;
         preview->capture_bounds = capture_bounds;
         preview->instance = current;
+        memcpy(preview->app.publisher_root, identity->publisher_root,
+               sizeof(preview->app.publisher_root));
+        memcpy(preview->app.app_id, identity->app_id.data, identity->app_id.size);
+        preview->app.app_id[identity->app_id.size] = '\0';
         preview->last_used = ++ui->preview_clock;
         preview->transition_pending = transition_pending != 0;
     }
@@ -2918,6 +2944,47 @@ static void capture_current_task(pxsys_reference_lvgl_t* ui,
 }
 
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+static void stop_task_preview_timer(pxsys_reference_lvgl_t* ui) {
+    if (ui->task_preview_timer == NULL) return;
+    lv_timer_delete(ui->task_preview_timer);
+    ui->task_preview_timer = NULL;
+}
+
+static void prepare_task_preview(lv_timer_t* timer) {
+    pxsys_reference_lvgl_t* ui = lv_timer_get_user_data(timer);
+    pxsys_instance_snapshot_t snapshot = {.struct_size = sizeof(snapshot)};
+    pxsys_instance_ref_t current;
+    if (ui->locked ||
+        pxsys_task_manager_task(pxsys_standard_system_tasks(ui->system), 0,
+            &current, &snapshot) != PXSYS_STATUS_OK ||
+        !instance_equal(current, ui->task_preview_target) ||
+        snapshot.lifecycle.state != PXSYS_APP_FOREGROUND || snapshot.app == NULL) {
+        stop_task_preview_timer(ui);
+        return;
+    }
+    if (task_switcher_is_open(ui)) {
+        lv_obj_t* panel = lv_obj_get_child(ui->task_switcher, 0);
+        lv_obj_t* strip = lv_obj_get_child(panel, 0);
+        if (strip != NULL && lv_obj_is_scrolling(strip)) return;
+    }
+    capture_current_task(ui, 0);
+    task_preview_t* preview = find_task_preview(ui, &snapshot.app->identity);
+    if (preview != NULL && instance_equal(preview->instance, current)) {
+        stop_task_preview_timer(ui);
+        if (task_switcher_is_open(ui)) schedule_task_switcher_refresh(ui);
+    } else if (--ui->task_preview_attempts == 0) {
+        stop_task_preview_timer(ui);
+    }
+}
+
+static void queue_task_preview(pxsys_reference_lvgl_t* ui,
+                               pxsys_instance_ref_t instance) {
+    stop_task_preview_timer(ui);
+    ui->task_preview_target = instance;
+    ui->task_preview_attempts = 6;
+    ui->task_preview_timer = lv_timer_create(prepare_task_preview, 200, ui);
+}
+
 static void clear_task_transition(pxsys_reference_lvgl_t* ui) {
     if (ui->task_transition_preview != NULL)
         ui->task_transition_preview->transition_pending = 0;
@@ -3010,16 +3077,6 @@ static void release_closed_task_switcher(void* context) {
     pxsys_reference_lvgl_t* ui = context;
     if (!ui_valid(ui) || task_switcher_is_open(ui)) return;
     delete_task_switcher(ui);
-#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
-    /* A resumed task already owns its live surface. Keep thumbnails only
-     * for instances that are still in the background. */
-    pxsys_instance_ref_t current;
-    if (pxsys_task_manager_current(pxsys_standard_system_tasks(ui->system), &current) ==
-        PXSYS_STATUS_OK) {
-        task_preview_t* preview = find_task_preview(ui, current);
-        if (preview != NULL) release_task_preview(ui, preview);
-    }
-#endif
 }
 
 static void close_task_switcher(pxsys_reference_lvgl_t* ui) {
@@ -3045,18 +3102,18 @@ void pxsys_reference_lvgl_task_foregrounded(pxsys_reference_lvgl_t* ui,
     const pxsys_app_identity_t* app, pxsys_instance_ref_t instance) {
     if (!ui_valid(ui) || app == NULL || app->app_id.data == NULL) return;
     record_recent_history(ui, app);
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+    const task_preview_t* preview = find_task_preview(ui, app);
+    if (preview == NULL || !instance_equal(preview->instance, instance))
+        queue_task_preview(ui, instance);
+#else
+    (void)instance;
+#endif
     if (task_switcher_is_open(ui)) {
         /* A Guest can become ready after Recents was opened over its launch. */
         ui->task_switcher_handoff = 1;
         schedule_task_switcher_refresh(ui);
-        return;
     }
-#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
-    task_preview_t* preview = find_task_preview(ui, instance);
-    if (preview != NULL) release_task_preview(ui, preview);
-#else
-    (void)instance;
-#endif
 }
 
 static void recent_clicked(lv_event_t* event) {
@@ -3184,8 +3241,8 @@ void pxsys_reference_lvgl_task_destroyed(pxsys_reference_lvgl_t* ui,
                                          pxsys_instance_ref_t instance) {
     if (!ui_valid(ui)) return;
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
-    task_preview_t* preview = find_task_preview(ui, instance);
-    if (preview != NULL) release_task_preview(ui, preview);
+    if (instance_equal(ui->task_preview_target, instance))
+        stop_task_preview_timer(ui);
 #endif
     for (size_t i = 0; i < ui->pending_dismissal_count; ++i) {
         if (!instance_same(ui->pending_dismissals[i], instance)) continue;
@@ -3215,6 +3272,10 @@ static void dismiss_recent_item(pxsys_reference_lvgl_t* ui,
             remember_pending_dismissal(ui, item->instance);
     }
     recent_history_remove(ui, item);
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+    task_preview_t* preview = find_task_preview(ui, &item->identity);
+    if (preview != NULL) release_task_preview(ui, preview);
+#endif
     /* Refresh the bounded card slots in place. This removes the dismissed
      * card without deleting the switcher tree during an input event. Delay
      * the refresh so a trailing CLICKED event still sees suppress_click. */
@@ -3251,7 +3312,18 @@ static void open_task_switcher(pxsys_reference_lvgl_t* ui) {
     if (!ui_valid(ui)) return;
     if (ui->interrupt_launch_animation != NULL) ui->interrupt_launch_animation();
     if (ui->notification_shade_open) close_notification_shade(ui);
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+    /* Show the cached cards first. Reading an uncached Guest frame can then
+     * run outside the click handler and away from a card swipe. */
+    if (!ui->content_active || ui->active_page != REFERENCE_PAGE_HOME) {
+        pxsys_instance_ref_t instance;
+        if (pxsys_task_manager_current(pxsys_standard_system_tasks(ui->system), &instance) ==
+            PXSYS_STATUS_OK)
+            queue_task_preview(ui, instance);
+    }
+#else
     capture_current_task(ui, 0);
+#endif
     build_task_switcher(ui);
 }
 
@@ -3289,7 +3361,8 @@ static void recent_card_event(lv_event_t* event) {
         if (!item->dragging) break;
         drag = item->press_y - point.y;
         if (drag < 0) drag = 0;
-        lv_obj_set_style_translate_y(card, (lv_coord_t)-drag, 0);
+        if (lv_obj_get_style_translate_y(card, LV_PART_MAIN) != -drag)
+            lv_obj_set_style_translate_y(card, (lv_coord_t)-drag, 0);
         break;
     case LV_EVENT_RELEASED:
     case LV_EVENT_PRESS_LOST:
@@ -3310,10 +3383,11 @@ static void recent_card_event(lv_event_t* event) {
 static void update_recent_card(pxsys_reference_lvgl_t* ui, lv_obj_t* card,
                                recent_item_t* item, int32_t card_width,
                                int32_t card_height, uint32_t padding) {
-    task_preview_t* preview = find_task_preview(ui, item->instance);
+    task_preview_t* preview = find_task_preview(ui, &item->identity);
     lv_obj_t* preview_area = lv_obj_get_child(card, 0);
     lv_obj_t* label = lv_obj_get_child(card, 1);
     lv_obj_t* image = lv_obj_get_child(preview_area, 0);
+    lv_obj_t* placeholder = lv_obj_get_child(preview_area, 1);
     int32_t label_height = ui->text_font != NULL
                                ? (int32_t)ui->text_font->line_height + 6
                                : 22;
@@ -3324,7 +3398,8 @@ static void update_recent_card(pxsys_reference_lvgl_t* ui, lv_obj_t* card,
     lv_obj_set_size(preview_area, card_width, preview_height);
     lv_obj_set_width(label, card_width);
     lv_obj_set_height(label, label_height);
-    lv_label_set_text(label, item->label);
+    if (strcmp(lv_label_get_text(label), item->label) != 0)
+        lv_label_set_text(label, item->label);
     item->preview_hit_x = 0;
     item->preview_hit_y = 0;
     item->preview_hit_width = card_width;
@@ -3337,14 +3412,17 @@ static void update_recent_card(pxsys_reference_lvgl_t* ui, lv_obj_t* card,
                            preview->image->header.w;
         uint32_t scale_y = (uint32_t)preview_height * 256u /
                            preview->image->header.h;
-        uint32_t scale = scale_x < scale_y ? scale_x : scale_y;
+        const int32_t scale = (int32_t)LV_MIN(scale_x, scale_y);
         int32_t rendered_width =
             (int32_t)((uint32_t)preview->image->header.w * scale / 256u);
         int32_t rendered_height =
             (int32_t)((uint32_t)preview->image->header.h * scale / 256u);
-        lv_image_set_src(image, preview->image);
-        lv_image_set_scale(image, scale);
+        if (lv_image_get_src(image) != preview->image)
+            lv_image_set_src(image, preview->image);
+        if (lv_image_get_scale(image) != scale) lv_image_set_scale(image, scale);
         lv_obj_center(image);
+        lv_obj_set_style_bg_opa(preview_area, LV_OPA_TRANSP, 0);
+        lv_obj_set_hidden(placeholder, true);
         pxsys_lvgl_remove_flags(image, LV_OBJ_FLAG_HIDDEN);
         item->preview_hit_x = (card_width - rendered_width) / 2;
         item->preview_hit_y = (preview_height - rendered_height) / 2;
@@ -3361,6 +3439,8 @@ static void update_recent_card(pxsys_reference_lvgl_t* ui, lv_obj_t* card,
     } else {
         lv_image_set_src(image, NULL);
         pxsys_lvgl_add_flags(image, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_opa(preview_area, LV_OPA_COVER, 0);
+        lv_obj_set_hidden(placeholder, false);
     }
 }
 
@@ -3379,7 +3459,6 @@ static lv_obj_t* make_recent_card(pxsys_reference_lvgl_t* ui,
     lv_obj_set_size(card, card_width, card_height);
     lv_obj_set_style_radius(card, 0, 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_opa(card, LV_OPA_70, LV_STATE_PRESSED);
     lv_obj_set_style_border_width(card, 0, 0);
     lv_obj_set_style_shadow_width(card, 0, 0);
     lv_obj_set_style_pad_all(card, 0, 0);
@@ -3393,9 +3472,11 @@ static lv_obj_t* make_recent_card(pxsys_reference_lvgl_t* ui,
     lv_obj_set_style_radius(preview_area, ui->theme.base_radius_px * 3u, 0);
     lv_obj_set_style_bg_color(preview_area,
                               color_token(ui, PXSYS_COLOR_SURFACE), 0);
-    lv_obj_set_style_clip_corner(preview_area, true, 0);
     image = lv_image_create(preview_area);
     pxsys_lvgl_add_flags(image, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t* placeholder = make_label(preview_area, LV_SYMBOL_IMAGE, ui->text_font,
+                                     color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
+    lv_obj_center(placeholder);
 
     label = make_label(card, item->label, ui->text_font,
                        color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
@@ -3468,7 +3549,6 @@ static void build_task_switcher(pxsys_reference_lvgl_t* ui) {
     LV_USE_SNAPSHOT
     clear_task_transition(ui);
     prune_task_previews(ui);
-    (void)preview_memory_available(ui);
     retained = ui->task_switcher != NULL;
 #else
     delete_task_switcher(ui);
@@ -3729,7 +3809,8 @@ static void build_task_switcher(pxsys_reference_lvgl_t* ui) {
     LV_USE_SNAPSHOT
     if (start_task_transition(ui)) handoff = 1;
 #endif
-#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS && \
+    !(PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT)
     if (ui->animations_enabled && !handoff)
         lv_obj_fade_in(panel, 120, 0);
 #else
@@ -10941,8 +11022,12 @@ pxsys_status_t pxsys_reference_lvgl_create(
     ui->application_presentation_context = config->application_presentation_context;
     ui->capture_application = config->capture_application;
     ui->application_presentation_changed = config->application_presentation_changed;
-    if (config->struct_size >= sizeof(*config))
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, capture_task_preview))
         ui->interrupt_launch_animation = config->interrupt_launch_animation;
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+    if (config->struct_size >= sizeof(*config))
+        ui->capture_task_preview = config->capture_task_preview;
+#endif
     ui->system_overlay_context = config->system_overlay_context;
     ui->system_overlay_changed = config->system_overlay_changed;
     ui->system_overlay_objects_context = config->system_overlay_objects_context;
@@ -11116,6 +11201,10 @@ pxsys_status_t pxsys_reference_lvgl_home(pxsys_reference_lvgl_t* ui) {
 
 void pxsys_reference_lvgl_refresh_apps(pxsys_reference_lvgl_t* ui) {
     if (!ui_valid(ui)) return;
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+    prune_task_previews(ui);
+    schedule_task_switcher_refresh(ui);
+#endif
     ui->managed_apps_loaded = 0;
     if (!ui->content_active) return;
     if (ui->active_page == REFERENCE_PAGE_HOME || ui->active_page == REFERENCE_PAGE_APP_MANAGER ||
@@ -11438,6 +11527,7 @@ pxsys_status_t pxsys_reference_lvgl_destroy(pxsys_reference_lvgl_t* ui) {
     if (ui->volume_osd != NULL) lv_obj_delete(ui->volume_osd);
     if (ui->notification_shade != NULL) lv_obj_delete(ui->notification_shade);
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+    stop_task_preview_timer(ui);
     for (preview_index = 0; preview_index < PXSYS_REFERENCE_UI_TASK_PREVIEW_COUNT; ++preview_index)
         release_task_preview(ui, &ui->task_previews[preview_index]);
 #endif

@@ -421,6 +421,19 @@ static void check_input_method_app_manager(pxsys_reference_lvgl_t *ui) {
 
 static unsigned launch_interruptions;
 static void interrupt_launch(void) { ++launch_interruptions; }
+static lv_draw_buf_t* test_task_preview(void* context, const pxsys_rect_t* viewport,
+                                       uint32_t step) {
+    (void)context;
+    lv_draw_buf_t* result = lv_draw_buf_create(
+        (viewport->width + step - 1) / step, (viewport->height + step - 1) / step,
+        LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
+    assert(result);
+    for (uint32_t y = 0; y < result->header.h; ++y) {
+        uint16_t* row = lv_draw_buf_goto_xy(result, 0, y);
+        for (uint32_t x = 0; x < result->header.w; ++x) row[x] = 0x07e0;
+    }
+    return result;
+}
 
 int main(void) {
     lv_init();
@@ -757,10 +770,27 @@ int main(void) {
     advance(50);
     assert(task_switcher_is_open(ui) && ui->recent_items[0].running);
     assert(instance_same(ui->recent_items[0].instance, instance));
+    ui->capture_task_preview = test_task_preview;
+    advance(220);
+    const task_preview_t* preview = find_task_preview(ui, &app.identity);
+    assert(preview && instance_same(preview->instance, instance));
+    assert(*(const uint16_t*)preview->image->data == 0x07e0);
+    lv_obj_t* strip = lv_obj_get_child(lv_obj_get_child(ui->task_switcher, 0), 0);
+    lv_obj_t* card = lv_obj_get_child(strip, 0);
+    lv_obj_t* image = lv_obj_get_child(lv_obj_get_child(card, 0), 0);
+    assert(!lv_obj_is_hidden(image) && lv_image_get_src(image) == preview->image);
     assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
     assert(!task_switcher_is_open(ui));
     assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
     assert(launch_interruptions == interruptions_before + 3);
+    assert(!pxsys_task_manager_report_stopped(
+        pxsys_standard_system_tasks(system_under_test), instance, PXSYS_STOP_NORMAL));
+    pxsys_reference_lvgl_task_destroyed(ui, instance);
+    assert(pxsys_reference_lvgl_show_recents(ui) == PXSYS_STATUS_OK);
+    assert(!ui->recent_items[0].running && find_task_preview(ui, &app.identity));
+    dismiss_recent_item(ui, &ui->recent_items[0]);
+    assert(find_task_preview(ui, &app.identity) == NULL);
+    close_task_switcher(ui);
 
     assert(!pxsys_task_manager_finish_all(
         pxsys_standard_system_tasks(system_under_test), PXSYS_STOP_SHUTDOWN));

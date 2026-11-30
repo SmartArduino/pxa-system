@@ -428,38 +428,45 @@ static void check_hardware_navigation_previews(lv_display_t* display) {
     pxsys_instance_snapshot_t instance = {.struct_size = sizeof(instance)};
     pxsys_task_manager_t* tasks = pxsys_standard_system_tasks(system);
     assert(pxsys_task_manager_task(tasks, 0, &current, &instance) == PXSYS_STATUS_OK);
+    const pxsys_app_identity_t* identity = &instance.app->identity;
     lv_obj_t* swatch = lv_obj_create(application_root(ui));
     lv_obj_remove_style_all(swatch);
     lv_obj_set_pos(swatch, 20, 20);
     lv_obj_set_size(swatch, 80, 40);
     lv_obj_set_style_bg_opa(swatch, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(swatch, lv_color_hex(0xff0000), 0);
-    assert(find_task_preview(ui, current) == NULL);
+    assert(find_task_preview(ui, identity) == NULL);
     /* The public entry is used by physical MENU/START and desktop keys. */
     assert(pxsys_reference_lvgl_show_recents(ui) == PXSYS_STATUS_OK);
-    task_preview_t* preview = find_task_preview(ui, current);
+    assert(task_switcher_is_open(ui) && find_task_preview(ui, identity) == NULL);
+    lv_tick_inc(220);
+    (void)lv_timer_handler();
+    task_preview_t* preview = find_task_preview(ui, identity);
     assert(preview != NULL && preview->image != NULL);
     assert(preview_color_count(preview->image, 0xff0000) >= 3000);
     assert(task_switcher_is_open(ui));
-    /* Closing and reopening refreshes content instead of reusing a stale image. */
+    /* Reopening displays the existing card before refreshing the new frame. */
     assert(pxsys_reference_lvgl_show_recents(ui) == PXSYS_STATUS_OK);
     assert(!task_switcher_is_open(ui));
     lv_tick_inc(20);
     (void)lv_timer_handler();
     assert(ui->task_switcher == NULL && ui->recent_items == NULL);
-    assert(find_task_preview(ui, current) == NULL);
+    assert(find_task_preview(ui, identity) == preview);
     lv_obj_set_style_bg_color(swatch, lv_color_hex(0x0000ff), 0);
     assert(pxsys_reference_lvgl_show_recents(ui) == PXSYS_STATUS_OK);
-    preview = find_task_preview(ui, current);
+    assert(preview_color_count(preview->image, 0xff0000) >= 3000);
+    lv_tick_inc(220);
+    (void)lv_timer_handler();
+    preview = find_task_preview(ui, identity);
     assert(preview != NULL && preview_color_count(preview->image, 0x0000ff) >= 3000);
     assert(pxsys_reference_lvgl_show_recents(ui) == PXSYS_STATUS_OK);
     /* Physical Home must retain the leaving app before the launcher takes over. */
     lv_obj_set_style_bg_color(swatch, lv_color_hex(0x00ff00), 0);
     assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
-    preview = find_task_preview(ui, current);
+    preview = find_task_preview(ui, identity);
     assert(preview != NULL && preview_color_count(preview->image, 0x00ff00) >= 3000);
     assert(pxsys_reference_lvgl_show_recents(ui) == PXSYS_STATUS_OK);
-    preview = find_task_preview(ui, current);
+    preview = find_task_preview(ui, identity);
     assert(preview != NULL && preview_color_count(preview->image, 0x00ff00) >= 3000);
     /* A physical keypad has no pointer coordinates. ENTER must activate the
      * selected preview even though (0,0) is outside its letterboxed image. */
@@ -485,13 +492,12 @@ static void check_hardware_navigation_previews(lv_display_t* display) {
     assert(instance_equal(active, current));
     assert(!task_switcher_is_open(ui));
     lv_indev_delete(keypad);
-    /* An external stop below Home must release its thumbnail even when the
-     * task manager does not foreground a replacement or rebuild the page. */
+    /* An external stop below Home retains the recent app's last screen. */
     assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
-    assert(find_task_preview(ui, current) != NULL);
+    assert(find_task_preview(ui, identity) != NULL);
     assert(pxsys_task_manager_finish_instance(tasks, current, PXSYS_STOP_NORMAL) == PXSYS_STATUS_OK);
     pxsys_reference_lvgl_task_destroyed(ui, current);
-    assert(find_task_preview(ui, current) == NULL);
+    assert(find_task_preview(ui, identity) != NULL);
     assert(pxsys_task_manager_finish_all(tasks, PXSYS_STOP_SHUTDOWN) == PXSYS_STATUS_OK);
     assert(pxsys_reference_lvgl_destroy(ui) == PXSYS_STATUS_OK);
     assert(pxsys_standard_system_destroy(system) == PXSYS_STATUS_OK);

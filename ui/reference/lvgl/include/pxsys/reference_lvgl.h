@@ -459,6 +459,10 @@ typedef struct {
     pxsys_reference_lvgl_app_detail_fn app_detail;
     /* Called on Home, Back and Recents before their normal navigation action. */
     void (*interrupt_launch_animation)(void);
+    /* Optional external Surface thumbnail. Return an owned RGB565 buffer
+     * sampled every step logical pixels in the viewport, or NULL. */
+    lv_draw_buf_t* (*capture_task_preview)(void* context,
+        const pxsys_rect_t* viewport, uint32_t step);
 } pxsys_reference_lvgl_config_t;
 
 typedef struct pxsys_reference_lvgl pxsys_reference_lvgl_t;
