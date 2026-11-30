@@ -131,6 +131,11 @@ pxa_status_t pxa_posix_app_store_archive(const pxa_posix_app_store_config_t *,
 typedef int (*pxa_posix_app_home_visitor_fn)(void *, const pxa_posix_app_home_t *);
 pxa_status_t pxa_posix_app_store_visit(const pxa_posix_app_store_config_t *,
     pxa_posix_app_home_visitor_fn, void *, size_t *invalid_records);
+/* The filter borrows the authenticated home's directory. Returning zero omits
+ * the home from discovery. The visitor runs after the directory is closed. */
+typedef int (*pxa_posix_app_home_filter_fn)(void *, int directory);
+pxa_status_t pxa_posix_app_store_visit_filtered(const pxa_posix_app_store_config_t *,
+    pxa_posix_app_home_visitor_fn, void *, pxa_posix_app_home_filter_fn, void *, size_t *invalid_records);
 
 #ifdef __cplusplus
 }

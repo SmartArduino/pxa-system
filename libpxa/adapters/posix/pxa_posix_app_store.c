@@ -15,12 +15,10 @@
 #include "pxa/esp/pxa_esp_posix_shim.h"
 #define open(...) pxa_esp_open(__VA_ARGS__)
 #define close(fd) pxa_esp_close(fd)
-#define dup pxa_esp_dup
 #define openat pxa_esp_openat
 #define fstat pxa_esp_fstat
 #define mkdirat pxa_esp_mkdirat
 #define unlinkat pxa_esp_unlinkat
-#define fdopendir pxa_esp_fdopendir
 #define fsync pxa_esp_fsync
 #endif
 
@@ -735,9 +733,24 @@ pxa_status_t pxa_posix_app_store_archive(const pxa_posix_app_store_config_t *con
     end_installer(config,installer,workspace);close(change.directory);return status;
 }
 
-pxa_status_t pxa_posix_app_store_visit(const pxa_posix_app_store_config_t *config,
-    pxa_posix_app_home_visitor_fn visitor, void *context, size_t *invalid) {
-    int root, apps,scan;
+static DIR *open_directory_stream(int directory) {
+#ifdef ESP_PLATFORM
+    /* Synthetic directory handles would be reopened by dup() and then
+     * resolved and opened a second time by fdopendir(). */
+    return pxa_esp_opendirat(directory, ".");
+#else
+    int scan = dup(directory);
+    if (scan < 0) return NULL;
+    DIR *stream = fdopendir(scan);
+    if (!stream) close(scan);
+    return stream;
+#endif
+}
+
+pxa_status_t pxa_posix_app_store_visit_filtered(const pxa_posix_app_store_config_t *config,
+    pxa_posix_app_home_visitor_fn visitor, void *context,
+    pxa_posix_app_home_filter_fn filter, void *filter_context, size_t *invalid) {
+    int root, apps;
     DIR *publishers;
     struct dirent *publisher;
     pxa_status_t status = PXA_STATUS_OK;
@@ -747,10 +760,8 @@ pxa_status_t pxa_posix_app_store_visit(const pxa_posix_app_store_config_t *confi
     if (root < 0) return PXA_STATUS_UNAVAILABLE;
     apps = child_directory(root, "apps", 0); close(root);
     if (apps < 0) return errno == ENOENT ? PXA_STATUS_OK : PXA_STATUS_IO_ERROR;
-    scan=dup(apps);
-    if(scan<0) {close(apps);return PXA_STATUS_IO_ERROR;}
-    publishers = fdopendir(scan);
-    if (!publishers) {close(scan);close(apps); return PXA_STATUS_IO_ERROR;}
+    publishers = open_directory_stream(apps);
+    if (!publishers) {close(apps); return PXA_STATUS_IO_ERROR;}
     while ((publisher = readdir(publishers)) != NULL) {
         DIR *applications;
         struct dirent *app;
@@ -760,10 +771,8 @@ pxa_status_t pxa_posix_app_store_visit(const pxa_posix_app_store_config_t *confi
         strcpy(name, publisher->d_name);
         publisher_fd = child_directory(apps, name, 0);
         if (publisher_fd < 0) { ++*invalid; continue; }
-        scan=dup(publisher_fd);
-        if(scan<0) {close(publisher_fd);++*invalid;continue;}
-        applications = fdopendir(scan);
-        if (!applications) {close(scan);close(publisher_fd); ++*invalid; continue;}
+        applications = open_directory_stream(publisher_fd);
+        if (!applications) {close(publisher_fd); ++*invalid; continue;}
         while ((app = readdir(applications)) != NULL) {
             pxa_posix_app_home_t home;
             pxa_posix_install_record_auth_t auth_storage;
@@ -783,15 +792,18 @@ pxa_status_t pxa_posix_app_store_visit(const pxa_posix_app_store_config_t *confi
             if (directory < 0) { ++*invalid; continue; }
             status = pxa_posix_install_record_load_with_auth(directory,&config->volume_id,
                 record_auth(config,locator,&auth_storage),&home.record);
+            if (status == PXA_STATUS_OK && strcmp(home.record.app_id, app->d_name))
+                status = PXA_STATUS_DENIED;
+            const int include = status == PXA_STATUS_OK && (!filter || filter(filter_context, directory));
             close(directory);
             if (status == PXA_STATUS_NOT_FOUND) continue;
             if(status==PXA_STATUS_UNAVAILABLE || status==PXA_STATUS_RESOURCE_LIMIT || status==PXA_STATUS_INTERNAL) {
                 closedir(applications);close(publisher_fd);closedir(publishers);close(apps);return status;
             }
-            if (status != PXA_STATUS_OK || strcmp(home.record.app_id, app->d_name)) {
+            if (status != PXA_STATUS_OK) {
                 ++*invalid; continue;
             }
-            if (!visitor(context, &home)) {
+            if (include && !visitor(context, &home)) {
                 closedir(applications);close(publisher_fd);closedir(publishers);close(apps);return PXA_STATUS_OK;
             }
         }
@@ -801,4 +813,9 @@ pxa_status_t pxa_posix_app_store_visit(const pxa_posix_app_store_config_t *confi
     closedir(publishers);
     close(apps);
     return PXA_STATUS_OK;
+}
+
+pxa_status_t pxa_posix_app_store_visit(const pxa_posix_app_store_config_t *config,
+    pxa_posix_app_home_visitor_fn visitor, void *context, size_t *invalid) {
+    return pxa_posix_app_store_visit_filtered(config, visitor, context, NULL, NULL, invalid);
 }
