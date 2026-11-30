@@ -8726,6 +8726,14 @@ static void app_row_clicked(lv_event_t* event) {
     show_app_detail(ui, app);
 }
 
+static lv_area_t managed_app_placeholder_area(const pxsys_reference_lvgl_t* ui,
+                                               const lv_area_t* row) {
+    const int32_t left = row->x1 + ui->managed_row_pad;
+    const int32_t height = ui->managed_title_font->line_height;
+    const int32_t top = row->y1 + ui->managed_row_height / 2 - height / 2;
+    return (lv_area_t){left, top, left + ui->managed_icon_size - 1, top + height - 1};
+}
+
 static void draw_managed_app_row(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
     lv_obj_t* row = lv_event_get_current_target(event);
@@ -8750,10 +8758,7 @@ static void draw_managed_app_row(lv_event_t* event) {
     if (lv_obj_get_child_count(row) == 0) {
         label.text = LV_SYMBOL_LIST;
         label.color = color_token(ui, PXSYS_COLOR_ACCENT);
-        const int32_t top = center - title_font->line_height / 2;
-        const lv_area_t icon = {area.x1 + pad, top,
-                                area.x1 + pad + ui->managed_icon_size - 1,
-                                top + title_font->line_height - 1};
+        const lv_area_t icon = managed_app_placeholder_area(ui, &area);
         lv_draw_label(layer, &label, &icon);
     }
     label.text = LV_SYMBOL_RIGHT;
@@ -8854,7 +8859,12 @@ static bool load_managed_app_icon(pxsys_reference_lvgl_t* ui, size_t index) {
 #if LV_USE_SNAPSHOT
             rasterize_downscaled_icon(slot->image, &slot->icon);
 #endif
-            lv_obj_invalidate(row);
+            /* The image invalidates its own bounds. Clear the placeholder even
+             * if its font is taller than the image, without redrawing the row. */
+            lv_area_t row_area;
+            lv_obj_get_coords(row, &row_area);
+            const lv_area_t placeholder = managed_app_placeholder_area(ui, &row_area);
+            lv_obj_invalidate_area(row, &placeholder);
         }
     }
     if (slot->image == NULL) {
@@ -8892,6 +8902,15 @@ static void load_managed_app_icons(lv_timer_t* timer) {
 
 static void managed_app_view_scrolled(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    lv_timer_reset(ui->managed_icon_timer);
+    lv_timer_resume(ui->managed_icon_timer);
+}
+
+static void managed_app_view_drawn(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    lv_obj_t* content = lv_event_get_current_target(event);
+    lv_obj_remove_event_cb_with_user_data(content, managed_app_view_drawn, ui);
+    lv_obj_add_event_cb(content, managed_app_view_scrolled, LV_EVENT_SCROLL, ui);
     lv_timer_reset(ui->managed_icon_timer);
     lv_timer_resume(ui->managed_icon_timer);
 }
@@ -8971,8 +8990,12 @@ static void build_app_manager(pxsys_reference_lvgl_t* ui,
             ui->managed_icon_capacity = capacity;
             ui->managed_icon_timer = lv_timer_create(load_managed_app_icons, 16, ui);
             if (ui->managed_icon_timer != NULL) {
-                lv_obj_add_event_cb(ui->content, managed_app_view_scrolled, LV_EVENT_SCROLL, ui);
-                lv_timer_ready(ui->managed_icon_timer);
+                /* Show the list before resolving icons, which may read storage
+                 * and decode an image on the UI thread. */
+                if (lv_obj_add_event_cb(ui->content, managed_app_view_drawn, LV_EVENT_DRAW_POST, ui))
+                    lv_timer_pause(ui->managed_icon_timer);
+                else
+                    lv_obj_add_event_cb(ui->content, managed_app_view_scrolled, LV_EVENT_SCROLL, ui);
             }
         }
     }

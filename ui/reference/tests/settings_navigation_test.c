@@ -528,6 +528,13 @@ static bool resolve_test_app_icon(void* context, const pxsys_app_descriptor_t* a
     return true;
 }
 
+static void record_app_icon_damage(lv_event_t* event) {
+    const lv_area_t* area = lv_event_get_param(event);
+    int32_t* max_width = lv_event_get_user_data(event);
+    const int32_t width = lv_area_get_width(area);
+    if (width > *max_width) *max_width = width;
+}
+
 static void check_large_app_list(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     pxsys_app_registry_t* registry = pxsys_standard_system_apps(f->system);
@@ -552,18 +559,39 @@ static void check_large_app_list(fixture_t* f) {
     assert(ui->managed_app_count == TEST_APP_ITEMS);
     assert(lv_obj_get_child_count(ui->managed_app_rows) == TEST_APP_ITEMS);
     assert(f->loaded_icons == 0);
+    assert(lv_timer_get_paused(ui->managed_icon_timer));
+    lv_refr_now(lv_obj_get_display(ui->content));
+    assert(!lv_timer_get_paused(ui->managed_icon_timer));
+    assert(f->loaded_icons == 0);
     lv_obj_scroll_to_y(ui->content, 0, LV_ANIM_OFF);
-    for (unsigned i = 0; i < 8; ++i) settle(ui);
+    lv_obj_update_layout(ui->content);
     lv_obj_t* first = app_row(ui, ui->content, "test.app-00");
+    assert(first != NULL);
+    /* One icon should only dirty its own part of the row. */
+    lv_display_t* display = lv_obj_get_display(first);
+    int32_t max_icon_damage_width = 0;
+    lv_display_add_event_cb(display, record_app_icon_damage, LV_EVENT_INVALIDATE_AREA,
+                            &max_icon_damage_width);
+    assert(load_managed_app_icon(ui, 0));
+    assert(lv_display_remove_event_cb_with_user_data(display, record_app_icon_damage,
+                                                      &max_icon_damage_width) == 1);
+    assert(max_icon_damage_width > 0 && max_icon_damage_width < lv_obj_get_width(first));
+    for (unsigned i = 0; i < 8; ++i) settle(ui);
     lv_obj_t* last = app_row(ui, ui->content, "test.app-79");
-    assert(first != NULL && last != NULL);
+    assert(last != NULL);
     assert(lv_obj_get_child_count(first) == 1);
     assert(lv_obj_get_child_count(last) == 0);
     lv_obj_scroll_to_y(ui->content, lv_obj_get_scroll_bottom(ui->content), LV_ANIM_OFF);
     for (unsigned i = 0; i < 8; ++i) settle(ui);
     assert(lv_obj_get_child_count(first) == 0);
     assert(lv_obj_get_child_count(last) == 1);
-    assert(f->loaded_icons == 2 && f->released_icons == 1);
+    assert(f->loaded_icons == 2);
+    const managed_app_icon_t* last_icon =
+        &ui->managed_icons[(TEST_APP_ITEMS - 1u) % ui->managed_icon_capacity];
+    assert(last_icon->row_index == TEST_APP_ITEMS && last_icon->icon.source != NULL);
+    /* A downscaled icon can release its original source before the row is evicted. */
+    const bool last_icon_rasterized = last_icon->icon.source != &launcher_gear_image;
+    assert(f->released_icons == (last_icon_rasterized ? 2u : 1u));
     click(last);
     assert(ui->app_dialog != NULL && strcmp(ui->pending_identity, "test.app-79") == 0);
     page_close_dialogs(ui);
