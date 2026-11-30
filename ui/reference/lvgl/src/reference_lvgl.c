@@ -884,6 +884,8 @@ struct pxsys_reference_lvgl {
     lv_timer_t* managed_icon_timer;
     managed_app_icon_t* managed_icons;
     size_t managed_icon_capacity;
+    const lv_font_t* managed_title_font;
+    const lv_font_t* managed_detail_font;
     int32_t managed_row_height;
     int32_t managed_icon_size;
     int32_t managed_row_pad;
@@ -4095,7 +4097,7 @@ static void launcher_update_window(pxsys_reference_lvgl_t* ui) {
 }
 
 #if LV_USE_SNAPSHOT
-static void launcher_rasterize_icon(launcher_item_t* item);
+static void rasterize_downscaled_icon(lv_obj_t* image, pxsys_reference_lvgl_app_icon_t* icon);
 #endif
 
 static size_t launcher_load_icons(pxsys_reference_lvgl_t* ui, size_t page,
@@ -4122,20 +4124,19 @@ static size_t launcher_load_icons(pxsys_reference_lvgl_t* ui, size_t page,
 #if LV_USE_SNAPSHOT
         /* Replace a downscaled source before it reaches the next scroll
          * frame, while only one icon's source and thumbnail coexist. */
-        launcher_rasterize_icon(item);
+        rasterize_downscaled_icon(lv_obj_get_child(marker, 0), &item->icon);
 #endif
     }
     return remaining;
 }
 
 #if LV_USE_SNAPSHOT
-static void release_launcher_raster(void* data) {
+static void release_icon_raster(void* data) {
     lv_image_cache_drop(data);
     lv_draw_buf_destroy(data);
 }
 
-static void launcher_rasterize_icon(launcher_item_t* item) {
-    lv_obj_t* image = lv_obj_get_child(item->icon_marker, 0);
+static void rasterize_downscaled_icon(lv_obj_t* image, pxsys_reference_lvgl_app_icon_t* icon) {
     if (image == NULL || !lv_obj_has_class(image, &lv_image_class)) return;
     lv_obj_update_layout(image);
     const int32_t width = lv_obj_get_width(image);
@@ -4152,10 +4153,12 @@ static void launcher_rasterize_icon(launcher_item_t* item) {
         return;
     }
     lv_image_set_src(image, raster);
-    if (item->icon.release != NULL)
-        item->icon.release(item->icon.release_context);
-    item->icon = (pxsys_reference_lvgl_app_icon_t){
-        .source = raster, .release = release_launcher_raster,
+    if (icon->release != NULL)
+        icon->release(icon->release_context);
+    else
+        lv_image_cache_drop(icon->source);
+    *icon = (pxsys_reference_lvgl_app_icon_t){
+        .source = raster, .release = release_icon_raster,
         .release_context = raster};
 }
 #endif
@@ -8737,10 +8740,8 @@ static void draw_managed_app_row(lv_event_t* event) {
     const int32_t text_left = area.x1 + pad * 2 + ui->managed_icon_size;
     const int32_t text_right = area.x2 - pad * 2 - chevron_width;
     const lv_color_t secondary = color_token(ui, PXSYS_COLOR_TEXT_SECONDARY);
-    const lv_font_t* title_font = typography_font(ui, PXSYS_TYPOGRAPHY_BODY);
-    const lv_font_t* detail_font = typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION);
-    if (title_font == NULL) title_font = LV_FONT_DEFAULT;
-    if (detail_font == NULL) detail_font = LV_FONT_DEFAULT;
+    const lv_font_t* title_font = ui->managed_title_font;
+    const lv_font_t* detail_font = ui->managed_detail_font;
 
     lv_draw_label_dsc_t label;
     lv_draw_label_dsc_init(&label);
@@ -8821,6 +8822,48 @@ static void release_managed_app_view(pxsys_reference_lvgl_t* ui) {
     }
 }
 
+static bool load_managed_app_icon(pxsys_reference_lvgl_t* ui, size_t index) {
+    managed_app_icon_t* slot = &ui->managed_icons[index % ui->managed_icon_capacity];
+    if (slot->row_index == index + 1u) return false;
+    slot->row_index = index + 1u;
+    pxsys_app_registry_t* registry = pxsys_standard_system_apps(ui->system);
+    const pxsys_string_t identity = pxsys_string_from_cstr(ui->managed_apps[index].identity);
+    const pxsys_app_descriptor_t* app = NULL;
+    pxsys_app_identity_t parsed;
+    if (pxsys_app_identity_parse(identity, &parsed)) {
+        app = pxsys_app_registry_find(registry, &parsed);
+    } else {
+        size_t cursor = 0;
+        while ((app = pxsys_app_registry_next(registry, &cursor)) != NULL) {
+            const pxsys_string_t id = app->identity.app_id;
+            if (id.size == identity.size && memcmp(id.data, identity.data, id.size) == 0)
+                break;
+        }
+    }
+    if (app == NULL) return false;
+    if (ui->resolve_app_icon(ui->app_icon_context, app, &slot->icon) &&
+        slot->icon.source != NULL) {
+        lv_obj_t* row = lv_obj_get_child(ui->managed_app_rows, (int32_t)index);
+        slot->image = lv_image_create(row);
+        if (slot->image != NULL) {
+            pxsys_lvgl_remove_flags(slot->image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_size(slot->image, ui->managed_icon_size, ui->managed_icon_size);
+            lv_image_set_src(slot->image, slot->icon.source);
+            lv_image_set_inner_align(slot->image, LV_IMAGE_ALIGN_CONTAIN);
+            lv_obj_align(slot->image, LV_ALIGN_LEFT_MID, ui->managed_row_pad, 0);
+#if LV_USE_SNAPSHOT
+            rasterize_downscaled_icon(slot->image, &slot->icon);
+#endif
+            lv_obj_invalidate(row);
+        }
+    }
+    if (slot->image == NULL) {
+        release_managed_icon(slot, false);
+        slot->row_index = index + 1u;
+    }
+    return true;
+}
+
 static void load_managed_app_icons(lv_timer_t* timer) {
     pxsys_reference_lvgl_t* ui = lv_timer_get_user_data(timer);
     if (lv_obj_is_scrolling(ui->content)) return;
@@ -8828,47 +8871,22 @@ static void load_managed_app_icons(lv_timer_t* timer) {
     lv_obj_update_layout(ui->content);
     lv_obj_get_coords(ui->content, &viewport);
     lv_obj_get_coords(lv_obj_get_child(ui->managed_app_rows, 0), &first_row);
-    const size_t first = (size_t)LV_MAX(0, viewport.y1 - first_row.y1) / ui->managed_row_height;
+    const size_t first = LV_MIN(ui->managed_app_count,
+        (size_t)LV_MAX(0, viewport.y1 - first_row.y1) / ui->managed_row_height);
     const size_t end = LV_MIN(ui->managed_app_count,
         (size_t)LV_MAX(0, viewport.y2 - first_row.y1 + ui->managed_row_height) / ui->managed_row_height);
+    const size_t keep_first = first > 0 ? first - 1u : first;
+    const size_t keep_end = LV_MIN(ui->managed_app_count, end + 1u);
     for (size_t i = 0; i < ui->managed_icon_capacity; ++i) {
         managed_app_icon_t* slot = &ui->managed_icons[i];
-        if (slot->row_index != 0 && (slot->row_index <= first || slot->row_index > end))
+        if (slot->row_index != 0 && (slot->row_index <= keep_first || slot->row_index > keep_end))
             release_managed_icon(slot, true);
     }
-    pxsys_app_registry_t* registry = pxsys_standard_system_apps(ui->system);
-    /* Read at most one icon per tick and start after the scrolling settles. */
-    for (size_t index = first; index < end; ++index) {
-        managed_app_icon_t* slot = &ui->managed_icons[index % ui->managed_icon_capacity];
-        if (slot->row_index == index + 1) continue;
-        slot->row_index = index + 1;
-        const pxsys_string_t identity = pxsys_string_from_cstr(ui->managed_apps[index].identity);
-        const pxsys_app_descriptor_t* app = NULL;
-        pxsys_app_identity_t parsed;
-        if (pxsys_app_identity_parse(identity, &parsed)) {
-            app = pxsys_app_registry_find(registry, &parsed);
-        } else {
-            size_t cursor = 0;
-            while ((app = pxsys_app_registry_next(registry, &cursor)) != NULL) {
-                const pxsys_string_t id = app->identity.app_id;
-                if (id.size == identity.size && memcmp(id.data, identity.data, id.size) == 0)
-                    break;
-            }
-        }
-        if (app == NULL) continue;
-        if (ui->resolve_app_icon(ui->app_icon_context, app, &slot->icon) &&
-            slot->icon.source != NULL) {
-            lv_obj_t* row = lv_obj_get_child(ui->managed_app_rows, (int32_t)index);
-            slot->image = lv_image_create(row);
-            pxsys_lvgl_remove_flags(slot->image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_set_size(slot->image, ui->managed_icon_size, ui->managed_icon_size);
-            lv_image_set_src(slot->image, slot->icon.source);
-            lv_image_set_inner_align(slot->image, LV_IMAGE_ALIGN_CONTAIN);
-            lv_obj_align(slot->image, LV_ALIGN_LEFT_MID, ui->managed_row_pad, 0);
-            lv_obj_invalidate(row);
-        }
-        return;
-    }
+    /* One icon per idle tick. Keep one extra row on either side for reversals. */
+    for (size_t index = first; index < end; ++index)
+        if (load_managed_app_icon(ui, index)) return;
+    if (keep_first < first && load_managed_app_icon(ui, keep_first)) return;
+    if (end < keep_end && load_managed_app_icon(ui, end)) return;
     lv_timer_pause(timer);
 }
 
@@ -8905,11 +8923,13 @@ static void build_app_manager(pxsys_reference_lvgl_t* ui,
     const bool compact = layout->size_class == PXSYS_UI_SIZE_COMPACT;
     const lv_font_t* title_font = typography_font(ui, PXSYS_TYPOGRAPHY_BODY);
     const lv_font_t* detail_font = typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION);
+    ui->managed_title_font = title_font ? title_font : LV_FONT_DEFAULT;
+    ui->managed_detail_font = detail_font ? detail_font : LV_FONT_DEFAULT;
     ui->managed_row_pad = ui_px(ui, 10);
     ui->managed_text_gap = ui_px(ui, 3);
     ui->managed_icon_size = ui_px(ui, compact ? 28 : 30);
-    const int32_t text_height = (title_font ? title_font : LV_FONT_DEFAULT)->line_height +
-        ui->managed_text_gap + (detail_font ? detail_font : LV_FONT_DEFAULT)->line_height;
+    const int32_t text_height = ui->managed_title_font->line_height +
+        ui->managed_text_gap + ui->managed_detail_font->line_height;
     ui->managed_row_height = LV_MAX(ui_px(ui, compact ? 46 : 50), text_height + ui_px(ui, 12));
 
     lv_style_init(&ui->managed_row_style);
@@ -8943,7 +8963,7 @@ static void build_app_manager(pxsys_reference_lvgl_t* ui,
 
     if (ui->resolve_app_icon != NULL) {
         const size_t capacity = LV_MIN(ui->managed_app_count,
-            layout->content.height / (uint32_t)ui->managed_row_height + 2u);
+            ui->display.height / (uint32_t)ui->managed_row_height + 4u);
         ui->managed_icons = ui->allocator.allocate(ui->allocator.context,
                                                   capacity * sizeof(*ui->managed_icons));
         if (ui->managed_icons != NULL) {
@@ -11159,9 +11179,14 @@ bool pxsys_reference_lvgl_is_locked(const pxsys_reference_lvgl_t* ui) {
     return ui_valid(ui) && ui->locked;
 }
 
-bool pxsys_reference_lvgl_is_launcher_visible(const pxsys_reference_lvgl_t* ui) {
+bool pxsys_reference_lvgl_is_system_page_visible(const pxsys_reference_lvgl_t* ui) {
     return ui_valid(ui) && !ui->locked && ui->content_active &&
-           ui->rendered_view_key == (uint32_t)REFERENCE_PAGE_HOME + 1u;
+           ui->rendered_view_key != 0;
+}
+
+bool pxsys_reference_lvgl_is_launcher_visible(const pxsys_reference_lvgl_t* ui) {
+    return pxsys_reference_lvgl_is_system_page_visible(ui) &&
+        ui->rendered_view_key == (uint32_t)REFERENCE_PAGE_HOME + 1u;
 }
 
 bool pxsys_reference_lvgl_handle_gamepad(pxsys_reference_lvgl_t* ui,

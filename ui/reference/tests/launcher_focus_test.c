@@ -92,7 +92,7 @@ static void check_launcher_raster(lv_display_t* display, int32_t size) {
     lv_obj_center(image);
     lv_draw_buf_t* original = lv_snapshot_take(image, LV_COLOR_FORMAT_ARGB8888);
     assert(original != NULL && lv_image_get_scale(image) < LV_SCALE_NONE);
-    launcher_rasterize_icon(&item);
+    rasterize_downscaled_icon(image, &item.icon);
     assert(item.icon.source != &source && lv_image_get_scale(image) == LV_SCALE_NONE);
     lv_draw_buf_t* raster = lv_snapshot_take(image, LV_COLOR_FORMAT_ARGB8888);
     assert(raster != NULL && raster->header.w == (uint32_t)size &&
@@ -260,12 +260,14 @@ static void check_paging(lv_display_t* display, bool animations) {
     for (unsigned round = 0; round < 3; ++round) {
         assert(app_background(NULL, &home) == PXSYS_STATUS_OK);
         assert(!pxsys_reference_lvgl_is_launcher_visible(ui));
+        assert(!pxsys_reference_lvgl_is_system_page_visible(ui));
         assert(icons.live == 0);
         assert(icons.acquired == icons.released);
         rebuild(ui);
         assert(icons.live == 0);
         assert(app_foreground(NULL, &home) == PXSYS_STATUS_OK);
         assert(pxsys_reference_lvgl_is_launcher_visible(ui));
+        assert(pxsys_reference_lvgl_is_system_page_visible(ui));
         assert(ui->launcher_count == count && icons.live == 0);
         for (size_t i = 0; i < per_page; ++i) {
             lv_tick_inc(32);
@@ -358,6 +360,7 @@ static void check_recent_delete(lv_display_t* display) {
     assert(ui->task_switcher == NULL && ui->recent_items == NULL);
     assert(open_role(ui, PXSYS_ROLE_SETTINGS) == PXSYS_STATUS_OK);
     assert(!pxsys_reference_lvgl_is_launcher_visible(ui));
+    assert(pxsys_reference_lvgl_is_system_page_visible(ui));
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
     task_preview_t* preview = &ui->task_previews[0];
     assert(pxsys_task_manager_current(pxsys_standard_system_tasks(system), &preview->instance) ==
