@@ -778,9 +778,14 @@ int main(void) {
     lv_obj_t* strip = lv_obj_get_child(lv_obj_get_child(ui->task_switcher, 0), 0);
     lv_obj_t* card = lv_obj_get_child(strip, 0);
     lv_obj_t* image = lv_obj_get_child(lv_obj_get_child(card, 0), 0);
-    assert(!lv_obj_is_hidden(image) && lv_image_get_src(image) == preview->image);
+    const lv_draw_buf_t* card_image = lv_image_get_src(image);
+    assert(!lv_obj_is_hidden(image) && card_image == preview->card_image);
+    assert(lv_image_get_scale(image) == LV_SCALE_NONE &&
+           *(const uint16_t*)card_image->data == 0x07e0);
     assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
     assert(!task_switcher_is_open(ui));
+    advance(30);
+    assert(preview->image != NULL && preview->card_image == NULL);
     assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
     assert(launch_interruptions == interruptions_before + 3);
     assert(!pxsys_task_manager_report_stopped(

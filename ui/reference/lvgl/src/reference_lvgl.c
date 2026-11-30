@@ -586,6 +586,7 @@ typedef struct {
     pxsys_instance_ref_t instance;
     recent_app_t app;
     lv_draw_buf_t* image;
+    lv_draw_buf_t* card_image;
     pxsys_rect_t capture_bounds;
     uint32_t last_used;
     uint8_t transition_pending;
@@ -2657,9 +2658,8 @@ static task_preview_t* find_task_preview(pxsys_reference_lvgl_t* ui,
     return NULL;
 }
 
-static void release_task_preview(pxsys_reference_lvgl_t* ui, task_preview_t* preview) {
-    if (preview->image == NULL) return;
-    if (ui->task_transition_preview == preview) clear_task_transition(ui);
+static void detach_task_preview_images(pxsys_reference_lvgl_t* ui,
+                                       const task_preview_t* preview) {
     if (ui->task_switcher != NULL) {
         lv_obj_t* panel = lv_obj_get_child(ui->task_switcher, 0);
         lv_obj_t* strip = panel != NULL ? lv_obj_get_child(panel, 0) : NULL;
@@ -2667,12 +2667,27 @@ static void release_task_preview(pxsys_reference_lvgl_t* ui, task_preview_t* pre
             lv_obj_t* card = lv_obj_get_child(strip, (int32_t)i);
             lv_obj_t* area = lv_obj_get_child(card, 0);
             lv_obj_t* image = area != NULL ? lv_obj_get_child(area, 0) : NULL;
-            if (image != NULL && lv_image_get_src(image) == preview->image) {
+            const void* source = image != NULL ? lv_image_get_src(image) : NULL;
+            if (source != NULL && (source == preview->image || source == preview->card_image)) {
                 lv_image_set_src(image, NULL);
                 lv_obj_set_hidden(image, true);
             }
         }
     }
+}
+
+static void release_task_card_image(task_preview_t* preview) {
+    if (preview->card_image == NULL) return;
+    lv_image_cache_drop(preview->card_image);
+    lv_draw_buf_destroy(preview->card_image);
+    preview->card_image = NULL;
+}
+
+static void release_task_preview(pxsys_reference_lvgl_t* ui, task_preview_t* preview) {
+    if (preview->image == NULL) return;
+    if (ui->task_transition_preview == preview) clear_task_transition(ui);
+    detach_task_preview_images(ui, preview);
+    release_task_card_image(preview);
     lv_image_cache_drop(preview->image);
     lv_draw_buf_destroy(preview->image);
     *preview = (task_preview_t){0};
@@ -3023,7 +3038,8 @@ static int start_task_transition(pxsys_reference_lvgl_t* ui) {
         lv_obj_get_coords(target, &target_area);
         lv_obj_get_transformed_area(target, &target_area,
                                     LV_OBJ_POINT_TRANSFORM_FLAG_NONE);
-        target_scale = lv_image_get_scale(target);
+        target_scale = lv_area_get_width(&target_area) * LV_SCALE_NONE /
+                       (int32_t)preview->image->header.w;
         image = lv_image_create(ui->task_switcher);
         lv_image_set_src(image, preview->image);
         lv_image_set_pivot(image, 0, 0);
@@ -3077,6 +3093,10 @@ static void release_closed_task_switcher(void* context) {
     pxsys_reference_lvgl_t* ui = context;
     if (!ui_valid(ui) || task_switcher_is_open(ui)) return;
     delete_task_switcher(ui);
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+    for (size_t i = 0; i < PXSYS_REFERENCE_UI_TASK_PREVIEW_COUNT; ++i)
+        release_task_card_image(&ui->task_previews[i]);
+#endif
 }
 
 static void close_task_switcher(pxsys_reference_lvgl_t* ui) {
@@ -3380,6 +3400,44 @@ static void recent_card_event(lv_event_t* event) {
     }
 }
 
+static const lv_draw_buf_t* render_task_card_image(pxsys_reference_lvgl_t* ui,
+    task_preview_t* preview, uint32_t width, uint32_t height) {
+    lv_draw_buf_t* source = preview->image;
+    if (width == source->header.w && height == source->header.h) return source;
+    if (preview->card_image != NULL &&
+        preview->card_image->header.w == width && preview->card_image->header.h == height)
+        return preview->card_image;
+    lv_draw_buf_t* scaled = lv_draw_buf_create(width, height, LV_COLOR_FORMAT_RGB565,
+                                              LV_STRIDE_AUTO);
+    if (scaled == NULL) return NULL;
+    const uint32_t x_step = ((uint32_t)source->header.w << 16) / width;
+    const uint32_t y_step = ((uint32_t)source->header.h << 16) / height;
+    uint32_t previous_y = UINT32_MAX;
+    const uint16_t* previous_row = NULL;
+    uint32_t y_phase = y_step / 2;
+    for (uint32_t y = 0; y < height; ++y, y_phase += y_step) {
+        const uint32_t sy = y_phase >> 16;
+        uint16_t* output = lv_draw_buf_goto_xy(scaled, 0, y);
+        if (sy == previous_y) {
+            memcpy(output, previous_row, width * sizeof(*output));
+            continue;
+        }
+        const uint16_t* input = lv_draw_buf_goto_xy(source, 0, sy);
+        uint32_t x_phase = x_step / 2;
+        for (uint32_t x = 0; x < width; ++x, x_phase += x_step)
+            output[x] = input[x_phase >> 16];
+        previous_y = sy;
+        previous_row = output;
+    }
+    lv_draw_buf_flush_cache(scaled, NULL);
+    if (preview->card_image != NULL) {
+        detach_task_preview_images(ui, preview);
+        release_task_card_image(preview);
+    }
+    preview->card_image = scaled;
+    return scaled;
+}
+
 static void update_recent_card(pxsys_reference_lvgl_t* ui, lv_obj_t* card,
                                recent_item_t* item, int32_t card_width,
                                int32_t card_height, uint32_t padding) {
@@ -3412,13 +3470,18 @@ static void update_recent_card(pxsys_reference_lvgl_t* ui, lv_obj_t* card,
                            preview->image->header.w;
         uint32_t scale_y = (uint32_t)preview_height * 256u /
                            preview->image->header.h;
-        const int32_t scale = (int32_t)LV_MIN(scale_x, scale_y);
-        int32_t rendered_width =
-            (int32_t)((uint32_t)preview->image->header.w * scale / 256u);
-        int32_t rendered_height =
-            (int32_t)((uint32_t)preview->image->header.h * scale / 256u);
-        if (lv_image_get_src(image) != preview->image)
-            lv_image_set_src(image, preview->image);
+        int32_t scale = (int32_t)LV_MIN(scale_x, scale_y);
+        const int32_t rendered_width =
+            (int32_t)((uint32_t)preview->image->header.w * scale / LV_SCALE_NONE);
+        const int32_t rendered_height =
+            (int32_t)((uint32_t)preview->image->header.h * scale / LV_SCALE_NONE);
+        const lv_draw_buf_t* card_source = NULL;
+        if (rendered_width > 0 && rendered_height > 0)
+            card_source = render_task_card_image(ui, preview, rendered_width, rendered_height);
+        if (card_source != NULL) scale = LV_SCALE_NONE;
+        else card_source = preview->image;
+        if (lv_image_get_src(image) != card_source)
+            lv_image_set_src(image, card_source);
         if (lv_image_get_scale(image) != scale) lv_image_set_scale(image, scale);
         lv_obj_center(image);
         lv_obj_set_style_bg_opa(preview_area, LV_OPA_TRANSP, 0);
