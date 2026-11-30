@@ -120,6 +120,13 @@ def main(argv: list[str]) -> None:
             "python": sys.version.split()[0],
         },
     }
+    if any(item['path'].startswith('artifacts/') and item['path'].endswith('.esp32-p4.aot')
+           for item in files):
+        recipes = Path(__file__).resolve().parents[2] / 'config/aot-targets.json'
+        p4 = json.loads(recipes.read_text(encoding='utf-8'))['esp32p4']
+        provenance['package']['hardware_requirements'] = {
+            p4['target']: {'minimum_revision': p4['minimum_revision']},
+        }
     destination = output_path.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(

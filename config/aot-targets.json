@@ -47,10 +47,11 @@
   },
   "esp32p4": {
     "cpu": "riscv32",
+    "minimum_revision": 3.2,
     "flags": [
       "--target-abi=ilp32f",
       "--cpu=generic-rv32",
-      "--cpu-features=+m,+a,+f,+c",
+      "--cpu-features=+m,+a,+f,+c,+zba,+zbb,+zbs,+zcb,+fast-unaligned-access,+xesppie",
       "--opt-level=3",
       "--size-level=3"
     ],

@@ -92,6 +92,16 @@ class DevelopmentToolsTest(unittest.TestCase):
             with self.assertRaises(ToolError):
                 aot_flags({'build': {'native_stack_checks': invalid}}, 'esp32s3')
 
+    def test_p4_aot_uses_the_v32_hardware_baseline(self):
+        recipes = json.loads((SDK_ROOT / 'config/aot-targets.json').read_text())
+        self.assertEqual(recipes['esp32p4']['minimum_revision'], 3.2)
+        self.assertEqual(TARGETS['esp32p4'][:2], ('esp32-p4', 'riscv32'))
+        flags = aot_flags({}, 'esp32p4')
+        self.assertIn('--target-abi=ilp32f', flags)
+        cpu_flags = next(flag.split('=', 1)[1] for flag in flags if flag.startswith('--cpu-features='))
+        self.assertTrue({'+zba', '+zbb', '+zbs', '+zcb', '+fast-unaligned-access', '+xesppie'}
+                        .issubset(cpu_flags.split(',')))
+
     def test_debug_aot_keeps_abi_and_safety_with_a_separate_cache_recipe(self):
         for target in TARGETS:
             if target == 'wasm':
