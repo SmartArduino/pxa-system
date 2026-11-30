@@ -142,6 +142,36 @@ static void check_shade_damage(pxsys_reference_lvgl_t *ui, lv_display_t *display
     notification_shade_progress_set(ui, 256);
 }
 
+static void check_native_shade_damage(pxsys_reference_lvgl_t *ui, lv_display_t *display) {
+    const int32_t height = ui->notification_shade_height;
+    const int32_t first = (height - ui->notification_panel_height) * 64 / height;
+    const int32_t second = first * 2;
+    assert(ui->notification_fixed_viewport && first > 0);
+    notification_shade_progress_set(ui, first);
+    lv_refr_now(display);
+    shade_damage_t damage = {0};
+    lv_display_add_event_cb(display, record_shade_damage,
+                            LV_EVENT_INVALIDATE_AREA, &damage);
+    notification_shade_progress_set(ui, second);
+    assert(damage.count >= 1 && damage.count <= 3);
+    assert(damage.regions[0].y1 == height * first / 256 &&
+           damage.regions[0].y2 == height * second / 256 - 1);
+    lv_display_remove_event_cb_with_user_data(display, record_shade_damage, &damage);
+
+    notification_shade_progress_set(ui, 256);
+    lv_refr_now(display);
+    damage.count = 0;
+    lv_display_add_event_cb(display, record_shade_damage,
+                            LV_EVENT_INVALIDATE_AREA, &damage);
+    notification_shade_progress_set(ui, 255);
+    assert(damage.count >= 2 && damage.regions[0].y1 == height * 255 / 256);
+    assert(damage.regions[1].y1 == 0 &&
+           damage.regions[1].y2 == ui->notification_panel_height - 1);
+    lv_display_remove_event_cb_with_user_data(display, record_shade_damage, &damage);
+    notification_shade_progress_set(ui, 256);
+    lv_refr_now(display);
+}
+
 static void check_shade_levels(pxsys_reference_lvgl_t *ui, lv_indev_t *indev) {
     lv_obj_t *shade = ui->notification_shade;
     lv_obj_t *volume = ui->notification_volume;
@@ -442,6 +472,10 @@ int main(void) {
     assert(!pxsys_reference_lvgl_create(&ui_config, &ui));
     assert(!pxsys_reference_lvgl_start(ui));
     advance(50);
+    assert(ui->notification_shade == NULL);
+    advance(1100);
+    assert(ui->notification_shade_initialized && ui->notification_shade != NULL);
+    assert(lv_obj_is_hidden(ui->notification_shade) && !ui->notification_shade_open);
 
     pxsys_app_descriptor_t app = {.struct_size = sizeof(app)};
     app.identity.app_id = pxsys_string_from_cstr("gesture-game");
@@ -674,6 +708,7 @@ int main(void) {
 
     ui->system_status.volume_supported = 1;
     build_notification_shade(ui, 256);
+    check_native_shade_damage(ui, display);
     pxsys_system_status_snapshot_t volume = ui->system_status;
     volume.volume_percent = (uint8_t)(volume.volume_percent == 65 ? 66 : 65);
     system_status_changed(ui, &volume);

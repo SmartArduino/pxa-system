@@ -732,6 +732,7 @@ struct pxsys_reference_lvgl {
     uint8_t active_chrome;
     uint8_t content_active;
     uint8_t notification_shade_open;
+    uint8_t notification_shade_initialized;
     uint8_t notification_dragging;
     uint8_t notification_drag_moved;
     uint8_t notification_close_armed;
@@ -755,6 +756,8 @@ struct pxsys_reference_lvgl {
     int32_t status_press_y;
     int32_t notification_shade_height;
     int32_t notification_panel_height;
+    lv_area_t notification_fixed_panel_bounds;
+    lv_area_t notification_fixed_grip_bounds;
     int32_t notification_progress;
     int32_t notification_scroll_y;
     navigation_state_t navigation_states[REFERENCE_NAVIGATION_STATE_COUNT];
@@ -1027,8 +1030,10 @@ static void update_system_overlay(pxsys_reference_lvgl_t* ui) {
             objects[count++] = ui->toast;
         if (ui->app_ime != NULL && !lv_obj_is_hidden(ui->app_ime))
             objects[count++] = ui->app_ime;
+        /* Native pages already draw their shade into the LVGL scanout. The
+         * alpha-plane snapshot is only needed over an application Surface. */
         if (ui->notification_viewport != NULL && ui->notification_progress > 0 &&
-            (!ui->notification_fixed_viewport || ui->notification_progress == 256) &&
+            !ui->notification_fixed_viewport &&
             ui->notification_shade != NULL &&
             !lv_obj_is_hidden(ui->notification_shade))
             objects[count++] = ui->notification_viewport;
@@ -5479,12 +5484,41 @@ static void notification_drawer_set(pxsys_reference_lvgl_t* ui,
         const int32_t y = height - ui->notification_shade_height;
         if (y == old_y) return;
         lv_obj_get_coords(shade, &reveal);
+        const int32_t left = reveal.x1;
+        const int32_t top = reveal.y1;
+        const int32_t previous = old_y + ui->notification_shade_height;
+        const int32_t overlap = LV_MIN(height, previous);
         lv_display_enable_invalidation(display, false);
         lv_obj_set_y(viewport, y);
         lv_display_enable_invalidation(display, true);
-        /* Let LVGL lay out the moved subtree during its regular refresh. */
-        reveal.y2 = reveal.y1 + LV_MAX(height, ui->notification_shade_height + old_y) - 1;
+        /* Moving a flat backdrop changes only the newly covered or exposed
+         * strip. Within the overlap, repaint just the moving controls. */
+        reveal.y1 = top + overlap;
+        reveal.y2 = top + LV_MAX(height, previous) - 1;
         lv_obj_invalidate_area(shade, &reveal);
+        if (overlap == 0) return;
+        const int32_t overlap_bottom = top + overlap - 1;
+        moved = ui->notification_fixed_panel_bounds;
+        moved.x1 += left;
+        moved.x2 += left;
+        moved.y1 += top + LV_MIN(y, old_y);
+        moved.y2 += top + LV_MAX(y, old_y);
+        if (moved.y1 < top) moved.y1 = top;
+        notification_invalidate_overlap(shade, moved, overlap_bottom);
+        if (grip != NULL) {
+            moved = ui->notification_fixed_grip_bounds;
+            moved.x1 += left;
+            moved.x2 += left;
+            lv_area_t previous_grip = moved;
+            previous_grip.y1 += top + old_y;
+            previous_grip.y2 += top + old_y;
+            moved.y1 += top + y;
+            moved.y2 += top + y;
+            if (previous_grip.y1 < top) previous_grip.y1 = top;
+            if (moved.y1 < top) moved.y1 = top;
+            notification_invalidate_overlap(shade, previous_grip, overlap_bottom);
+            notification_invalidate_overlap(shade, moved, overlap_bottom);
+        }
         return;
     }
     /* Follow the leading edge until the controls reach their resting
@@ -6178,8 +6212,7 @@ static void show_notification_shade(pxsys_reference_lvgl_t* ui,
     if (ui->toast_visible && ui->toast != NULL) toast_restack(ui);
 }
 
-static void build_notification_shade(pxsys_reference_lvgl_t* ui,
-                                     int32_t initial_progress) {
+static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     pxsys_reference_layout_t layout;
     lv_obj_t* viewport;
     lv_obj_t* body;
@@ -6227,7 +6260,7 @@ static void build_notification_shade(pxsys_reference_lvgl_t* ui,
     const lv_font_t* date_font;
     if (!ui_valid(ui) ||
         pxsys_reference_layout_compute(&ui->display, &layout) != PXSYS_STATUS_OK)
-        return;
+        return false;
     if (ui->notification_shade_open && ui->notification_content != NULL)
         ui->notification_scroll_y =
             lv_obj_get_scroll_y(ui->notification_content);
@@ -6522,6 +6555,8 @@ static void build_notification_shade(pxsys_reference_lvgl_t* ui,
         panel_height = panel_limit - grip_height;
     if (panel_height < body_y) panel_height = body_y;
     ui->notification_panel_height = panel_height;
+    ui->notification_fixed_panel_bounds =
+        (lv_area_t){panel_x, 0, panel_x + panel_width - 1, panel_height - 1};
     lv_obj_set_height(ui->notification_panel, panel_height);
     if (!ui->notification_fixed_viewport)
         lv_obj_set_y(ui->notification_panel, -panel_height);
@@ -6534,7 +6569,13 @@ static void build_notification_shade(pxsys_reference_lvgl_t* ui,
     lv_obj_t* grip = lv_obj_create(viewport);
     ui->notification_grip = grip;
     style_plain(grip);
-    lv_obj_set_size(grip, ui_px(ui, 40), ui_px(ui, 4));
+    const int32_t grip_width = ui_px(ui, 40);
+    const int32_t grip_line_height = ui_px(ui, 4);
+    const int32_t grip_x = ((int32_t)ui->display.width - grip_width) / 2;
+    const int32_t grip_y = panel_limit - ui_px(ui, 12) - grip_line_height;
+    ui->notification_fixed_grip_bounds = (lv_area_t){
+        grip_x, grip_y, grip_x + grip_width - 1, grip_y + grip_line_height - 1};
+    lv_obj_set_size(grip, grip_width, grip_line_height);
     lv_obj_align(grip, LV_ALIGN_BOTTOM_MID, 0,
                  panel_limit - ui->notification_shade_height - ui_px(ui, 12));
     lv_obj_set_style_bg_color(grip, color_token(ui, PXSYS_COLOR_BORDER), 0);
@@ -6545,7 +6586,14 @@ static void build_notification_shade(pxsys_reference_lvgl_t* ui,
     ui->notification_motion_pending = 0;
     ui->notification_progress = 0;
     ui->status_rebuild_pending = 0;
-    show_notification_shade(ui, initial_progress);
+    ui->notification_shade_initialized = 1;
+    return true;
+}
+
+static void build_notification_shade(pxsys_reference_lvgl_t* ui,
+                                     int32_t initial_progress) {
+    if (prepare_notification_shade(ui))
+        show_notification_shade(ui, initial_progress);
 }
 
 static void open_notification_shade(pxsys_reference_lvgl_t* ui) {
@@ -10335,8 +10383,20 @@ static void notification_refresh_values(pxsys_reference_lvgl_t* ui) {
 
 static void status_refresh_poll(lv_timer_t* timer) {
     pxsys_reference_lvgl_t* ui = lv_timer_get_user_data(timer);
-    if (!ui_valid(ui) || !ui->status_refresh_pending ||
-        status_interaction_active(ui)) return;
+    if (!ui_valid(ui)) return;
+    if (!ui->status_refresh_pending) {
+        /* Pay the initial layout and font-metrics cost once, on idle Home. */
+        if (!ui->notification_shade_initialized && ui->content_active &&
+            ui->active_page == REFERENCE_PAGE_HOME && ui->status_bar != NULL &&
+            (ui->features & PXSYS_REFERENCE_UI_NOTIFICATION_SHADE) &&
+            !ui->locked && !ui->launcher_editing && ui->power_menu == NULL &&
+            !task_switcher_is_open(ui) &&
+            lv_display_get_inactive_time(lv_obj_get_display(ui->root)) >= 1000 &&
+            !status_interaction_active(ui))
+            (void)prepare_notification_shade(ui);
+        return;
+    }
+    if (status_interaction_active(ui)) return;
     ui->status_refresh_pending = 0;
     const unsigned pending = ui->status_settings_pending;
     ui->status_settings_pending = 0;
