@@ -141,7 +141,7 @@ int main(void) {
     assert(!backend.query_root(backend.context,directory,&root_info) && root_info.mount_epoch==epoch);
     assert(!backend.open_at(backend.context,directory,bytes("pak0.pak"),1,&file,&entry,&features));
     assert(entry.size==14 && entry.kind==1 && features==PXA_FS_FILE_FEATURE_READ_AT);
-    assert(root_info.max_read_at_bytes==4096 && root_info.capabilities==1);
+    assert(root_info.max_read_at_bytes==PXA_FS_READ_AT_MAX_BYTES && root_info.capabilities==1);
     assert(!backend.files.seek(backend.files.context,file,5,0,&pos));
     assert(!backend.read_at(backend.files.context,file,10,(uint8_t *)io,4,&n));
     assert(n==4 && !memcmp(io,"6789",4));
@@ -154,6 +154,22 @@ int main(void) {
     assert(!backend.files.read(backend.files.context,file,(uint8_t *)io,4,&n));
     assert(n==4 && !memcmp(io,"6789",4));
     assert(!backend.files.read(backend.files.context,file,(uint8_t *)io,4,&n) && !n);
+    {
+        uint8_t expected[PXA_FS_READ_AT_MAX_BYTES+5], actual[sizeof(expected)];
+        for(size_t i=0;i<sizeof(expected);++i) expected[i]=(uint8_t)(i^(i>>8));
+        snprintf(p,sizeof(p),"%s/data/large.rom",root);
+        int fd=open(p,O_CREAT|O_WRONLY|O_EXCL,0600);
+        assert(fd>=0 && write(fd,expected,sizeof(expected))==(ssize_t)sizeof(expected));
+        assert(!close(fd));
+        assert(!backend.open_at(backend.context,directory,bytes("large.rom"),1,&child,&entry,&features));
+        assert(!backend.read_at(backend.files.context,child,5,actual,PXA_FS_READ_AT_MAX_BYTES,&n));
+        assert(n==PXA_FS_READ_AT_MAX_BYTES && !memcmp(actual,expected+5,n));
+        assert(!backend.files.seek(backend.files.context,child,0,1,&pos) && pos==0);
+        assert(!backend.files.read(backend.files.context,child,actual,sizeof(actual),&n));
+        assert(n==PXA_FS_READ_AT_MAX_BYTES && !memcmp(actual,expected,n));
+        backend.files.close(backend.files.context,child,PXA_FS_KIND_REGULAR);
+        assert(!unlink(p));
+    }
     assert(backend.open_at(backend.context,directory,bytes("link"),1,&child,&entry,&features)!=0);
     assert(backend.open_at(backend.context,directory,bytes("hard"),1,&child,&entry,&features)!=0);
     assert(backend.open_at(backend.context,directory,bytes("pipe"),1,&child,&entry,&features)!=0);

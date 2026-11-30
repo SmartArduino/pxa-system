@@ -332,7 +332,8 @@ static pxa_status_t read_file(void *context,void *resource,uint8_t *out,
     if (s!=PXA_STATUS_OK) return s;
     if (e->kind!=PXA_FS_KIND_REGULAR) return PXA_STATUS_INVALID_ARGUMENT;
     if (!capacity) return PXA_STATUS_INVALID_ARGUMENT;
-    do { n=read(e->fd,out,capacity>4096 ? 4096 : capacity); } while (n<0 && errno==EINTR);
+    do { n=read(e->fd,out,capacity>PXA_FS_READ_AT_MAX_BYTES ? PXA_FS_READ_AT_MAX_BYTES : capacity); }
+    while (n<0 && errno==EINTR);
     if (n<0) return os_error();
     *size=(size_t)n; return PXA_STATUS_OK;
 }

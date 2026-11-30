@@ -5,10 +5,11 @@
 #define PXA_FS_IO_CANCEL_READ_AT 17u
 #define PXA_FS_FILE_FEATURE_READ_AT UINT64_C(1)
 #define PXA_FS_READ_AT_HEADER_BYTES 24u
-#define PXA_FS_READ_AT_MAX_BYTES 4096u
+#define PXA_FS_READ_AT_MAX_BYTES 32768u
 /* packet is caller-owned header + destination. Bytes are returned in
  * packet[24..24+result); the sequential cursor is unchanged. Use strictly
- * increasing nonzero cookies for each FILE. No allocation or data copy. */
+ * increasing nonzero cookies for each FILE. Use QUERY_ROOT to negotiate
+ * reads above 4096 bytes with older Hosts. No allocation or data copy. */
 static inline int32_t pxa_fs_read_at(uint64_t handle,uint64_t offset,
     uint64_t cookie,uint8_t *packet,uint32_t packet_bytes) {
     if(!(handle>>32) || !cookie || !packet || packet_bytes<=24 ||
