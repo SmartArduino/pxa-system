@@ -84,6 +84,27 @@ static bool file_action(void* context, const char* path, const char* destination
     (void)context; (void)path; (void)destination; (void)action;
     return true;
 }
+static size_t mounted_files(void* context, const char* path,
+                            pxsys_reference_file_entry_t* output, size_t capacity) {
+    (void)context;
+    if (capacity == 0) return 0;
+    memset(output, 0, sizeof(*output));
+    if (strcmp(path, "/sdcard") == 0) {
+        strcpy(output[0].name, "photo.jpg");
+        strcpy(output[0].path, "/sdcard/photo.jpg");
+        return 1;
+    }
+    if (*path != '\0') return PXSYS_REFERENCE_FILE_LIST_ERROR;
+    assert(capacity >= 2);
+    strcpy(output[0].name, "Documents");
+    strcpy(output[0].path, "/Documents");
+    output[0].is_directory = 1;
+    memset(&output[1], 0, sizeof(output[1]));
+    strcpy(output[1].name, "SD card");
+    strcpy(output[1].path, "/sdcard");
+    output[1].is_directory = output[1].is_mount = 1;
+    return 2;
+}
 static void device_info(void* context,
     char values[PXSYS_REFERENCE_DEVICE_FIELD_COUNT][PXSYS_REFERENCE_DEVICE_VALUE_MAX]) {
     (void)context;
@@ -492,6 +513,59 @@ static void check_files_and_cache(fixture_t* f) {
     assert(lv_obj_get_scroll_y(ui->content) == 0);
     click(header_back(ui));
 }
+static void check_storage_mount(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    ui->file_list = mounted_files;
+    assert(open_role(ui, PXSYS_ROLE_SETTINGS) == PXSYS_STATUS_OK);
+    assert(ui->file_entries == NULL);
+    click(control(ui->content, settings_action_clicked, PXSYS_ROLE_FILE_MANAGER));
+    assert(ui->content_owner == REFERENCE_PAGE_FILE_MANAGER);
+    assert(!strcmp(lv_label_get_text(ui->title),
+        translated(ui, "app.system-file-manager.name", "File Manager")));
+    settle(ui);
+    assert(ui->file_entry_count == 2 && ui->file_entries[0].is_mount);
+    lv_obj_t* sd = control(ui->content, file_entry_clicked, NULL);
+    assert(sd != NULL);
+    lv_obj_send_event(sd, LV_EVENT_LONG_PRESSED, NULL);
+    assert(ui->app_dialog != NULL && !strcmp(ui->file_selected.path, "/sdcard"));
+    assert(control(ui->app_dialog, file_property_action, NULL) == NULL);
+    page_close_dialogs(ui);
+    lv_obj_send_event(sd, LV_EVENT_SHORT_CLICKED, NULL);
+    assert(!strcmp(ui->file_path, "/sdcard") && ui->file_entry_count == 1);
+    lv_obj_t* photo = control(ui->content, file_entry_clicked, NULL);
+    assert(photo != NULL);
+    lv_obj_send_event(photo, LV_EVENT_LONG_PRESSED, NULL);
+    assert(ui->app_dialog != NULL &&
+           !strcmp(ui->file_selected.path, "/sdcard/photo.jpg"));
+    assert(control(ui->app_dialog, file_property_action, NULL) != NULL);
+    page_close_dialogs(ui);
+
+    assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
+    assert(ui->active_page == REFERENCE_PAGE_HOME && ui->file_entries == NULL);
+    lv_obj_t* tile = NULL;
+    for (size_t i = 0; i < ui->launcher_count; ++i) {
+        if (strcmp(ui->launcher_items[i].app_id, "system.file-manager") == 0) {
+            tile = ui->launcher_items[i].tile;
+            break;
+        }
+    }
+    click(tile);
+    assert(ui->content_owner == REFERENCE_PAGE_FILE_MANAGER);
+    assert(!strcmp(ui->file_path, "/sdcard") && ui->file_entry_count == 1);
+
+    click(control(ui->content, file_manager_up_clicked, NULL));
+    assert(ui->file_path[0] == '\0' && ui->file_entries[0].is_mount);
+    click(header_back(ui));
+    assert(ui->file_entries == NULL);
+
+    assert(open_role(ui, PXSYS_ROLE_SETTINGS) == PXSYS_STATUS_OK);
+    click(control(ui->content, settings_action_clicked, PXSYS_ROLE_FILE_MANAGER));
+    assert(ui->file_path[0] == '\0' && ui->file_entries[0].is_mount);
+    click(header_back(ui));
+    assert(ui->active_page == REFERENCE_PAGE_SETTINGS && ui->file_entries == NULL);
+    ui->file_list = files;
+}
+
 static void check_dynamic_apps(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     assert(open_role(ui, PXSYS_ROLE_APP_MANAGER) == PXSYS_STATUS_OK);
@@ -724,6 +798,7 @@ int main(void) {
             check_subpages(&f);
             check_connected_wifi(&f);
             check_files_and_cache(&f);
+            if (i == 0) check_storage_mount(&f);
             check_dynamic_apps(&f);
             if (i == 0 && mode == 0) check_large_app_list(&f);
             check_app_identity_display(&f);

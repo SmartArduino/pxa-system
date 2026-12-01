@@ -242,6 +242,7 @@ typedef bool (*pxsys_reference_lvgl_app_permission_set_fn)(
 #define PXSYS_REFERENCE_FILE_ENTRY_MAX 64
 #define PXSYS_REFERENCE_FILE_NAME_MAX 193
 #define PXSYS_REFERENCE_FILE_PATH_MAX 512
+#define PXSYS_REFERENCE_FILE_LIST_ERROR SIZE_MAX
 
 typedef enum {
     PXSYS_REFERENCE_FILE_ACTION_DELETE = 0,
@@ -258,8 +259,11 @@ typedef struct {
     uint64_t size;
     uint64_t modified_unix_seconds;
     uint8_t is_directory;
+    uint8_t is_mount; /* An openable storage volume with a protected root. */
 } pxsys_reference_file_entry_t;
 
+/* Initialize each returned entry. Return PXSYS_REFERENCE_FILE_LIST_ERROR
+ * if the directory cannot be listed. */
 typedef size_t (*pxsys_reference_lvgl_file_list_fn)(
     void* context, const char* path, pxsys_reference_file_entry_t* entries,
     size_t capacity);
@@ -392,9 +396,8 @@ typedef struct {
     uint16_t back_gesture_edge_width;
     void* back_gesture_context;
     pxsys_reference_lvgl_back_gesture_fn back_gesture;
-    /* Built-in Settings page providers, appended to preserve older config
-     * initializers. A NULL provider keeps its page unregistered, so the
-     * matching Settings row stays hidden. */
+    /* Optional providers for built-in Settings pages and File Manager.
+     * A missing provider keeps its role and entry points unavailable. */
     void* device_info_context;
     pxsys_reference_lvgl_device_info_fn device_info;
     void* app_manager_context;

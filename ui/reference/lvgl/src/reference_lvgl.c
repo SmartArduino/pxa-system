@@ -189,6 +189,8 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("app.system-home.name", "System Home"),
     RESOURCE_ENTRY("app.system-home.description", "Standard system launcher"),
     RESOURCE_ENTRY("app.system-settings.name", "Settings"),
+    RESOURCE_ENTRY("app.system-file-manager.name", "File Manager"),
+    RESOURCE_ENTRY("app.system-file-manager.description", "Browse and organize device files"),
     RESOURCE_ENTRY("app.system-settings.description", "System and device settings"),
     RESOURCE_ENTRY("app.system-status-bar.name", "System Status Bar"),
     RESOURCE_ENTRY("app.system-navigation-bar.name", "System Navigation Bar"),
@@ -230,6 +232,7 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("settings.files.up", "Up one level"),
     RESOURCE_ENTRY("settings.files.empty", "Empty folder"),
     RESOURCE_ENTRY("settings.files.folder", "Folder"),
+    RESOURCE_ENTRY("settings.files.volume", "Storage volume"),
     RESOURCE_ENTRY("settings.files.delete", "Delete"),
     RESOURCE_ENTRY("settings.files.confirm.delete", "Delete this item?"),
     RESOURCE_ENTRY("settings.confirm", "Confirm"),
@@ -371,6 +374,8 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("app.system-home.name", "系统桌面"),
     RESOURCE_ENTRY("app.system-home.description", "标准系统桌面"),
     RESOURCE_ENTRY("app.system-settings.name", "设置"),
+    RESOURCE_ENTRY("app.system-file-manager.name", "文件管理"),
+    RESOURCE_ENTRY("app.system-file-manager.description", "浏览和整理设备文件"),
     RESOURCE_ENTRY("app.system-settings.description", "系统与设备设置"),
     RESOURCE_ENTRY("app.system-status-bar.name", "系统状态栏"),
     RESOURCE_ENTRY("app.system-navigation-bar.name", "系统导航栏"),
@@ -412,6 +417,7 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("settings.files.up", "返回上级目录"),
     RESOURCE_ENTRY("settings.files.empty", "空文件夹"),
     RESOURCE_ENTRY("settings.files.folder", "文件夹"),
+    RESOURCE_ENTRY("settings.files.volume", "存储卷"),
     RESOURCE_ENTRY("settings.files.delete", "删除"),
     RESOURCE_ENTRY("settings.files.confirm.delete", "确认删除该项？"),
     RESOURCE_ENTRY("settings.confirm", "确认"),
@@ -902,7 +908,7 @@ struct pxsys_reference_lvgl {
     lv_style_t managed_row_style;
     lv_style_t managed_pressed_style;
 #endif
-    pxsys_reference_file_entry_t file_entries[PXSYS_REFERENCE_FILE_ENTRY_MAX];
+    pxsys_reference_file_entry_t* file_entries;
     pxsys_reference_file_entry_t file_selected;
     size_t file_entry_count;
     char file_path[PXSYS_REFERENCE_FILE_PATH_MAX];
@@ -3931,6 +3937,7 @@ static void launcher_fill_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* marker,
         return;
     }
     const bool settings = strcmp(item->app_id, "system.settings") == 0;
+    const bool files = item->system_app && strcmp(item->app_id, "system.file-manager") == 0;
     lv_obj_t* icon = lv_obj_create(marker);
     style_plain(icon);
     lv_obj_set_size(icon, size, size);
@@ -3952,6 +3959,13 @@ static void launcher_fill_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* marker,
         lv_obj_set_style_image_recolor(gear, color_token(ui, PXSYS_COLOR_ON_PRIMARY_CONTAINER), 0);
         lv_obj_set_style_image_recolor_opa(gear, LV_OPA_COVER, 0);
         lv_obj_center(gear);
+        return;
+    }
+    if (files) {
+        lv_obj_t* folder = make_label(icon, LV_SYMBOL_DIRECTORY,
+            typography_font(ui, PXSYS_TYPOGRAPHY_TITLE),
+            color_token(ui, PXSYS_COLOR_ON_TERTIARY_CONTAINER));
+        center_symbol(folder, 0xF07B);
         return;
     }
     lv_obj_set_style_text_color(icon, color_token(ui, PXSYS_COLOR_ON_TERTIARY_CONTAINER), 0);
@@ -9211,6 +9225,7 @@ static int file_entry_compare(const void* left, const void* right) {
         (const pxsys_reference_file_entry_t*)left;
     const pxsys_reference_file_entry_t* b =
         (const pxsys_reference_file_entry_t*)right;
+    if (a->is_mount != b->is_mount) return a->is_mount ? -1 : 1;
     if (a->is_directory != b->is_directory)
         return a->is_directory ? -1 : 1;
     return strcmp(a->name, b->name);
@@ -9227,18 +9242,33 @@ static void format_file_size(uint64_t size, char* buffer, size_t capacity) {
     }
 }
 
-static void file_manager_reload(pxsys_reference_lvgl_t* ui) {
+static void release_file_entries(pxsys_reference_lvgl_t* ui) {
+    if (ui->file_entries != NULL)
+        ui->allocator.release(ui->allocator.context, ui->file_entries);
+    ui->file_entries = NULL;
     ui->file_entry_count = 0;
-    if (ui->file_list == NULL) return;
-    ui->file_entry_count = ui->file_list(
+    ui->file_entries_loaded = 0;
+}
+
+static bool file_manager_reload(pxsys_reference_lvgl_t* ui) {
+    ui->file_entry_count = 0;
+    if (ui->file_list == NULL) return true;
+    if (ui->file_entries == NULL) {
+        const size_t bytes = PXSYS_REFERENCE_FILE_ENTRY_MAX * sizeof(*ui->file_entries);
+        ui->file_entries = ui->allocator.allocate(ui->allocator.context, bytes);
+        if (ui->file_entries == NULL) return false;
+        memset(ui->file_entries, 0, bytes);
+    }
+    const size_t count = ui->file_list(
         ui->file_manager_context, ui->file_path, ui->file_entries,
         PXSYS_REFERENCE_FILE_ENTRY_MAX);
-    if (ui->file_entry_count > PXSYS_REFERENCE_FILE_ENTRY_MAX)
-        ui->file_entry_count = PXSYS_REFERENCE_FILE_ENTRY_MAX;
+    if (count == PXSYS_REFERENCE_FILE_LIST_ERROR) return false;
+    ui->file_entry_count = LV_MIN(count, PXSYS_REFERENCE_FILE_ENTRY_MAX);
     if (ui->file_entry_count > 1) {
         qsort(ui->file_entries, ui->file_entry_count,
               sizeof(ui->file_entries[0]), file_entry_compare);
     }
+    return true;
 }
 
 static void file_size_poll(lv_timer_t* timer) {
@@ -9313,9 +9343,10 @@ static void show_file_properties(pxsys_reference_lvgl_t* ui,
                        typography_font(ui, PXSYS_TYPOGRAPHY_TITLE),
                        color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
     lv_obj_set_width(label, LV_PCT(100));
-    snprintf(text, sizeof(text), "%s",
-             translated(ui, entry->is_directory ? "files.folder" : "files.file",
-                        entry->is_directory ? "Folder" : "File"));
+    snprintf(text, sizeof(text), "%s", entry->is_mount
+        ? translated(ui, "settings.files.volume", "Storage volume")
+        : translated(ui, entry->is_directory ? "files.folder" : "files.file",
+                     entry->is_directory ? "Folder" : "File"));
     label = make_label(panel, text,
                        typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION),
                        color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
@@ -9327,7 +9358,7 @@ static void show_file_properties(pxsys_reference_lvgl_t* ui,
                        color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
     lv_obj_set_width(label, LV_PCT(100));
     lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_WRAP);
-    if (entry->is_directory && ui->file_size != NULL) {
+    if (!entry->is_mount && entry->is_directory && ui->file_size != NULL) {
         bool done = false;
         uint64_t bytes = 0;
         const bool started = ui->file_size(ui->file_manager_context,
@@ -9348,7 +9379,7 @@ static void show_file_properties(pxsys_reference_lvgl_t* ui,
                 lv_timer_resume(ui->file_size_timer);
             }
         }
-    } else {
+    } else if (!entry->is_mount) {
         format_file_size(entry->size, size, sizeof(size));
         snprintf(text, sizeof(text), "%s: %s",
                  translated(ui, "files.size", "Size"), size);
@@ -9371,7 +9402,7 @@ static void show_file_properties(pxsys_reference_lvgl_t* ui,
             lv_obj_set_width(label, LV_PCT(100));
         }
     }
-    if (ui->file_action != NULL) {
+    if (ui->file_action != NULL && !entry->is_mount) {
         static const struct { pxsys_reference_file_action_t action; const char* key;
                               const char* fallback; } actions[] = {
             {PXSYS_REFERENCE_FILE_ACTION_RENAME, "files.rename", "Rename"},
@@ -9533,10 +9564,7 @@ static void build_file_manager(pxsys_reference_lvgl_t* ui,
     lv_obj_t* label;
     size_t index;
     page_content_init(ui, layout);
-    if (!ui->file_entries_loaded) {
-        ui->file_entries_loaded = 1;
-        file_manager_reload(ui);
-    }
+    if (!ui->file_entries_loaded) ui->file_entries_loaded = file_manager_reload(ui);
     lv_obj_t* path = lv_obj_create(ui->content);
     style_plain(path);
     lv_obj_set_size(path, LV_PCT(100), LV_SIZE_CONTENT);
@@ -9598,9 +9626,10 @@ static void build_file_manager(pxsys_reference_lvgl_t* ui,
         return;
     }
     if (ui->file_entry_count == 0) {
-        label = make_label(ui->content,
-                           translated(ui, "settings.files.empty",
-                                      "Empty folder"),
+        const char* message = ui->file_entries_loaded
+            ? translated(ui, "settings.files.empty", "Empty folder")
+            : translated(ui, "files.failed", "File operation failed");
+        label = make_label(ui->content, message,
                            typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
                            color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
         lv_obj_set_width(label, LV_PCT(100));
@@ -9611,7 +9640,10 @@ static void build_file_manager(pxsys_reference_lvgl_t* ui,
         pxsys_reference_file_entry_t* entry = &ui->file_entries[index];
         char subtitle[64];
         lv_obj_t* row;
-        if (entry->is_directory) {
+        if (entry->is_mount) {
+            snprintf(subtitle, sizeof(subtitle), "%s",
+                     translated(ui, "settings.files.volume", "Storage volume"));
+        } else if (entry->is_directory) {
             snprintf(subtitle, sizeof(subtitle), "%s",
                      translated(ui, "settings.files.folder", "Folder"));
         } else {
@@ -9745,6 +9777,8 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
     lv_obj_clean(ui->root);
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     release_managed_app_view(ui);
+    if (!ui->content_active || ui->active_page != REFERENCE_PAGE_FILE_MANAGER)
+        release_file_entries(ui);
 #endif
     if (!ui->content_active || (ui->active_page != REFERENCE_PAGE_APP_MANAGER &&
                                 ui->active_page != REFERENCE_PAGE_INPUT_METHOD_APPS))
@@ -9871,8 +9905,8 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
                 title_key = "settings.apps";
                 title_default = "Apps";
             } else if (ui->active_page == REFERENCE_PAGE_FILE_MANAGER) {
-                title_key = "settings.files";
-                title_default = "Files & storage";
+                title_key = "app.system-file-manager.name";
+                title_default = "File Manager";
             } else if (ui->active_page == REFERENCE_PAGE_WIFI) {
                 title_key = "settings.wifi";
                 title_default = "Wi-Fi";
@@ -10824,6 +10858,7 @@ static void app_destroy(void* context, void* instance) {
             ui->file_path[0] = '\0';
             ui->file_edit_mode = 0;
             ui->file_edit_draft[0] = '\0';
+            ui->file_clipboard[0] = '\0';
             ui->file_entries_loaded = 0;
         }
         if (visible) ui->content_active = 0;
@@ -10887,19 +10922,20 @@ static pxsys_status_t register_apps(pxsys_reference_lvgl_t* ui) {
     static const char* const names[] = {
         "System Home", "System Settings", "System Status Bar",
         "System Navigation Bar", "Sound & display", "About device",
-        "Apps", "Files & storage"};
+        "Apps", "File Manager"};
     static const char* const name_resource_keys[] = {
         "app.system-home.name", "app.system-settings.name",
         "app.system-status-bar.name", "app.system-navigation-bar.name",
-        "settings.sound", "settings.about", "settings.apps", "settings.files"};
+        "settings.sound", "settings.about", "settings.apps",
+        "app.system-file-manager.name"};
     static const char* const descriptions[] = {
         "Standard system launcher", "System and device settings", "", "",
         "Volume and brightness", "Firmware and hardware information",
-        "Installed applications", "Browse device storage"};
+        "Installed applications", "Browse and organize device files"};
     static const char* const description_resource_keys[] = {
         "app.system-home.description", "app.system-settings.description", "",
         "", "settings.sound.detail", "settings.about.detail",
-        "settings.apps.detail", "settings.files.detail"};
+        "settings.apps.detail", "app.system-file-manager.description"};
     static const char* const roles[] = {
         PXSYS_ROLE_HOME, PXSYS_ROLE_SETTINGS, PXSYS_ROLE_STATUS_BAR,
         PXSYS_ROLE_NAVIGATION_BAR, PXSYS_ROLE_SOUND_SETTINGS,
@@ -10932,8 +10968,8 @@ static pxsys_status_t register_apps(pxsys_reference_lvgl_t* ui) {
         descriptor.runtime_id = pxsys_string_from_cstr(PXSYS_NATIVE_RUNTIME_ID);
         descriptor.flags = PXSYS_APP_FLAG_SYSTEM | PXSYS_APP_FLAG_ENABLED |
                            PXSYS_APP_FLAG_SINGLE_INSTANCE;
-        /* Settings is a normal launcher app; the chrome apps stay hidden. */
-        if (index == 1) descriptor.flags |= PXSYS_APP_FLAG_LAUNCHER;
+        if (index == REFERENCE_PAGE_SETTINGS || index == REFERENCE_PAGE_FILE_MANAGER)
+            descriptor.flags |= PXSYS_APP_FLAG_LAUNCHER;
         status = pxsys_app_registry_register(
             pxsys_standard_system_apps(ui->system), &descriptor);
         if (status != PXSYS_STATUS_OK) return status;
@@ -11603,6 +11639,7 @@ pxsys_status_t pxsys_reference_lvgl_destroy(pxsys_reference_lvgl_t* ui) {
     if (ui->root != NULL) lv_obj_delete(ui->root);
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     release_managed_app_view(ui);
+    release_file_entries(ui);
 #endif
     release_managed_apps(ui);
     release_launcher_icons(ui);
