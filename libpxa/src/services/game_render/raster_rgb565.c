@@ -96,6 +96,31 @@ static inline uint16_t dim(uint16_t c, unsigned light) {
 static void scale_opaque_row(uint8_t *out, const uint8_t *source,
     uint32_t x, uint32_t pixels, uint32_t source_width, uint32_t width) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (width == source_width * 3u) {
+        /* Start both on a source pixel boundary and at an aligned word. */
+        while (pixels && (x % 3u || ((uintptr_t)out & 2u))) {
+            store16(out, load16(source + (x / 3u) * 2u));
+            out += 2;
+            ++x;
+            --pixels;
+        }
+        const uint8_t *in = source + (x / 3u) * 2u;
+        while (pixels >= 6u) {
+            const uint32_t left = load16(in), right = load16(in + 2);
+            const uint32_t first = left | (left << 16);
+            const uint32_t middle = left | (right << 16);
+            const uint32_t last = right | (right << 16);
+            memcpy(__builtin_assume_aligned(out, 4), &first, sizeof(first));
+            memcpy(__builtin_assume_aligned(out + 4, 4), &middle, sizeof(middle));
+            memcpy(__builtin_assume_aligned(out + 8, 4), &last, sizeof(last));
+            out += 12;
+            in += 4;
+            pixels -= 6;
+        }
+        for (uint32_t i = 0; i < pixels; ++i)
+            store16(out + i * 2u, load16(in + (i / 3u) * 2u));
+        return;
+    }
     if (width == source_width * 2u) {
         if ((uintptr_t)out & 2u) {
             store16(out, load16(source + (x / 2u) * 2u));
