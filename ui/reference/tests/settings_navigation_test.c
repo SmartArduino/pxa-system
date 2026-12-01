@@ -357,6 +357,7 @@ static void check_roles(fixture_t* f) {
             assert(ui->confirm_dialog == NULL && ui->app_dialog == dialog);
             assert(!lv_obj_is_hidden(dialog));
             click(dialog);
+            settle(ui);
             assert(ui->app_dialog == NULL && ui->content == page);
         }
         if (pages[i] == REFERENCE_PAGE_FILE_MANAGER) {
@@ -932,6 +933,126 @@ static void check_app_identity_display(fixture_t* f) {
     assert(!strcmp(f->ui->pending_identity, "system.settings"));
     page_close_dialogs(f->ui);
 }
+
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+static void check_settings_title_motion(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    assert(pxsys_reference_lvgl_animations_enabled(ui));
+    lv_obj_t* appearance = control(ui->content, theme_clicked, NULL);
+    assert(appearance != NULL);
+    const int32_t saved_y = scroll_to(f, appearance, 91);
+    click(appearance);
+    assert(ui->active_page == REFERENCE_PAGE_APPEARANCE);
+    const int32_t start = ui->settings_title_offset;
+    assert(start > 0);
+    lv_obj_update_layout(ui->content);
+    lv_area_t viewport, moving_viewport, title, moving_title;
+    lv_obj_get_coords(ui->content, &viewport);
+    lv_obj_get_coords(ui->title, &title);
+    lv_tick_inc(50);
+    (void)lv_timer_handler();
+    const int32_t moving = ui->settings_title_offset;
+    assert(moving > 0 && moving < start);
+    lv_obj_get_coords(ui->content, &moving_viewport);
+    assert(lv_area_is_equal(&viewport, &moving_viewport));
+    lv_obj_get_coords(ui->title, &moving_title);
+    assert(lv_area_is_equal(&title, &moving_title));
+
+    /* A status/theme rebuild on the same page must settle the old motion. */
+    rebuild(ui);
+    assert(ui->settings_title_offset == 0);
+    click(header_back(ui));
+    assert(ui->active_page == REFERENCE_PAGE_SETTINGS);
+    assert(ui->settings_title_offset < 0);
+    assert(lv_obj_get_scroll_y(ui->content) == saved_y);
+    appearance = control(ui->content, theme_clicked, NULL);
+    assert(lv_group_get_focused(f->group) == appearance);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
+    assert(ui->settings_title_offset == 0);
+    click(appearance);
+    assert(ui->settings_title_offset == 0);
+    click(header_back(ui));
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, true) == PXSYS_STATUS_OK);
+
+    click(control(ui->content, input_method_clicked, NULL));
+    assert(ui->active_page == REFERENCE_PAGE_INPUT_METHOD);
+    click(control(ui->content, input_method_manage_clicked, NULL));
+    assert(ui->active_page == REFERENCE_PAGE_INPUT_METHOD_APPS);
+    click(header_back(ui));
+    assert(ui->active_page == REFERENCE_PAGE_INPUT_METHOD);
+    assert(ui->settings_title_offset < 0);
+    click(header_back(ui));
+    assert(ui->active_page == REFERENCE_PAGE_SETTINGS);
+    settle(ui);
+    assert(ui->settings_title_offset == 0);
+}
+
+static void check_page_dialog_motion(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    assert(pxsys_reference_lvgl_animations_enabled(ui));
+    assert(open_role(ui, PXSYS_ROLE_APP_MANAGER) == PXSYS_STATUS_OK);
+    lv_obj_t* row = control(ui->content, app_row_clicked, NULL);
+    assert(row != NULL);
+    click(row);
+    lv_obj_t* detail = ui->app_dialog;
+    assert(detail != NULL);
+    lv_obj_t* panel = lv_obj_get_child(detail, 0);
+    const int32_t entry_offset = lv_obj_get_style_translate_y(panel, LV_PART_MAIN);
+    assert(entry_offset > 0);
+    lv_tick_inc(50);
+    (void)lv_timer_handler();
+    const int32_t moving_offset = lv_obj_get_style_translate_y(panel, LV_PART_MAIN);
+    assert(moving_offset > 0 && moving_offset < entry_offset);
+    assert(lv_obj_get_style_bg_opa(detail, LV_PART_MAIN) == LV_OPA_60);
+    settle(ui);
+    assert(lv_obj_get_style_translate_y(panel, LV_PART_MAIN) == 0);
+
+    show_page_confirm(ui, "Confirm?");
+    settle(ui);
+    lv_obj_t* confirm = ui->confirm_dialog;
+    lv_obj_t* cancel = control(confirm, page_confirm_clicked, NULL);
+    assert(confirm != NULL && cancel != NULL && lv_obj_is_hidden(detail));
+    click(cancel);
+    assert(ui->dismissing_dialog == confirm && !lv_obj_is_clickable(cancel));
+    assert(lv_obj_is_clickable(confirm));
+    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
+    assert(ui->confirm_dialog == confirm && ui->app_dialog == detail);
+    settle(ui);
+    assert(ui->confirm_dialog == NULL && ui->app_dialog == detail && !lv_obj_is_hidden(detail));
+
+    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
+    assert(ui->dismissing_dialog == detail);
+    lv_tick_inc(80);
+    (void)lv_timer_handler();
+    assert(lv_obj_get_style_translate_y(panel, LV_PART_MAIN) > 0);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
+    assert(ui->app_dialog == NULL && ui->dismissing_dialog == NULL);
+    click(row);
+    assert(lv_obj_get_style_translate_y(lv_obj_get_child(ui->app_dialog, 0), LV_PART_MAIN) == 0);
+    click(ui->app_dialog);
+    assert(ui->app_dialog == NULL);
+
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, true) == PXSYS_STATUS_OK);
+    click(row);
+    assert(ui->app_dialog != NULL);
+    rebuild(ui);
+    settle(ui);
+    assert(ui->app_dialog == NULL && ui->confirm_dialog == NULL && ui->dismissing_dialog == NULL);
+
+    assert(open_role(ui, PXSYS_ROLE_FILE_MANAGER) == PXSYS_STATUS_OK);
+    row = control(ui->content, file_entry_long_pressed, NULL);
+    assert(row != NULL);
+    lv_obj_send_event(row, LV_EVENT_LONG_PRESSED, NULL);
+    assert(ui->app_dialog != NULL);
+    panel = lv_obj_get_child(ui->app_dialog, 0);
+    assert(lv_obj_get_style_translate_y(panel, LV_PART_MAIN) > 0);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
+    assert(lv_obj_get_style_translate_y(panel, LV_PART_MAIN) == 0);
+    click(ui->app_dialog);
+    assert(ui->app_dialog == NULL);
+}
+#endif
+
 int main(void) {
     static uint32_t pixels[480 * 16];
     lv_init();
@@ -957,6 +1078,12 @@ int main(void) {
             if (i == 0 && mode == 0) check_large_app_list(&f);
             check_app_identity_display(&f);
             check_developer_options(&f);
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+            if (i == 0 && mode == 1) {
+                check_settings_title_motion(&f);
+                check_page_dialog_motion(&f);
+            }
+#endif
             destroy(&f);
         }
     }

@@ -943,6 +943,12 @@ struct pxsys_reference_lvgl {
     uint32_t system_version_last_tap;
     lv_obj_t* app_dialog;
     lv_obj_t* confirm_dialog;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    int32_t settings_title_offset;
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+    lv_obj_t* dismissing_dialog;
+#endif
+#endif
     reference_page_t active_page;
     reference_page_t rendered_page;
     pxsys_display_profile_t display;
@@ -1521,6 +1527,57 @@ static void navigation_state_restore(pxsys_reference_lvgl_t* ui) {
      * clamps it when content has shrunk or display geometry has changed. */
     lv_obj_scroll_to_y(ui->content, state->scroll_y, LV_ANIM_OFF);
 }
+
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+static void settings_title_draw(lv_event_t* event) {
+    const pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    lv_draw_label_dsc_t* label = lv_draw_task_get_label_dsc(lv_event_get_draw_task(event));
+    if (label != NULL) label->ofs_x += ui->settings_title_offset;
+}
+
+static void settings_title_margin(lv_event_t* event) {
+    const pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    const int32_t* margin = lv_event_get_param(event);
+    lv_event_set_ext_draw_size(event, *margin + ui_px(ui, 12));
+}
+
+static void settings_title_offset(void* object, int32_t offset) {
+    lv_obj_t* title = object;
+    pxsys_reference_lvgl_t* ui = lv_obj_get_user_data(title);
+    ui->settings_title_offset = offset;
+    lv_obj_set_send_draw_task_events(title, offset != 0);
+    lv_obj_invalidate(title);
+}
+
+static void settings_title_enter(pxsys_reference_lvgl_t* ui,
+                                 reference_page_t previous_page) {
+    ui->settings_title_offset = 0;
+    if (!ui->animations_enabled || ui->title == NULL || ui->locked ||
+        previous_page == REFERENCE_PAGE_HOME || previous_page == ui->active_page)
+        return;
+
+    const bool returning = ui->active_page == REFERENCE_PAGE_SETTINGS ||
+        (previous_page == REFERENCE_PAGE_INPUT_METHOD_APPS &&
+         ui->active_page == REFERENCE_PAGE_INPUT_METHOD);
+    const bool rtl = lv_obj_get_style_base_dir(ui->title, LV_PART_MAIN) == LV_BASE_DIR_RTL;
+    const int32_t distance = ui_px(ui, 12);
+
+    /* Invalidate only the title row, without updating its flex layout. The
+     * title owns the animation so deleting it also cancels the slide. */
+    lv_obj_set_user_data(ui->title, ui);
+    lv_obj_add_event_cb(ui->title, settings_title_draw, LV_EVENT_DRAW_TASK_ADDED, ui);
+    lv_obj_add_event_cb(ui->title, settings_title_margin, LV_EVENT_REFR_EXT_DRAW_SIZE, ui);
+    lv_obj_refresh_ext_draw_size(ui->title);
+    lv_anim_t animation;
+    lv_anim_init(&animation);
+    lv_anim_set_var(&animation, ui->title);
+    lv_anim_set_exec_cb(&animation, settings_title_offset);
+    lv_anim_set_values(&animation, returning != rtl ? -distance : distance, 0);
+    lv_anim_set_duration(&animation, 150);
+    lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
+    (void)lv_anim_start(&animation);
+}
+#endif
 
 static void back_clicked(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui =
@@ -7832,6 +7889,9 @@ static void build_device_info_page(pxsys_reference_lvgl_t* ui,
 
 static void page_close_dialogs(pxsys_reference_lvgl_t* ui) {
     if (!ui_valid(ui)) return;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    ui->dismissing_dialog = NULL;
+#endif
     if (ui->file_size_timer != NULL) lv_timer_pause(ui->file_size_timer);
     if (ui->file_size != NULL)
         (void)ui->file_size(ui->file_manager_context, NULL, NULL, NULL);
@@ -7846,8 +7906,10 @@ static void page_close_dialogs(pxsys_reference_lvgl_t* ui) {
     }
 }
 
-static void page_dismiss_dialog(pxsys_reference_lvgl_t* ui) {
-    if (!ui_valid(ui)) return;
+static void page_dismiss_dialog_now(pxsys_reference_lvgl_t* ui) {
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    ui->dismissing_dialog = NULL;
+#endif
     if (ui->confirm_dialog != NULL) {
         lv_obj_delete(ui->confirm_dialog);
         ui->confirm_dialog = NULL;
@@ -7855,6 +7917,82 @@ static void page_dismiss_dialog(pxsys_reference_lvgl_t* ui) {
     } else {
         page_close_dialogs(ui);
     }
+}
+
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+static void page_dialog_slide(void* object, int32_t offset) {
+    lv_obj_set_style_translate_y(object, offset, LV_PART_MAIN);
+}
+
+static void page_dialog_slide_completed(lv_anim_t* animation) {
+    pxsys_reference_lvgl_t* ui = lv_anim_get_user_data(animation);
+    page_dismiss_dialog_now(ui);
+}
+
+static bool page_dialog_animate(pxsys_reference_lvgl_t* ui, lv_obj_t* panel,
+                                bool dismissing) {
+    if (!ui->animations_enabled) return false;
+    const int32_t start = dismissing ? lv_obj_get_style_translate_y(panel, LV_PART_MAIN)
+                                    : ui_px(ui, 12);
+    const int32_t end = dismissing ? ui_px(ui, 10) : 0;
+    if (start == end || (dismissing && start > end)) return false;
+
+    /* Move the panel inside a steady scrim to keep the redrawn area local. */
+    lv_anim_t animation;
+    lv_anim_init(&animation);
+    lv_anim_set_var(&animation, panel);
+    lv_anim_set_exec_cb(&animation, page_dialog_slide);
+    lv_anim_set_values(&animation, start, end);
+    lv_anim_set_duration(&animation, dismissing ? 110 : 160);
+    lv_anim_set_path_cb(&animation, dismissing ? lv_anim_path_ease_in : lv_anim_path_ease_out);
+    if (dismissing) {
+        lv_anim_set_user_data(&animation, ui);
+        lv_anim_set_completed_cb(&animation, page_dialog_slide_completed);
+    }
+    return lv_anim_start(&animation) != NULL;
+}
+
+static void page_dialog_stop_controls(lv_obj_t* object) {
+    lv_obj_set_clickable(object, false);
+    if (lv_obj_get_group(object) != NULL) lv_group_remove_obj(object);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(object); ++i)
+        page_dialog_stop_controls(lv_obj_get_child(object, (int32_t)i));
+}
+
+static void page_dialog_finish_motion(pxsys_reference_lvgl_t* ui) {
+    if (ui->dismissing_dialog != NULL) page_dismiss_dialog_now(ui);
+    lv_obj_t* dialogs[] = {ui->app_dialog, ui->confirm_dialog};
+    for (size_t i = 0; i < sizeof(dialogs) / sizeof(dialogs[0]); ++i) {
+        if (dialogs[i] == NULL) continue;
+        lv_obj_t* panel = lv_obj_get_child(dialogs[i], 0);
+        if (lv_anim_delete(panel, page_dialog_slide)) page_dialog_slide(panel, 0);
+    }
+}
+#endif
+
+static void page_dismiss_dialog(pxsys_reference_lvgl_t* ui) {
+    if (!ui_valid(ui)) return;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    if (ui->dismissing_dialog != NULL) return;
+    lv_obj_t* dialog = ui->confirm_dialog != NULL ? ui->confirm_dialog : ui->app_dialog;
+    if (dialog != NULL) {
+        lv_obj_t* panel = lv_obj_get_child(dialog, 0);
+        if (page_dialog_animate(ui, panel, true)) {
+            ui->dismissing_dialog = dialog;
+            /* The scrim still receives pointer input while the panel leaves. */
+            page_dialog_stop_controls(panel);
+            lv_display_t* display = lv_obj_get_display(dialog);
+            for (lv_indev_t* input = lv_indev_get_next(NULL); input != NULL;
+                 input = lv_indev_get_next(input)) {
+                if (lv_indev_get_display(input) == display &&
+                    lv_indev_get_state(input) == LV_INDEV_STATE_PRESSED)
+                    lv_indev_wait_release(input);
+            }
+            return;
+        }
+    }
+#endif
+    page_dismiss_dialog_now(ui);
 }
 
 static lv_obj_t* make_page_dialog(pxsys_reference_lvgl_t* ui,
@@ -7886,6 +8024,9 @@ static lv_obj_t* make_page_dialog(pxsys_reference_lvgl_t* ui,
     lv_obj_move_foreground(dialog);
     if (ui->status_bar != NULL) lv_obj_move_foreground(ui->status_bar);
     if (ui->navigation_bar != NULL) lv_obj_move_foreground(ui->navigation_bar);
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    (void)page_dialog_animate(ui, panel, false);
+#endif
     return dialog;
 }
 
@@ -9897,6 +10038,10 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
     ui->rebuild_requested = 0;
     const uint32_t rebuild_started = lv_tick_get();
     (void)rebuild_started; /* LV_LOG_USER may be compiled out. */
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    const reference_page_t previous_title_page =
+        ui->title != NULL ? ui->rendered_page : REFERENCE_PAGE_HOME;
+#endif
     if (pxsys_reference_layout_compute(&ui->display, &layout) != PXSYS_STATUS_OK)
         return;
     navigation_back_tap_clear(ui);
@@ -9983,6 +10128,9 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
     ui->language_dialog = NULL;
     ui->app_dialog = NULL;
     ui->confirm_dialog = NULL;
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS && PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    ui->dismissing_dialog = NULL;
+#endif
     ui->file_size_label = NULL;
     ui->idle_brightness_value = NULL;
     if (ui->file_size_timer != NULL) lv_timer_pause(ui->file_size_timer);
@@ -10204,6 +10352,9 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
         ui->rendered_page = ui->active_page;
         ui->rendered_view_key = navigation_view_key(ui);
         if (ui->rendered_view_key != 0) navigation_state_restore(ui);
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+        settings_title_enter(ui, previous_title_page);
+#endif
     }
 
     /* Keep a trusted edge target even when an App requests hidden chrome. */
@@ -11554,6 +11705,13 @@ pxsys_status_t pxsys_reference_lvgl_set_animations_enabled(
     if (!ui_valid(ui)) return PXSYS_STATUS_INVALID_ARGUMENT;
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
     ui->animations_enabled = enabled ? 1 : 0;
+    if (!enabled) {
+        if (ui->title != NULL && lv_anim_delete(ui->title, settings_title_offset))
+            settings_title_offset(ui->title, 0);
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+        page_dialog_finish_motion(ui);
+#endif
+    }
 #else
     (void)enabled;
     ui->animations_enabled = 0;
