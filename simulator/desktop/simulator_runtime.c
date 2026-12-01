@@ -492,7 +492,7 @@ bool pxsys_desktop_runtime_poll(pxsys_desktop_runtime_t* runtime) {
                 instance->display_height, lv_display_get_default(), instance->root,
                 fixture->pump, fixture->pump_context,
                 product_window_changed, instance, product_control_bind,
-                &display, &bars, &runtime->theme, ime_path);
+                &display, &bars, &runtime->theme, ime_path, fixture->bluetooth);
             if (status != 0) runtime->product_failed = 1;
             /* SDL window close destroys the display while the embedded
              * Guest loop is running. The outer loop owns process shutdown;

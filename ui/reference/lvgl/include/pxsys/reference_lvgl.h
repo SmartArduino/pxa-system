@@ -6,6 +6,7 @@
 
 #include "lvgl.h"
 #include "pxsys/app_metadata.h"
+#include "pxsys/bluetooth.h"
 #include "pxsys/standard_system.h"
 
 #ifdef __cplusplus
@@ -481,6 +482,8 @@ typedef struct {
     pxsys_reference_lvgl_file_default_save_fn file_default_save;
     /* Queues a join using credentials held by the Wi-Fi provider. */
     bool (*wifi_connect_saved)(void* context, const char* ssid);
+    /* Borrowed optional native Settings provider; must outlive the UI. */
+    const pxsys_bt_provider_t* bluetooth;
 } pxsys_reference_lvgl_config_t;
 
 typedef struct pxsys_reference_lvgl pxsys_reference_lvgl_t;

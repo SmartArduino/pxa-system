@@ -29,6 +29,7 @@ set(PXSYS_NATIVE_SOURCES
     "${PXSYS_ROOT}/system/runtimes/native/src/native_client.c")
 
 set(PXSYS_PXA_RUNTIME_SOURCES
+    "${PXSYS_ROOT}/system/runtimes/pxa/src/bluetooth_guest.c"
     "${PXSYS_ROOT}/system/runtimes/pxa/src/pxa_binding.c"
     "${PXSYS_ROOT}/system/runtimes/pxa/src/pxa_catalog.c"
     "${PXSYS_ROOT}/system/runtimes/pxa/src/pxa_client.c"

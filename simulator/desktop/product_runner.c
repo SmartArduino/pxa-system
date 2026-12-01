@@ -102,6 +102,7 @@
 #define PRODUCT_AUDIO_SOUND_VOICES 6u
 
 typedef struct {
+    const pxa_bluetooth_backend_t *bluetooth;
     const char *ime_package;
     const char *package_path;
     const char *publisher_key;
@@ -270,6 +271,7 @@ typedef struct {
     pxa_game_render_service_t *game_render;
     pxa_device_service_t *device;
     pxa_sensor_service_t *sensor;
+    pxa_bluetooth_service_t *bluetooth;
     pxa_haptics_service_t *haptics;
     pxa_video_service_t *video;
     int32_t sensor_temperature_milli_celsius;
@@ -2301,6 +2303,8 @@ static void product_focus_changed(void *context, bool focused) {
     product_host_t *host = context;
     if (host == NULL || host->focused == (uint8_t)focused) return;
     host->focused = focused ? 1u : 0u;
+    pxa_bluetooth_service_set_foreground(host->bluetooth,
+        focused ? host->active_component : PXA_COMPONENT_INVALID);
     pxa_window_configuration_t configuration;
     if (host->window && host->active_component != PXA_COMPONENT_INVALID &&
         pxa_window_get_configuration(host->window, host->active_component,
@@ -2573,6 +2577,8 @@ static pxa_status_t prepare_start(void *context, pxa_component_t component,
     status = pxa_window_update_snapshot(host->window, component, &snapshot);
     if (status != PXA_STATUS_OK) return status;
     host->active_component = component;
+    pxa_bluetooth_service_set_foreground(host->bluetooth,
+        host->focused ? component : PXA_COMPONENT_INVALID);
     return PXA_STATUS_OK;
 }
 
@@ -3631,7 +3637,7 @@ static int run_product_simulator(const options_t *input,
     pxa_service_ops_t clock_service = {0};
     pxa_service_ops_t store_installer_service = {0};
     pxa_wamr_engine_config_t engine_config = {0};
-    pxa_package_service_capability_t capabilities[22] = {0};
+    pxa_package_service_capability_t capabilities[23] = {0};
     pxa_package_activation_profile_t activation = {0};
     pxa_package_host_profile_t profile = {0};
     pxa_activation_plan_t *plan = NULL;
@@ -3647,6 +3653,7 @@ static int run_product_simulator(const options_t *input,
     void *device_workspace = NULL, *net_workspace = NULL;
     void *io_wait_workspace = NULL;
     void *sensor_workspace = NULL;
+    void *bluetooth_workspace = NULL;
     void *haptics_workspace = NULL;
     void *video_workspace = NULL;
     void *log_workspace = NULL, *assets_workspace = NULL;
@@ -4353,6 +4360,13 @@ static int run_product_simulator(const options_t *input,
         if (!video_workspace || pxa_video_service_init(video_workspace,bytes,host.runtime,NULL,&host.video) ||
             pxa_video_service_register(host.video)) goto done;
     }
+    if (options.bluetooth && manifest_uses_service(manifest, PXA_BLUETOOTH_SERVICE_ID)) {
+        size_t bytes = pxa_bluetooth_service_workspace_size();
+        bluetooth_workspace = malloc(bytes);
+        if (!bluetooth_workspace || pxa_bluetooth_service_init(bluetooth_workspace, bytes,
+                host.runtime, host.permissions, options.bluetooth, &host.bluetooth) != PXA_STATUS_OK ||
+            pxa_bluetooth_service_register(host.bluetooth) != PXA_STATUS_OK) goto done;
+    }
     // The simulator reports the standard service with no physical actuator.
     {
         size_t workspace_size = pxa_haptics_service_workspace_size();
@@ -4512,6 +4526,12 @@ static int run_product_simulator(const options_t *input,
     capabilities[21].service = PXA_VIDEO_SERVICE_ID;
     capabilities[21].version = (pxa_package_version_t){PXA_VIDEO_SERVICE_MAJOR,PXA_VIDEO_SERVICE_MINOR};
     activation.services = capabilities; activation.service_count = 22;
+    if (options.bluetooth) {
+        capabilities[22].service = PXA_BLUETOOTH_SERVICE_ID;
+        capabilities[22].features = options.bluetooth->capabilities;
+        capabilities[22].version = (pxa_package_version_t){PXA_BLUETOOTH_SERVICE_MAJOR, PXA_BLUETOOTH_SERVICE_MINOR};
+        activation.service_count++;
+    }
     host.ime_capabilities = &activation; host.ime_profile = &profile;
 #ifdef _WIN32
     profile.target = (pxa_bytes_t){(const uint8_t *)"windows-x86_64", sizeof("windows-x86_64") - 1u};
@@ -4747,6 +4767,7 @@ done:
     if (host.body_font != NULL) lv_freetype_font_delete(host.body_font);
     if (host.label_font != NULL) lv_freetype_font_delete(host.label_font);
     if (host.caption_font != NULL) lv_freetype_font_delete(host.caption_font);
+    pxa_bluetooth_service_deinit(host.bluetooth);
     if (host.runtime != NULL) pxa_runtime_deinit(host.runtime);
     pxsys_desktop_host_extensions_destroy(host.host_extensions);
     host.host_extensions = NULL;
@@ -4819,6 +4840,7 @@ done:
     free(log_workspace); free(game_render_workspace); free(surface_workspace);
     free(device_workspace); free(net_workspace); free(io_wait_workspace);
     free(sensor_workspace);
+    free(bluetooth_workspace);
     free(haptics_workspace); free(video_workspace);
     free(ui_workspace); free(window_workspace); free(permission_workspace); free(runtime_workspace); free(manifest_workspace);
     free(fs_service_workspace); free(fs_backend_workspace); free(fs_path); free(fs_parent);
@@ -4886,10 +4908,12 @@ int pxsys_product_simulator_run_embedded(const char *package_path,
                                          const pxsys_display_profile_t *host_display,
                                          const pxsys_insets_t *host_bar_insets,
                                          const pxsys_theme_snapshot_t *host_theme,
-                                         const char *ime_package) {
+                                         const char *ime_package,
+                                         const pxa_bluetooth_backend_t *bluetooth) {
     const options_t options = {
         .package_path = package_path,
         .ime_package = ime_package,
+        .bluetooth = bluetooth,
         .publisher_key = publisher_key,
         .state_root = state_root,
         .locale = locale,

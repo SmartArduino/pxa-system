@@ -32,6 +32,7 @@
 #include "pxadb_control.h"
 #include "package_store.h"
 #include "simulator_runtime.h"
+#include "pxsys/bluetooth_guest.h"
 #include "volume_key_input.h"
 #include "src/core/lv_obj_event_private.h"
 #include "src/drivers/sdl/lv_sdl_private.h"
@@ -97,6 +98,9 @@ typedef struct {
     uint8_t loaded;
     uint8_t theme_seen;
     uint8_t status_seen;
+    pxsys_bt_snapshot_t bluetooth;
+    uint8_t bt_scan_transport;
+    uint32_t bt_scan_started, bt_cache_session;
     uint8_t scheme;
     uint8_t palette;
     uint8_t volume;
@@ -862,6 +866,87 @@ static bool simulator_memory_info(void* context, uint64_t* available_bytes,
     *total_bytes = (uint64_t)total_pages * (uint64_t)page_size;
     return true;
 #endif
+}
+
+/* A deterministic discovery fixture. The desktop never opens a host adapter. */
+static void simulator_bluetooth_advance(simulator_preferences_t* prefs) {
+    pxsys_bt_snapshot_t* state = &prefs->bluetooth;
+    if (state->scanning && lv_tick_elaps(prefs->bt_scan_started) >= 800) {
+        state->count = 1;
+        state->scanning = 0;
+        state->session = 0;
+        ++state->generation;
+    }
+}
+
+static void simulator_bluetooth_read(void* context, uint32_t previous,
+        pxsys_bt_snapshot_t* out, pxsys_bt_device_t* devices, size_t capacity) {
+    simulator_preferences_t* prefs = context;
+    pxsys_bt_snapshot_t* state = &prefs->bluetooth;
+    static const pxsys_bt_device_t fixtures[] = {
+        {{0x02,0,0,0,0,1}, 0, PXSYS_BT_LE, -48, "PXA BLE sensor"},
+        {{0x02,0,0,0,0,2}, 0, PXSYS_BT_CLASSIC, -62, "PXA Classic controller"},
+    };
+    simulator_bluetooth_advance(prefs);
+    *out = *state;
+    if (devices && capacity && state->count && previous != state->generation)
+        devices[0] = fixtures[prefs->bt_scan_transport == PXSYS_BT_CLASSIC];
+}
+
+static pxsys_status_t simulator_bluetooth_read_session(void* context, uint32_t token,
+        uint32_t previous, pxsys_bt_snapshot_t* state, size_t first,
+        pxsys_bt_device_t* devices, size_t capacity) {
+    simulator_preferences_t* prefs = context;
+    if (!token || !state) return PXSYS_STATUS_INVALID_ARGUMENT;
+    if (token != prefs->bt_cache_session) return PXSYS_STATUS_NOT_FOUND;
+    simulator_bluetooth_read(context, previous, state, first ? NULL : devices, capacity);
+    return PXSYS_STATUS_OK;
+}
+static pxsys_status_t simulator_bluetooth_start(void* context, uint8_t transport, uint32_t* token) {
+    simulator_preferences_t* prefs = context;
+    pxsys_bt_snapshot_t* state = &prefs->bluetooth;
+    if (!token || (transport != PXSYS_BT_LE && transport != PXSYS_BT_CLASSIC))
+        return PXSYS_STATUS_INVALID_ARGUMENT;
+    simulator_bluetooth_advance(prefs);
+    if (state->power != PXSYS_BT_ON) return PXSYS_STATUS_BAD_STATE;
+    if (state->scanning) return PXSYS_STATUS_BUSY;
+    prefs->bt_scan_transport = transport;
+    prefs->bt_scan_started = lv_tick_get();
+    state->scanning = 1;
+    state->count = 0;
+    if (!++state->generation) ++state->generation;
+    *token = prefs->bt_cache_session = state->session = state->generation;
+    return PXSYS_STATUS_OK;
+}
+
+static void simulator_bluetooth_stop(void* context, uint32_t token) {
+    simulator_preferences_t* prefs = context;
+    pxsys_bt_snapshot_t* state = &prefs->bluetooth;
+    if (token && prefs->bt_cache_session == token) {
+        prefs->bt_cache_session = 0;
+        state->count = 0;
+        state->scanning = 0;
+        state->session = 0;
+        ++state->generation;
+    }
+}
+
+static pxsys_status_t simulator_bluetooth_power(void* context, pxsys_toggle_control_t control,
+                                               uint8_t enabled) {
+    simulator_preferences_t* prefs = context;
+    if (control != PXSYS_TOGGLE_BLUETOOTH) return PXSYS_STATUS_UNSUPPORTED;
+    pxsys_system_status_snapshot_t status = {.struct_size = sizeof(status)};
+    pxsys_system_status_service_t* service = pxsys_standard_system_status(prefs->system);
+    pxsys_status_t result = pxsys_system_status_service_get(service, &status);
+    if (result != PXSYS_STATUS_OK) return result;
+    status.bluetooth_enabled = enabled;
+    if (prefs->bluetooth.power != (enabled ? PXSYS_BT_ON : PXSYS_BT_OFF)) {
+        prefs->bluetooth.power = enabled ? PXSYS_BT_ON : PXSYS_BT_OFF;
+        prefs->bluetooth.scanning = prefs->bluetooth.count = 0;
+        prefs->bt_cache_session = prefs->bluetooth.session = 0;
+        ++prefs->bluetooth.generation;
+    }
+    return pxsys_system_status_service_update(service, &status);
 }
 
 static size_t simulator_wifi_scan(void* context,
@@ -1847,6 +1932,11 @@ static int run_simulator(const simulator_options_t* options) {
     simulator_device_info_t device_info;
     simulator_wifi_t simulated_wifi = {0};
     simulator_preferences_t preferences = {0};
+    preferences.bluetooth.generation = 1;
+    preferences.bluetooth.capabilities = PXSYS_BT_LE | PXSYS_BT_CLASSIC;
+    const pxsys_bt_provider_t bluetooth = {
+        &preferences, simulator_bluetooth_read, simulator_bluetooth_start, simulator_bluetooth_stop, simulator_bluetooth_read_session,
+    };
     pxsys_reference_lvgl_config_t ui_config;
     pxsys_reference_lvgl_t* ui = NULL;
     lv_display_t* display = NULL;
@@ -1991,10 +2081,17 @@ static int run_simulator(const simulator_options_t* options) {
     system_config.initial_system_status.bluetooth_supported = 1;
     system_config.control_context = &preferences;
     system_config.set_level = simulator_set_level;
+    system_config.set_toggle = simulator_bluetooth_power;
     if (pxsys_standard_system_create(&system_config, &system) !=
         PXSYS_STATUS_OK) goto done;
     preferences.system = system;
 
+    runtime_fixture.bluetooth = NULL;
+#if PXA_ENABLE_PERMISSIONS
+    pxa_bluetooth_backend_t guest_bluetooth;
+    if (pxsys_bt_guest_backend_init(&bluetooth, &guest_bluetooth) == PXSYS_STATUS_OK)
+        runtime_fixture.bluetooth = &guest_bluetooth;
+#endif
     runtime_fixture.permission_allowed = options->permission_allowed;
     runtime_fixture.storage_bytes = options->storage_bytes;
     runtime_fixture.installed_packages_root = options->installed_packages_root;
@@ -2048,6 +2145,7 @@ static int run_simulator(const simulator_options_t* options) {
     snprintf(simulated_wifi.saved[0].ssid,
              sizeof(simulated_wifi.saved[0].ssid), "PXA Simulator");
     simulated_wifi.saved_count = 1;
+    ui_config.bluetooth = &bluetooth;
     ui_config.wifi_context = &simulated_wifi;
     ui_config.wifi_scan = simulator_wifi_scan;
     ui_config.wifi_connect = simulator_wifi_connect;

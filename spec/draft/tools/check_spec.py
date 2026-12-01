@@ -268,7 +268,7 @@ def validate_specs() -> tuple[int, int]:
             "machine specifications must use the .json extension")
     specs = {path.stem.removeprefix("pxa-"): load_json(path) for path in paths}
     require(set(specs) == {
-        "assets", "audio", "clock", "container", "core", "device", "fs", "haptics", "ime", "ipc",
+        "assets", "audio", "bluetooth", "clock", "container", "core", "device", "fs", "haptics", "ime", "ipc",
         "game-render", "log", "net", "package", "permission", "sensor", "storage", "surface", "ui",
         "wasi", "window", "work", "store-installer", "video",
     }, "machine specification inventory mismatch")
@@ -302,7 +302,7 @@ def validate_specs() -> tuple[int, int]:
         "device": (15, "0.2.0"), "surface": (16, "0.3.0"),
         "game-render": (18, "1.6.0"), "log": (19, "0.1.0"),
         "store-installer": (20, "0.8.0"), "assets": (21, "2.7.0"),
-        "ime": (22, "0.1.0"), "haptics": (23, "0.1.0"),
+        "ime": (22, "0.1.0"), "haptics": (23, "0.1.0"), "bluetooth": (25, "0.1.0"),
     }
     core_services = {item["name"]: item for item in core["services"]}
     for name, (service_id, version) in expected_services.items():

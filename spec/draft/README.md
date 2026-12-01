@@ -100,6 +100,7 @@ not the same as publishing that service ABI.
 | 21 | `assets` | Host-owned asynchronous resource loading and bounded caching |
 | 22 | `ime` | Registered input methods, composition and text-input sessions |
 | 23 | `haptics` | Foreground, permission-bound vibration actuators |
+| 25 | [`bluetooth`](bluetooth.md) | Foreground, permission-bound device discovery |
 
 Canvas is not a top-level service. It is a UI node plus a length-delimited
 display-list subprotocol, so a UI transaction can atomically create and update

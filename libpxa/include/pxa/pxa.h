@@ -17,6 +17,7 @@
 #include "pxa/runtime.h"
 #include "pxa/scheduler.h"
 #include "pxa/sensor.h"
+#include "pxa/bluetooth.h"
 #include "pxa/service.h"
 #include "pxa/slot_transaction.h"
 #include "pxa/status.h"

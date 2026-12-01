@@ -1,6 +1,7 @@
 #ifndef PXSYS_DESKTOP_SIMULATOR_RUNTIME_H
 #define PXSYS_DESKTOP_SIMULATOR_RUNTIME_H
 
+#include "pxa/bluetooth.h"
 #include "pxsys/lvgl_renderer.h"
 #include "pxsys/pxa_runtime.h"
 #include "pxsys/standard_system.h"
@@ -8,6 +9,7 @@
 typedef struct pxsys_desktop_runtime pxsys_desktop_runtime_t;
 
 typedef struct {
+    const pxa_bluetooth_backend_t* bluetooth;
     uint8_t permission_allowed;
     uint32_t storage_bytes;
     const char *installed_packages_root;

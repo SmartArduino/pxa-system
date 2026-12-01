@@ -419,6 +419,109 @@ static void check_roles(fixture_t* f) {
             assert(lv_group_get_focused(f->group) == control(ui->content, settings_action_clicked, roles[i]));
     }
 }
+#if REFERENCE_BT_SETTINGS
+typedef struct {
+    pxsys_bt_snapshot_t state;
+    unsigned reads;
+    unsigned copies;
+    unsigned stops;
+    uint8_t transport;
+} bluetooth_fixture_t;
+
+static void test_bt_read(void* context, uint32_t previous, pxsys_bt_snapshot_t* out,
+                         pxsys_bt_device_t* devices, size_t capacity) {
+    bluetooth_fixture_t* f = context;
+    ++f->reads;
+    *out = f->state;
+    if (out->generation != previous && out->count && capacity && devices) {
+        devices[0] = (pxsys_bt_device_t){.address = {0,1,2,3,4,5}, .name = "Test device"};
+        ++f->copies;
+    }
+}
+static pxsys_status_t test_bt_start(void* context, uint8_t transport, uint32_t* session) {
+    bluetooth_fixture_t* f = context;
+    f->state.scanning = 1;
+    *session = f->state.session = ++f->state.generation;
+    f->transport = transport;
+    return PXSYS_STATUS_OK;
+}
+static void test_bt_stop(void* context, uint32_t session) {
+    bluetooth_fixture_t* f = context;
+    assert(session && (!f->state.session || f->state.session == session));
+    ++f->stops;
+    ++f->state.generation;
+    f->state.scanning = 0;
+    f->state.session = 0;
+}
+static void check_bluetooth(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    bluetooth_fixture_t fixture = {.state = {.generation = 1, .capabilities = PXSYS_BT_LE}};
+    const pxsys_bt_provider_t provider = {&fixture, test_bt_read, test_bt_start, test_bt_stop, NULL};
+    assert(!control(ui->content, open_bluetooth_settings, NULL));
+    ui->bluetooth = &provider;
+    const pxsys_system_status_snapshot_t original = ui->system_status;
+    pxsys_system_status_snapshot_t supported = original;
+    supported.bluetooth_supported = 1;
+    system_status_changed(ui, &supported);
+    assert(!fixture.reads && !ui->bt_page);
+    click(control(ui->content, open_bluetooth_settings, NULL));
+    bluetooth_page_t* page = ui->bt_page;
+    assert(page && lv_obj_is_hidden(page->le));
+    assert(!lv_obj_is_hidden(page->power));
+    fixture.state.power = PXSYS_BT_STARTING;
+    ++fixture.state.generation;
+    bluetooth_refresh(ui);
+    assert(lv_obj_has_state(page->power, LV_STATE_DISABLED));
+    fixture.state.power = PXSYS_BT_ON;
+    ++fixture.state.generation;
+    bluetooth_refresh(ui);
+    assert(!lv_obj_is_hidden(page->le) && lv_obj_is_hidden(page->classic));
+    click(page->le);
+    assert(fixture.transport == PXSYS_BT_LE && !lv_obj_is_hidden(page->stop));
+    fixture.state.count = 1;
+    ++fixture.state.generation;
+    bluetooth_refresh(ui);
+    lv_obj_t* label = lv_obj_get_child(page->results, 0);
+    assert(!strcmp(lv_label_get_text(label), "Test device\n00:01:02:03:04:05"));
+    const unsigned copies = fixture.copies;
+    bluetooth_refresh(ui);
+    assert(copies == fixture.copies && label == lv_obj_get_child(page->results, 0));
+    rebuild(ui);
+    assert(ui->bt_page == page && page->owned_session && !fixture.stops);
+    assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
+    assert(!ui->bt_page && fixture.stops == 1);
+    const unsigned reads = fixture.reads;
+    settle(ui);
+    assert(reads == fixture.reads);
+    fixture.state.capabilities |= PXSYS_BT_CLASSIC;
+    ++fixture.state.generation;
+    assert(open_role(ui, PXSYS_ROLE_SETTINGS) == PXSYS_STATUS_OK);
+    page = ui->bt_page;
+    assert(page && !lv_obj_is_hidden(page->classic));
+    click(page->classic);
+    fixture.state.scanning = 0;
+    fixture.state.session = 0;
+    ++fixture.state.generation;
+    bluetooth_refresh(ui);
+    click(header_back(ui));
+    assert(fixture.stops == 2 && !ui->bt_page);
+    click(control(ui->content, open_bluetooth_settings, NULL));
+    page = ui->bt_page;
+    click(page->classic);
+    assert(fixture.transport == PXSYS_BT_CLASSIC);
+    /* Another consumer took over after our scan completed. */
+    fixture.state.session = ++fixture.state.generation;
+    fixture.state.last_error = PXSYS_STATUS_NO_MEMORY;
+    bluetooth_refresh(ui);
+    assert(lv_obj_is_hidden(page->stop) && !lv_obj_is_hidden(page->message));
+    assert(!strcmp(lv_label_get_text(page->message), "Could not allocate memory"));
+    click(header_back(ui));
+    assert(!ui->bt_page && fixture.stops == 2);
+    ui->bluetooth = NULL;
+    system_status_changed(ui, &original);
+}
+#endif
+
 static void check_subpages(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     const lv_event_cb_t callbacks[] = {theme_clicked, input_method_clicked, wifi_settings_clicked};
@@ -1134,6 +1237,9 @@ int main(void) {
             fixture_t f;
             create(&f, display, mode == 1, mode == 0 ? LV_INDEV_TYPE_KEYPAD :
                 mode == 1 ? LV_INDEV_TYPE_ENCODER : LV_INDEV_TYPE_POINTER);
+#if REFERENCE_BT_SETTINGS
+            if (i == 0 && mode == 0) check_bluetooth(&f);
+#endif
             check_toast(&f);
             if (i == 2) check_settings_header(&f);
             check_roles(&f);

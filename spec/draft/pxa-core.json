@@ -398,6 +398,14 @@
       "major": 0,
       "minor": 4,
       "patch": 0
+    },
+    {
+      "name": "bluetooth",
+      "id": 25,
+      "state": "defined",
+      "major": 0,
+      "minor": 1,
+      "patch": 0
     }
   ],
   "core_opcodes": [

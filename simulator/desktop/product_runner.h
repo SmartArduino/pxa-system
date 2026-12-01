@@ -6,6 +6,7 @@
 
 #include "lvgl.h"
 #include "pxa/window.h"
+#include "pxa/bluetooth.h"
 #include "pxsys/display.h"
 #include "pxsys/theme.h"
 #include "pxsys/locale.h"
@@ -51,7 +52,8 @@ int pxsys_product_simulator_run_embedded(const char *package_path,
                                          const pxsys_display_profile_t *host_display,
                                          const pxsys_insets_t *host_bar_insets,
                                          const pxsys_theme_snapshot_t *host_theme,
-                                         const char *ime_package);
+                                         const char *ime_package,
+                                         const pxa_bluetooth_backend_t *bluetooth);
 bool pxsys_product_simulator_update_input_method(void *runner, const char *directory);
 
 #endif

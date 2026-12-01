@@ -1,0 +1,59 @@
+{
+  "schema": "pxa-bluetooth-spec-0.1",
+  "status": "draft",
+  "protocol_version": "0.1.0",
+  "service": {
+    "name": "bluetooth",
+    "id": 25,
+    "major": 0,
+    "minor": 1,
+    "patch": 0
+  },
+  "permission": {
+    "name": "bluetooth.scan",
+    "scope": "nearby"
+  },
+  "resource_type": 18,
+  "features": [
+    {
+      "name": "le-discovery",
+      "bit": 0
+    },
+    {
+      "name": "classic-discovery",
+      "bit": 1
+    }
+  ],
+  "capabilities": [
+    {
+      "name": "le",
+      "bit": 0
+    },
+    {
+      "name": "classic",
+      "bit": 1
+    }
+  ],
+  "opcodes": [
+    {
+      "id": 1,
+      "name": "capabilities",
+      "request": "empty",
+      "result": "transports:u8"
+    },
+    {
+      "id": 2,
+      "name": "scan-open",
+      "request": "permission:u64|transport:u8",
+      "result": "scan-handle:u64"
+    },
+    {
+      "id": 3,
+      "name": "scan-read",
+      "request": "handle:u64|previous-generation:u32|first:u8",
+      "result": "generation:u32|last-error:i32|total:u8|scanning:u8|returned:u8|reserved:u8=0|records[returned]"
+    }
+  ],
+  "record": "address:bytes[6]|address-type:u8|transport:u8|rssi:i8|name:nul-padded-utf8[32]",
+  "max_records_per_page": 4
+}
