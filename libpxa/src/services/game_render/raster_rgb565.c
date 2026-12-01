@@ -5,6 +5,8 @@
 #include "raster_compute_internal.h"
 #include <string.h>
 
+#define PXA_RGB565_MAX_TARGET_PIXELS UINT32_C(524288)
+
 #ifdef PXA_RASTER_FILL_RGB565
 extern void PXA_RASTER_FILL_RGB565(uint16_t *, uint32_t, uint16_t);
 #endif
@@ -34,7 +36,7 @@ pxa_status_t pxa_raster_rgb565_validate(const uint8_t *packet, size_t size,
         ((uintptr_t)(memory + h.target_offset) & 1) ||
         (uint64_t)(h.target_height - 1) * h.target_pitch + (uint32_t)h.target_width * 2 > h.target_bytes ||
         !disjoint(memory + h.target_offset, h.target_bytes, packet, size)) return PXA_STATUS_INVALID_ARGUMENT;
-    if ((uint64_t)h.target_width * h.target_height > PXA_GAME_RENDER_BLIT_MAX_PIXELS)
+    if ((uint64_t)h.target_width * h.target_height > PXA_RGB565_MAX_TARGET_PIXELS)
         return PXA_STATUS_LIMIT_EXCEEDED;
     uint64_t pixels = 0;
     for (uint32_t i = 0; i < h.count; ++i) {
@@ -88,6 +90,60 @@ static inline uint16_t dim(uint16_t c, unsigned light) {
         (div255(((c >> 5) & 63) * light) << 5) | div255((c & 31) * light));
 }
 
+/* Opaque exact scaling needs neither transparency nor color arithmetic.
+ * An aligned store can hold two RGB565 pixels even when a clipped or
+ * letterboxed rectangle starts on the other half of a word. */
+static void scale_opaque_row(uint8_t *out, const uint8_t *source,
+    uint32_t x, uint32_t pixels, uint32_t source_width, uint32_t width) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (width == source_width * 2u) {
+        if ((uintptr_t)out & 2u) {
+            store16(out, load16(source + (x / 2u) * 2u));
+            out += 2;
+            ++x;
+            --pixels;
+        }
+        const uint8_t *in = source + (x / 2u) * 2u;
+        if ((x & 1u) && pixels >= 2u) {
+            uint32_t left = load16(in);
+            while (pixels >= 2u) {
+                uint32_t right = load16(in + 2);
+                uint32_t pair = left | (right << 16);
+                memcpy(__builtin_assume_aligned(out, 4), &pair, sizeof(pair));
+                left = right;
+                out += 4;
+                in += 2;
+                pixels -= 2;
+            }
+        } else {
+            while (pixels >= 2u) {
+                uint32_t value = load16(in);
+                uint32_t pair = value | (value << 16);
+                memcpy(__builtin_assume_aligned(out, 4), &pair, sizeof(pair));
+                out += 4;
+                in += 2;
+                pixels -= 2;
+            }
+        }
+        if (pixels) store16(out, load16(in));
+        return;
+    }
+#endif
+    uint32_t numerator = x * source_width;
+    uint32_t sx = numerator / width;
+    uint32_t error = numerator % width;
+    const uint32_t advance = source_width / width, remainder = source_width % width;
+    for (uint32_t i = 0; i < pixels; ++i) {
+        store16(out + i * 2u, load16(source + sx * 2u));
+        sx += advance;
+        error += remainder;
+        if (error >= width) {
+            error -= width;
+            ++sx;
+        }
+    }
+}
+
 void pxa_raster_rgb565_execute_range(const pxa_raster_compute_t *b, uint32_t begin, uint32_t end) {
     if (end > b->end_pixel) end = b->end_pixel;
     if (begin >= end) return;
@@ -100,6 +156,7 @@ void pxa_raster_rgb565_execute_range(const pxa_raster_compute_t *b, uint32_t beg
         int32_t y1 = minimum(minimum((int32_t)c.y + c.height, b->state.rgb565.height), (end - 1) / pitch + 1);
         if (x0 >= x1 || y0 >= y1) continue;
         const uint8_t *source = b->state.rgb565.memory + c.source_offset;
+        const int opaque = c.flags == 0 && c.light == 255;
         for (int32_t y = y0; y < y1; ++y) {
             uint32_t row = (uint32_t)y * pitch;
             uint32_t first = row + (uint32_t)x0 * 2, last = row + (uint32_t)x1 * 2;
@@ -120,19 +177,19 @@ void pxa_raster_rgb565_execute_range(const pxa_raster_compute_t *b, uint32_t beg
 #endif
                     continue;
                 }
-                if (!c.flags && c.light == 255 && c.source_width == c.width) {
+                if (opaque && c.source_width == c.width) {
                     memcpy(b->target + first, src + (first_x - c.x) * 2, last - first); continue;
                 }
                 /* Nearest-neighbour repeated rows are identical. Only read
                  * rows already written by this same command and worker. */
-                if (!c.flags && c.light == 255 && y > y0 && first - pitch >= begin &&
+                if (opaque && y > y0 && first - pitch >= begin &&
                     (uint32_t)(y - c.y - 1) * c.source_height / c.height == sy) {
                     memcpy(b->target + first, b->target + first - pitch, last - first); continue;
                 }
                 /* Common 288 -> 480 viewport. Three source pixels produce
                  * exactly a,a,b,b,c. Preserve clipped and odd worker edges;
                  * avoid a sampling branch and division for every pixel. */
-                if (!c.flags && c.light == 255 && (uint32_t)c.source_width * 5 == (uint32_t)c.width * 3) {
+                if (opaque && (uint32_t)c.source_width * 5 == (uint32_t)c.width * 3) {
                     uint32_t x = first_x, dx = first_x - c.x;
                     for (; x < last_x && dx % 5; ++x, ++dx)
                         store16(b->target + row + x * 2, load16(src + (dx * 3 / 5) * 2));
@@ -145,6 +202,11 @@ void pxa_raster_rgb565_execute_range(const pxa_raster_compute_t *b, uint32_t beg
                     }
                     for (; x < last_x; ++x, ++dx)
                         store16(b->target + row + x * 2, load16(src + (dx * 3 / 5) * 2));
+                    continue;
+                }
+                if (opaque) {
+                    scale_opaque_row(b->target + first, src, (uint32_t)((int32_t)first_x - c.x),
+                                     last_x - first_x, c.source_width, c.width);
                     continue;
                 }
             }
