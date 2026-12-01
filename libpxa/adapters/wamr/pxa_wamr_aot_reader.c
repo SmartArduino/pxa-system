@@ -176,8 +176,14 @@ pxa_status_t pxa_wamr_read_aot(pxa_wamr_artifact_reader_t *reader,
         if (type == AOT_SECTION_TYPE_TEXT) {
             if (u32(destination) > size - 4) { status = PXA_STATUS_UNSUPPORTED; goto done; }
             memset(destination + size, 0, section->section_body_size - size);
+            /* S31's single-address PSRAM mapping lets WAMR read and relocate
+             * TEXT through the data address before the final instruction
+             * cache sync in aot_load_from_sections(). */
+#if !defined(CONFIG_IDF_TARGET_ESP32S31) || WASM_MEM_EXEC_IN_PSRAM == 0 \
+    || WASM_MEM_DUAL_BUS_MIRROR != 0 || WASM_MEM_INTERNAL_DUAL_BUS_MIRROR != 0
             os_dcache_flush();
             os_icache_flush(section->section_body, section->section_body_size);
+#endif
         }
         sections[count - 2].next = section;
     }
