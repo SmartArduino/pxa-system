@@ -18,6 +18,12 @@ typedef struct {
     unsigned retired_trees;
     unsigned loaded_icons;
     unsigned released_icons;
+    unsigned wifi_scans;
+    unsigned wifi_saved_joins;
+    unsigned wifi_password_joins;
+    bool wifi_test_switch;
+    bool wifi_reject_join;
+    const char* wifi_ssid;
 } fixture_t;
 
 static void child_deleted(lv_event_t* event) {
@@ -135,17 +141,41 @@ static void methods(void* context, pxsys_reference_input_method_emit_fn emit, vo
     emit(output, "", pxsys_string_from_cstr("System keyboard"), true);
 }
 static size_t wifi_scan(void* context, pxsys_reference_wifi_network_t* output, size_t capacity) {
-    (void)context; (void)output; (void)capacity;
-    return 0;
+    fixture_t* f = context;
+    if (!f->wifi_test_switch) return 0;
+    assert(capacity >= 2);
+    output[0] = (pxsys_reference_wifi_network_t){.ssid = "Saved secure", .rssi = -51, .secured = 1};
+    output[1] = (pxsys_reference_wifi_network_t){.ssid = "New secure", .rssi = -65, .secured = 1};
+    return 2;
+}
+static void wifi_scan_start(void* context) {
+    fixture_t* f = context;
+    ++f->wifi_scans;
 }
 static bool wifi_connect(void* context, const char* ssid, const char* password) {
-    (void)context; (void)ssid; (void)password;
+    fixture_t* f = context;
+    if (f->wifi_test_switch) {
+        assert(!strcmp(ssid, "New secure") && !strcmp(password, "new-password"));
+        ++f->wifi_password_joins;
+    }
     return true;
 }
 static bool wifi_current(void* context, char* ssid, size_t capacity) {
-    (void)context;
-    snprintf(ssid, capacity, "%s", "Studio LAN");
+    const fixture_t* f = context;
+    snprintf(ssid, capacity, "%s", f->wifi_ssid == NULL ? "Studio LAN" : f->wifi_ssid);
     return true;
+}
+static size_t wifi_saved_list(void* context, pxsys_reference_wifi_saved_t* output, size_t capacity) {
+    const fixture_t* f = context;
+    if (!f->wifi_test_switch || capacity == 0) return 0;
+    output[0] = (pxsys_reference_wifi_saved_t){.ssid = "Saved secure"};
+    return 1;
+}
+static bool wifi_connect_saved(void* context, const char* ssid) {
+    fixture_t* f = context;
+    assert(f->wifi_test_switch && !strcmp(ssid, "Saved secure"));
+    ++f->wifi_saved_joins;
+    return !f->wifi_reject_join;
 }
 /* Locate controls by their real action, independently of display language. */
 static lv_obj_t* control(lv_obj_t* root, lv_event_cb_t callback, const char* identity) {
@@ -247,8 +277,11 @@ static void create(fixture_t* f, lv_display_t* display, bool animations, lv_inde
     config.performance_get = performance_get;
     config.performance_set = performance_set;
     config.pxadb_lan_endpoint = wifi_pxadb_endpoint;
+    config.wifi_context = f;
     config.wifi_scan = wifi_scan; config.wifi_connect = wifi_connect;
     config.wifi_current = wifi_current;
+    config.wifi_saved_list = wifi_saved_list;
+    config.wifi_connect_saved = wifi_connect_saved;
     assert(pxsys_reference_lvgl_create(&config, &f->ui) == PXSYS_STATUS_OK);
     assert(pxsys_reference_lvgl_set_animations_enabled(f->ui, animations) == PXSYS_STATUS_OK);
     assert(pxsys_reference_lvgl_start(f->ui) == PXSYS_STATUS_OK);
@@ -876,6 +909,41 @@ static void check_connected_wifi(fixture_t* f) {
     wifi_row = control(ui->content, wifi_settings_clicked, NULL);
     assert(wifi_row != NULL && has_label(wifi_row, translated(ui, "settings.wifi", "Wi-Fi")));
 }
+static void check_saved_wifi_selection(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    f->wifi_test_switch = true;
+    ui->wifi_scan_start = wifi_scan_start;
+    show_wifi_networks(ui);
+    settle(ui);
+    assert(f->wifi_scans == 1 && ui->wifi_network_count == 2);
+    assert(has_label(ui->content, "Studio LAN"));
+    lv_obj_t* saved = control(ui->wifi_network_list, wifi_network_clicked, NULL);
+    assert(saved != NULL && has_label(saved, "Saved secure"));
+    click(saved);
+    assert(f->wifi_saved_joins == 1 && f->wifi_password_joins == 0);
+    assert(ui->wifi_input_stage == 0 && f->wifi_scans == 1);
+    assert(control(ui->wifi_network_list, wifi_network_clicked, NULL) == saved);
+    f->wifi_reject_join = true;
+    click(saved);
+    assert(f->wifi_saved_joins == 2 && ui->wifi_input_stage == 0 && f->wifi_scans == 1);
+    f->wifi_ssid = "Saved secure";
+    rebuild(ui);
+    assert(has_label(ui->content, translated(ui, "state.connected", "Connected")));
+    lv_obj_t* list = ui->wifi_network_list;
+    lv_obj_t* last = lv_obj_get_child(list, -1);
+    lv_obj_t* new_network = control(last, wifi_network_clicked, NULL);
+    assert(new_network != NULL && has_label(new_network, "New secure"));
+    click(new_network);
+    assert(ui->wifi_input_stage == 2 && ui->wifi_password_input != NULL);
+    lv_textarea_set_text(ui->wifi_password_input, "new-password");
+    wifi_submit_input(ui);
+    assert(f->wifi_password_joins == 1 && f->wifi_scans == 1 && ui->wifi_input_stage == 0);
+    f->wifi_test_switch = false;
+    f->wifi_ssid = NULL;
+    ui->wifi_scan_start = NULL;
+    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
+    settle(ui);
+}
 static void check_developer_options(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     assert(open_role(ui, PXSYS_ROLE_DEVICE_INFO) == PXSYS_STATUS_OK);
@@ -1071,6 +1139,7 @@ int main(void) {
             check_roles(&f);
             check_subpages(&f);
             check_connected_wifi(&f);
+            if (i == 0 && mode == 0) check_saved_wifi_selection(&f);
             check_files_and_cache(&f);
             if (i == 0) check_storage_mount(&f);
             if (i == 0 && mode == 0) check_file_view(&f);

@@ -479,6 +479,8 @@ typedef struct {
     /* Per-type file preferences, consulted only on a file-open action. */
     pxsys_reference_lvgl_file_default_load_fn file_default_load;
     pxsys_reference_lvgl_file_default_save_fn file_default_save;
+    /* Queues a join using credentials held by the Wi-Fi provider. */
+    bool (*wifi_connect_saved)(void* context, const char* ssid);
 } pxsys_reference_lvgl_config_t;
 
 typedef struct pxsys_reference_lvgl pxsys_reference_lvgl_t;

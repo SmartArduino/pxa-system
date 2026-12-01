@@ -868,6 +868,7 @@ struct pxsys_reference_lvgl {
     void* wifi_context;
     pxsys_reference_lvgl_wifi_scan_fn wifi_scan;
     pxsys_reference_lvgl_wifi_connect_fn wifi_connect;
+    bool (*wifi_connect_saved)(void*, const char*);
     pxsys_reference_lvgl_wifi_scan_start_fn wifi_scan_start;
     pxsys_reference_lvgl_wifi_current_fn wifi_current;
     pxsys_reference_lvgl_wifi_saved_list_fn wifi_saved_list;
@@ -8049,6 +8050,9 @@ static void page_dialog_scrim_clicked(lv_event_t* event);
 static void show_wifi_networks(pxsys_reference_lvgl_t* ui);
 #endif
 static void wifi_render_networks(pxsys_reference_lvgl_t* ui, size_t count);
+static void settings_message(pxsys_reference_lvgl_t* ui, const char* message,
+                             pxsys_toast_tone_t tone);
+static void app_input_method_close(pxsys_reference_lvgl_t* ui);
 static void app_input_method_close(pxsys_reference_lvgl_t* ui);
 
 static void idle_timeout_selected(lv_event_t* event) {
@@ -8165,25 +8169,30 @@ static void wifi_scan_clicked(lv_event_t* event) {
 static void wifi_connect_selected(pxsys_reference_lvgl_t* ui,
                                   const char* password) {
     if (!ui_valid(ui) || ui->wifi_connect == NULL ||
+        (password == NULL && ui->wifi_connect_saved == NULL) ||
         ui->pending_wifi_ssid[0] == '\0')
         return;
-    if (!ui->wifi_connect(ui->wifi_context, ui->pending_wifi_ssid,
-                          password != NULL ? password : "")) {
+    const bool accepted = password != NULL
+        ? ui->wifi_connect(ui->wifi_context, ui->pending_wifi_ssid, password)
+        : ui->wifi_connect_saved(ui->wifi_context, ui->pending_wifi_ssid);
+    if (!accepted) {
+        const char* error = translated(ui, "settings.wifi.connect_failed",
+                                       "Could not start connection");
         if (ui->wifi_input_error != NULL) {
-            lv_label_set_text(ui->wifi_input_error,
-                              translated(ui, "settings.wifi.connect_failed",
-                                         "Could not start connection"));
+            lv_label_set_text(ui->wifi_input_error, error);
             pxsys_lvgl_remove_flags(ui->wifi_input_error, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            settings_message(ui, error, PXSYS_TOAST_WARNING);
         }
         return;
     }
+    const bool was_input = ui->wifi_input_stage != 0;
     ui->wifi_input_stage = 0;
     ui->wifi_input_draft[0] = '\0';
-    ui->wifi_scan_state = PXSYS_REFERENCE_WIFI_SCANNING;
-    if (ui->wifi_scan_start != NULL) ui->wifi_scan_start(ui->wifi_context);
-    else ui->wifi_scan_state = ui->wifi_scan(ui->wifi_context, ui->wifi_networks,
-                                             PXSYS_REFERENCE_WIFI_NETWORK_MAX);
-    rebuild(ui);
+    if (was_input || ui->wifi_scan_start == NULL) rebuild(ui);
+    if (ui->wifi_scan_start != NULL)
+        settings_message(ui, translated(ui, "settings.wifi.connecting", "Connecting…"),
+                         PXSYS_TOAST_DEFAULT);
 }
 
 static void wifi_submit_input(void* context) {
@@ -8487,6 +8496,12 @@ static void app_input_method_poll(lv_timer_t* timer) {
     app_input_method_open(ui, target);
 }
 
+static bool wifi_network_saved(const pxsys_reference_lvgl_t* ui, const char* ssid) {
+    for (size_t index = 0; index < ui->wifi_saved_count; ++index)
+        if (strcmp(ssid, ui->wifi_saved[index].ssid) == 0) return true;
+    return false;
+}
+
 static void wifi_network_clicked(lv_event_t* event) {
     wifi_network_control_t* control =
         (wifi_network_control_t*)lv_event_get_user_data(event);
@@ -8499,7 +8514,9 @@ static void wifi_network_clicked(lv_event_t* event) {
     network = &ui->wifi_networks[control->index];
     snprintf(ui->pending_wifi_ssid, sizeof(ui->pending_wifi_ssid), "%s",
              network->ssid);
-    if (network->secured) {
+    if (ui->wifi_connect_saved != NULL && wifi_network_saved(ui, network->ssid)) {
+        wifi_connect_selected(ui, NULL);
+    } else if (network->secured) {
         ui->wifi_input_stage = 2;
         ui->wifi_input_draft[0] = '\0';
         rebuild(ui);
@@ -8560,9 +8577,11 @@ static void wifi_render_networks(pxsys_reference_lvgl_t* ui, size_t count) {
                      translated(ui, "state.connected", "Connected"));
         else
             snprintf(detail, sizeof(detail), "%d dBm  %s", network->rssi,
-                     translated(ui, network->secured ? "settings.wifi.secured" :
-                                                "settings.wifi.open",
-                                network->secured ? "Secured" : "Open network"));
+                     wifi_network_saved(ui, network->ssid)
+                         ? translated(ui, "settings.wifi.saved_network", "Saved")
+                         : translated(ui, network->secured ? "settings.wifi.secured" :
+                                                            "settings.wifi.open",
+                                      network->secured ? "Secured" : "Open network"));
         ui->wifi_network_controls[index].ui = ui;
         ui->wifi_network_controls[index].index = index;
         (void)make_settings_row(ui, &layout, ui->wifi_network_list, LV_SYMBOL_WIFI,
@@ -8669,11 +8688,13 @@ static void build_wifi_page(pxsys_reference_lvgl_t* ui,
                                 translated(ui, "state.connected", "Connected"),
                                 NULL, NULL);
     }
-    if (ui->wifi_saved_list != NULL && ui->wifi_forget != NULL) {
+    if (ui->wifi_saved_list != NULL) {
         ui->wifi_saved_count = ui->wifi_saved_list(
             ui->wifi_context, ui->wifi_saved, PXSYS_REFERENCE_WIFI_NETWORK_MAX);
         if (ui->wifi_saved_count > PXSYS_REFERENCE_WIFI_NETWORK_MAX)
             ui->wifi_saved_count = PXSYS_REFERENCE_WIFI_NETWORK_MAX;
+    }
+    if (ui->wifi_saved_list != NULL && ui->wifi_forget != NULL) {
         lv_obj_t* saved = make_settings_section(
             ui, ui->content, translated(ui, "settings.wifi.saved", "Saved networks"));
         if (ui->wifi_forget_failed) {
@@ -8744,7 +8765,7 @@ static void page_dialog_scrim_clicked(lv_event_t* event) {
         (pxsys_reference_lvgl_t*)lv_event_get_user_data(event));
 }
 
-static void file_message(pxsys_reference_lvgl_t* ui, const char* message,
+static void settings_message(pxsys_reference_lvgl_t* ui, const char* message,
                          pxsys_toast_tone_t tone) {
     pxsys_toast_message_t toast;
     pxsys_toast_message_init(&toast, pxsys_string_from_cstr(message));
@@ -8770,13 +8791,13 @@ static void page_confirm_clicked(lv_event_t* event) {
         uninstalled = success &&
                       ui->pending_action == PXSYS_REFERENCE_APP_ACTION_UNINSTALL;
         if (!success)
-            file_message(ui, translated(ui, "settings.apps.failed", "App operation failed"), PXSYS_TOAST_ERROR);
+            settings_message(ui, translated(ui, "settings.apps.failed", "App operation failed"), PXSYS_TOAST_ERROR);
         ui->managed_apps_loaded = 0;
     } else if (ui->pending_kind == 1 && ui->file_action != NULL) {
         if (!ui->file_action(
                 ui->file_manager_context, ui->pending_path, NULL,
                 (pxsys_reference_file_action_t)ui->pending_action))
-            file_message(ui, translated(ui, "files.failed", "File operation failed"),
+            settings_message(ui, translated(ui, "files.failed", "File operation failed"),
                          PXSYS_TOAST_ERROR);
         ui->file_entries_loaded = 0;
     } else if (ui->pending_kind == 2 && ui->wifi_forget != NULL) {
@@ -8848,7 +8869,7 @@ static void app_action_clicked(lv_event_t* event) {
     if (!ui_valid(ui) || ui->app_action == NULL) return;
     if (action == PXSYS_REFERENCE_APP_ACTION_MOVE || action == PXSYS_REFERENCE_APP_ACTION_MOVE_RESOURCES) {
         if (!ui->app_action(ui->app_manager_context,ui->pending_identity,(pxsys_reference_app_action_t)action))
-            file_message(ui,translated(ui,"settings.apps.failed","App operation failed"),PXSYS_TOAST_ERROR);
+            settings_message(ui,translated(ui,"settings.apps.failed","App operation failed"),PXSYS_TOAST_ERROR);
         /* Native storage planning owns its own asynchronous dialog. Do not
          * synchronously reload signed metadata while that owner is preparing. */
         page_close_dialogs(ui);
@@ -8872,7 +8893,7 @@ static void app_action_clicked(lv_event_t* event) {
     }
     if (!ui->app_action(ui->app_manager_context, ui->pending_identity,
                          (pxsys_reference_app_action_t)action))
-        file_message(ui, translated(ui, "settings.apps.failed", "App operation failed"), PXSYS_TOAST_ERROR);
+        settings_message(ui, translated(ui, "settings.apps.failed", "App operation failed"), PXSYS_TOAST_ERROR);
     ui->managed_apps_loaded = 0;
     page_close_dialogs(ui);
     rebuild(ui);
@@ -9518,7 +9539,7 @@ static bool file_view_launch(pxsys_reference_lvgl_t* ui, const pxsys_app_descrip
         pxsys_standard_system_tasks(ui->system), &intent, &instance);
     rebuild_resume(ui);
     if (status == PXSYS_STATUS_OK || status == PXSYS_STATUS_PENDING) return true;
-    file_message(ui, translated(ui, "files.open_failed", "Could not open this file"),
+    settings_message(ui, translated(ui, "files.open_failed", "Could not open this file"),
                  PXSYS_TOAST_WARNING);
     return false;
 }
@@ -9543,13 +9564,13 @@ static void file_open_choice_clicked(lv_event_t* event) {
     const pxsys_app_descriptor_t* app = file_view_find(ui, type->mask, &key);
     page_close_dialogs(ui);
     if (!app) {
-        file_message(ui, translated(ui, "files.unsupported", "No app can open this file"),
+        settings_message(ui, translated(ui, "files.unsupported", "No app can open this file"),
                      PXSYS_TOAST_WARNING);
         return;
     }
     if (file_view_launch(ui, app, type, ui->file_selected.path) && save &&
         !ui->file_default_save(ui->file_manager_context, type->mask, &key))
-        file_message(ui, translated(ui, "files.default_failed", "Could not save the default"),
+        settings_message(ui, translated(ui, "files.default_failed", "Could not save the default"),
                      PXSYS_TOAST_WARNING);
 }
 
@@ -9558,7 +9579,7 @@ static void file_clear_default_clicked(lv_event_t* event) {
     const file_view_type_t* type = get_file_view_type(ui->file_selected.name);
     page_close_dialogs(ui);
     if (type && !ui->file_default_save(ui->file_manager_context, type->mask, NULL))
-        file_message(ui, translated(ui, "files.default_failed", "Could not save the default"),
+        settings_message(ui, translated(ui, "files.default_failed", "Could not save the default"),
                      PXSYS_TOAST_WARNING);
 }
 
@@ -9631,7 +9652,7 @@ static void open_file(pxsys_reference_lvgl_t* ui, const pxsys_reference_file_ent
     return;
 
 unsupported:
-    file_message(ui, translated(ui, "files.unsupported", "No app can open this file"),
+    settings_message(ui, translated(ui, "files.unsupported", "No app can open this file"),
                  PXSYS_TOAST_WARNING);
 }
 
@@ -9800,7 +9821,7 @@ static void file_entry_clicked(lv_event_t* event) {
         if(ui->file_install != NULL) {
             ui->pending_kind = 0;
             if(!ui->file_install(ui->file_manager_context, entry->path))
-                file_message(ui,translated(ui,"files.install.failed","Could not start installation"),PXSYS_TOAST_WARNING);
+                settings_message(ui,translated(ui,"files.install.failed","Could not start installation"),PXSYS_TOAST_WARNING);
             return;
         }
         char prompt[PXSYS_REFERENCE_FILE_NAME_MAX + 80];
@@ -9882,7 +9903,7 @@ static void file_paste_clicked(lv_event_t* event) {
         !ui->file_action(ui->file_manager_context, ui->file_clipboard,
                          destination,
                          (pxsys_reference_file_action_t)ui->file_clipboard_action)) {
-        file_message(ui, translated(ui, "files.failed", "File operation failed"),
+        settings_message(ui, translated(ui, "files.failed", "File operation failed"),
                      PXSYS_TOAST_ERROR);
         return;
     }
@@ -11514,6 +11535,8 @@ pxsys_status_t pxsys_reference_lvgl_create(
     ui->wifi_scan = config->wifi_scan;
     ui->wifi_scan_start = config->wifi_scan_start;
     ui->wifi_connect = config->wifi_connect;
+    if (config->struct_size >= sizeof(*config))
+        ui->wifi_connect_saved = config->wifi_connect_saved;
     ui->wifi_current = config->wifi_current;
     ui->wifi_saved_list = config->wifi_saved_list;
     ui->wifi_forget = config->wifi_forget;

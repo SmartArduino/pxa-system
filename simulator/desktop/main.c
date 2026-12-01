@@ -908,6 +908,15 @@ static bool simulator_wifi_current(void* context, char* ssid, size_t capacity) {
     return true;
 }
 
+static bool simulator_wifi_connect_saved(void* context, const char* ssid) {
+    const simulator_wifi_t* wifi = (const simulator_wifi_t*)context;
+    if (wifi == NULL || ssid == NULL) return false;
+    for (size_t index = 0; index < wifi->saved_count; ++index)
+        if (strcmp(wifi->saved[index].ssid, ssid) == 0)
+            return simulator_wifi_connect(context, ssid, NULL);
+    return false;
+}
+
 static size_t simulator_wifi_saved_list(
     void* context, pxsys_reference_wifi_saved_t* networks, size_t capacity) {
     const simulator_wifi_t* wifi = (const simulator_wifi_t*)context;
@@ -2042,6 +2051,7 @@ static int run_simulator(const simulator_options_t* options) {
     ui_config.wifi_context = &simulated_wifi;
     ui_config.wifi_scan = simulator_wifi_scan;
     ui_config.wifi_connect = simulator_wifi_connect;
+    ui_config.wifi_connect_saved = simulator_wifi_connect_saved;
     ui_config.wifi_current = simulator_wifi_current;
     ui_config.wifi_saved_list = simulator_wifi_saved_list;
     ui_config.wifi_forget = simulator_wifi_forget;
