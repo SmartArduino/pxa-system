@@ -427,6 +427,8 @@ typedef struct {
     unsigned stops;
     uint32_t cached_session;
     uint8_t transport;
+    pxsys_bt_identity_t identity;
+    unsigned identity_reads;
 } bluetooth_fixture_t;
 
 static void test_bt_read(void* context, uint32_t previous, pxsys_bt_snapshot_t* out,
@@ -435,7 +437,8 @@ static void test_bt_read(void* context, uint32_t previous, pxsys_bt_snapshot_t* 
     ++f->reads;
     *out = f->state;
     if (out->generation != previous && out->count && capacity && devices) {
-        devices[0] = (pxsys_bt_device_t){.address = {0,1,2,3,4,5}, .name = "Test device"};
+        devices[0] = (pxsys_bt_device_t){.address = {0,1,2,3,4,5}, .name = "Test device",
+            .transport = f->transport, .rssi = -48, .connectable = f->transport == PXSYS_BT_LE};
         ++f->copies;
     }
 }
@@ -464,10 +467,48 @@ static pxsys_status_t test_bt_read_session(void* context, uint32_t token, uint32
     test_bt_read(context, previous, out, devices, capacity);
     return PXSYS_STATUS_OK;
 }
+static pxsys_status_t test_bt_identity(void* context, pxsys_bt_identity_t* out) {
+    bluetooth_fixture_t* f = context;
+    ++f->identity_reads;
+    *out = f->identity;
+    return PXSYS_STATUS_OK;
+}
+static pxsys_status_t test_bt_name(void* context, const char* name) {
+    bluetooth_fixture_t* f = context;
+    assert(strlen(name) < sizeof(f->identity.name));
+    strcpy(f->identity.name, name);
+    f->identity.generation = ++f->state.identity_generation;
+    return PXSYS_STATUS_OK;
+}
+static pxsys_status_t test_bt_visible(void* context, uint8_t transports, uint16_t seconds) {
+    bluetooth_fixture_t* f = context;
+    assert(seconds == (transports ? PXSYS_BT_DISCOVERABLE_SECONDS : 0));
+    f->identity.discoverable_transports = transports;
+    f->identity.remaining_seconds = seconds;
+    f->identity.generation = ++f->state.identity_generation;
+    return PXSYS_STATUS_OK;
+}
+static pxsys_status_t test_bt_connect(void* context, const uint8_t peer[6], uint8_t type) {
+    bluetooth_fixture_t* f = context;
+    assert(!type && !memcmp(peer, (const uint8_t[]){0,1,2,3,4,5}, 6));
+    memcpy(f->identity.peer, peer, 6);
+    f->identity.link_state = PXSYS_BT_LINK_CONNECTING;
+    f->identity.generation = ++f->state.identity_generation;
+    return PXSYS_STATUS_PENDING;
+}
+static pxsys_status_t test_bt_disconnect(void* context) {
+    bluetooth_fixture_t* f = context;
+    f->identity.link_state = PXSYS_BT_LINK_DISCONNECTING;
+    f->identity.generation = ++f->state.identity_generation;
+    return PXSYS_STATUS_PENDING;
+}
 static void check_bluetooth(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
-    bluetooth_fixture_t fixture = {.state = {.generation = 1, .capabilities = PXSYS_BT_LE}};
-    const pxsys_bt_provider_t provider = {&fixture, test_bt_read, test_bt_start, test_bt_stop, test_bt_read_session};
+    bluetooth_fixture_t fixture = {.state = {.generation = 1, .identity_generation = 1, .capabilities = PXSYS_BT_LE},
+        .identity = {.generation = 1, .name = "Test adapter", .discoverable_capabilities = PXSYS_BT_LE,
+                     .link_capabilities = PXSYS_BT_LE}};
+    const pxsys_bt_provider_t provider = {&fixture, test_bt_read, test_bt_start, test_bt_stop, test_bt_read_session,
+        test_bt_identity, test_bt_name, test_bt_visible, test_bt_connect, test_bt_disconnect};
     assert(!control(ui->content, open_bluetooth_settings, NULL));
     ui->bluetooth = &provider;
     const pxsys_system_status_snapshot_t original = ui->system_status;
@@ -479,6 +520,17 @@ static void check_bluetooth(fixture_t* f) {
     bluetooth_page_t* page = ui->bt_page;
     assert(page && lv_obj_is_hidden(page->le));
     assert(!lv_obj_is_hidden(page->power));
+    assert(!strcmp(lv_label_get_text(bluetooth_row_label(page->name, 1)), "Test adapter"));
+    assert(lv_obj_is_hidden(page->visibility));
+    click(page->name);
+    assert(page->editor && page->editing);
+    lv_textarea_set_text(page->editor, "蓝牙设备名称超过了字节限制");
+    lv_obj_send_event(page->editor, LV_EVENT_READY, NULL);
+    assert(page->editing && !strcmp(fixture.identity.name, "Test adapter"));
+    lv_textarea_set_text(page->editor, "客厅 PXA");
+    lv_obj_send_event(page->editor, LV_EVENT_READY, NULL);
+    settle(ui);
+    assert(!page->editor && !strcmp(lv_label_get_text(bluetooth_row_label(page->name, 1)), "客厅 PXA"));
     fixture.state.power = PXSYS_BT_STARTING;
     ++fixture.state.generation;
     bluetooth_refresh(ui);
@@ -487,6 +539,11 @@ static void check_bluetooth(fixture_t* f) {
     ++fixture.state.generation;
     bluetooth_refresh(ui);
     assert(!lv_obj_is_hidden(page->le) && lv_obj_is_hidden(page->classic));
+    click(page->visibility);
+    assert(fixture.identity.discoverable_transports == PXSYS_BT_LE);
+    assert(strstr(lv_label_get_text(bluetooth_row_label(page->visibility, 1)), "2:00"));
+    click(page->visibility);
+    assert(!fixture.identity.discoverable_transports);
     click(page->le);
     assert(fixture.transport == PXSYS_BT_LE && !lv_obj_has_state(page->le, LV_STATE_DISABLED));
     assert(!strcmp(lv_label_get_text(lv_obj_get_child(page->le, 0)), "Scanning… Tap to stop"));
@@ -497,11 +554,41 @@ static void check_bluetooth(fixture_t* f) {
     fixture.state.count = 1;
     ++fixture.state.generation;
     bluetooth_refresh(ui);
-    lv_obj_t* label = lv_obj_get_child(page->results, 0);
-    assert(!strcmp(lv_label_get_text(label), "Test device\n00:01:02:03:04:05"));
+    lv_obj_t* row = lv_obj_get_child(page->results, 0);
+    assert(!strcmp(lv_label_get_text(bluetooth_row_label(row, 0)), "Test device"));
+    assert(!strcmp(lv_label_get_text(bluetooth_row_label(row, 1)), "00:01:02:03:04:05 · -48 dBm"));
     const unsigned copies = fixture.copies;
+    const unsigned identity_reads = fixture.identity_reads;
     bluetooth_refresh(ui);
-    assert(copies == fixture.copies && label == lv_obj_get_child(page->results, 0));
+    assert(copies == fixture.copies && row == lv_obj_get_child(page->results, 0) && identity_reads == fixture.identity_reads);
+    assert(lv_obj_is_hidden(lv_obj_get_child(row, 2)));
+    fixture.state.scanning = 0;
+    fixture.state.session = 0;
+    ++fixture.state.generation;
+    bluetooth_refresh(ui);
+    assert(!lv_obj_is_hidden(lv_obj_get_child(row, 2)));
+    click(row);
+    assert(fixture.identity.link_state == PXSYS_BT_LINK_CONNECTING && !lv_obj_has_state(page->link, LV_STATE_DISABLED));
+    assert(strstr(lv_label_get_text(lv_obj_get_child(page->link, 0)), "Connecting"));
+    assert(strstr(lv_label_get_text(lv_obj_get_child(page->link, 0)), "Cancel"));
+    click(page->link);
+    assert(fixture.identity.link_state == PXSYS_BT_LINK_DISCONNECTING);
+    fixture.identity.link_state = PXSYS_BT_LINK_IDLE;
+    fixture.identity.last_error = PXSYS_STATUS_TIMEOUT;
+    fixture.identity.generation = ++fixture.state.identity_generation;
+    bluetooth_refresh(ui);
+    assert(!strcmp(lv_label_get_text(page->message), "Bluetooth operation timed out"));
+    fixture.identity.last_error = PXSYS_STATUS_OK;
+    click(row);
+    fixture.identity.link_state = PXSYS_BT_LINK_CONNECTED;
+    fixture.identity.generation = ++fixture.state.identity_generation;
+    bluetooth_refresh(ui);
+    assert(strstr(lv_label_get_text(lv_obj_get_child(page->link, 0)), "Disconnect"));
+    click(page->link);
+    assert(fixture.identity.link_state == PXSYS_BT_LINK_DISCONNECTING);
+    fixture.identity.link_state = PXSYS_BT_LINK_IDLE;
+    fixture.identity.generation = ++fixture.state.identity_generation;
+    bluetooth_refresh(ui);
     rebuild(ui);
     assert(ui->bt_page == page && page->owned_session && fixture.stops == 1);
     assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
@@ -529,6 +616,7 @@ static void check_bluetooth(fixture_t* f) {
     ++fixture.state.generation;
     bluetooth_refresh(ui);
     assert(!strcmp(lv_label_get_text(lv_obj_get_child(page->classic, 0)), "Scan for Classic devices · Found 1"));
+    assert(lv_obj_is_hidden(lv_obj_get_child(lv_obj_get_child(page->results, 0), 2)));
     click(header_back(ui));
     assert(fixture.stops == 3 && !ui->bt_page);
     click(control(ui->content, open_bluetooth_settings, NULL));

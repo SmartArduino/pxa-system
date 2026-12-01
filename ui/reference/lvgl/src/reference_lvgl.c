@@ -96,9 +96,26 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("bt.stop", "Scanning… Tap to stop"),
     RESOURCE_ENTRY("bt.scanning", "Scanning…"),
     RESOURCE_ENTRY("bt.results", "Found"),
+    RESOURCE_ENTRY("bt.nearby", "Nearby devices"),
+    RESOURCE_ENTRY("bt.unnamed", "Unnamed device"),
+    RESOURCE_ENTRY("bt.adapter", "This device"),
+    RESOURCE_ENTRY("bt.name", "Device name"),
+    RESOURCE_ENTRY("bt.name.invalid", "Enter a name of 1–29 UTF-8 bytes"),
+    RESOURCE_ENTRY("bt.visible", "Allow nearby discovery"),
+    RESOURCE_ENTRY("bt.visible_on", "Discoverable · Tap to stop"),
+    RESOURCE_ENTRY("bt.window", "2 minutes"),
+    RESOURCE_ENTRY("bt.allow_link", "BLE connections allowed"),
+    RESOURCE_ENTRY("bt.pending", "Applying…"),
+    RESOURCE_ENTRY("bt.connect", "Connect"),
+    RESOURCE_ENTRY("bt.connecting", "Connecting…"),
+    RESOURCE_ENTRY("bt.connected", "Connected"),
+    RESOURCE_ENTRY("bt.disconnect", "Disconnect"),
+    RESOURCE_ENTRY("bt.disconnecting", "Disconnecting…"),
     RESOURCE_ENTRY("bt.failed", "Bluetooth operation failed"),
     RESOURCE_ENTRY("bt.busy", "Bluetooth is busy"),
     RESOURCE_ENTRY("bt.nomem", "Could not allocate memory"),
+    RESOURCE_ENTRY("bt.timeout", "Bluetooth operation timed out"),
+    RESOURCE_ENTRY("bt.gone", "Device is no longer available"),
 #endif
     RESOURCE_ENTRY("settings.sound", "Sound & display"),
     RESOURCE_ENTRY("settings.sound.detail", "Volume, brightness and screen timeout"),
@@ -300,9 +317,26 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("bt.stop", "正在扫描，点击停止"),
     RESOURCE_ENTRY("bt.scanning", "正在扫描…"),
     RESOURCE_ENTRY("bt.results", "设备数"),
+    RESOURCE_ENTRY("bt.nearby", "附近设备"),
+    RESOURCE_ENTRY("bt.unnamed", "未命名设备"),
+    RESOURCE_ENTRY("bt.adapter", "本机"),
+    RESOURCE_ENTRY("bt.name", "设备名称"),
+    RESOURCE_ENTRY("bt.name.invalid", "名称须为 1 至 29 个 UTF-8 字节"),
+    RESOURCE_ENTRY("bt.visible", "允许附近设备发现"),
+    RESOURCE_ENTRY("bt.visible_on", "附近设备可发现 · 点按关闭"),
+    RESOURCE_ENTRY("bt.window", "2 分钟"),
+    RESOURCE_ENTRY("bt.allow_link", "允许 BLE 连接"),
+    RESOURCE_ENTRY("bt.pending", "正在应用…"),
+    RESOURCE_ENTRY("bt.connect", "连接"),
+    RESOURCE_ENTRY("bt.connecting", "正在连接…"),
+    RESOURCE_ENTRY("bt.connected", "已连接"),
+    RESOURCE_ENTRY("bt.disconnect", "断开连接"),
+    RESOURCE_ENTRY("bt.disconnecting", "正在断开…"),
     RESOURCE_ENTRY("bt.failed", "蓝牙操作失败"),
     RESOURCE_ENTRY("bt.busy", "蓝牙正忙"),
     RESOURCE_ENTRY("bt.nomem", "内存不足"),
+    RESOURCE_ENTRY("bt.timeout", "蓝牙操作超时"),
+    RESOURCE_ENTRY("bt.gone", "设备已不可用"),
 #endif
     RESOURCE_ENTRY("settings.sound", "声音与显示"),
     RESOURCE_ENTRY("settings.sound.detail", "音量、亮度和自动熄屏"),
@@ -1019,6 +1053,10 @@ static void show_page_confirm(pxsys_reference_lvgl_t* ui,
                               const char* message);
 #endif
 static void navigation_back(pxsys_reference_lvgl_t* ui);
+#if REFERENCE_BT_SETTINGS
+static bool bluetooth_cancel_edit(pxsys_reference_lvgl_t* ui);
+static lv_obj_t* bluetooth_editor(pxsys_reference_lvgl_t* ui);
+#endif
 static void build_task_switcher(pxsys_reference_lvgl_t* ui);
 static void schedule_task_switcher_refresh(pxsys_reference_lvgl_t* ui);
 static void close_task_switcher(pxsys_reference_lvgl_t* ui);
@@ -1703,6 +1741,9 @@ static bool content_back(pxsys_reference_lvgl_t* ui) {
         return true;
     }
     if (ui->active_page == REFERENCE_PAGE_BLUETOOTH) {
+#if REFERENCE_BT_SETTINGS
+        if (!bluetooth_cancel_edit(ui))
+#endif
         ui->active_page = REFERENCE_PAGE_SETTINGS;
         rebuild(ui);
         return true;
@@ -8469,7 +8510,12 @@ static void app_input_method_poll(lv_timer_t* timer) {
                      ui->wifi_password_input != NULL &&
                      lv_obj_has_state(ui->wifi_password_input, LV_STATE_FOCUSED)
                  ? ui->wifi_password_input
-                 : find_focused_textarea(lv_screen_active());
+                 : NULL;
+#if REFERENCE_BT_SETTINGS
+    if (!target && ui->active_page == REFERENCE_PAGE_BLUETOOTH)
+        target = bluetooth_editor(ui);
+#endif
+    if (!target) target = find_focused_textarea(lv_screen_active());
     /* Keypad focus moves from the editor into the on-screen keyboard. Keep
      * that editing session alive while its keys own focus, just as pointer
      * interaction leaves the editor active. */
@@ -8803,6 +8849,7 @@ static void settings_message(pxsys_reference_lvgl_t* ui, const char* message,
 #if REFERENCE_BT_SETTINGS
 typedef struct bluetooth_page {
     pxsys_bt_snapshot_t snapshot;
+    pxsys_bt_identity_t identity;
     pxsys_bt_device_t devices[PXSYS_BT_DEVICE_MAX];
     uint32_t owned_session;
     uint8_t scan_transport;
@@ -8812,7 +8859,27 @@ typedef struct bluetooth_page {
     lv_obj_t* classic;
     lv_obj_t* message;
     lv_obj_t* results;
+    lv_obj_t* adapter;
+    lv_obj_t* name;
+    lv_obj_t* visibility;
+    lv_obj_t* link;
+    lv_obj_t* editor;
+    uint32_t identity_tick;
+    uint16_t displayed_seconds;
+    uint8_t editing;
+    char draft[4 * (PXSYS_BT_NAME_MAX - 1) + 1]; /* LVGL limits code points, the adapter limits bytes. */
 } bluetooth_page_t;
+
+static lv_obj_t* bluetooth_editor(pxsys_reference_lvgl_t* ui) {
+    lv_obj_t* editor = ui->bt_page ? ui->bt_page->editor : NULL;
+    return editor && lv_obj_has_state(editor, LV_STATE_FOCUSED) ? editor : NULL;
+}
+
+static bool bluetooth_cancel_edit(pxsys_reference_lvgl_t* ui) {
+    if (!ui->bt_page || !ui->bt_page->editing) return false;
+    ui->bt_page->editing = 0;
+    return true;
+}
 
 static void bluetooth_page_close(pxsys_reference_lvgl_t* ui) {
     bluetooth_page_t* page = ui->bt_page;
@@ -8830,6 +8897,9 @@ static void bluetooth_set_label(lv_obj_t* label, const char* text) {
 }
 
 static const char* bluetooth_error(pxsys_reference_lvgl_t* ui, pxsys_status_t error) {
+    if (error == PXSYS_STATUS_TIMEOUT) return translated(ui, "bt.timeout", "Bluetooth operation timed out");
+    if (error == PXSYS_STATUS_NOT_FOUND || error == PXSYS_STATUS_UNAVAILABLE)
+        return translated(ui, "bt.gone", "Device is no longer available");
     if (error == PXSYS_STATUS_NO_MEMORY)
         return translated(ui, "bt.nomem", "Could not allocate memory");
     if (error == PXSYS_STATUS_BUSY)
@@ -8851,13 +8921,135 @@ static void bluetooth_scan_button(pxsys_reference_lvgl_t* ui, lv_obj_t* button,
         text = summary;
     }
     bluetooth_set_label(lv_obj_get_child(button, 0), text);
-    lv_obj_set_state(button, LV_STATE_DISABLED, state->scanning && !own);
+    lv_obj_set_state(button, LV_STATE_DISABLED, state->scanning ? !own :
+        (page->identity.pending || page->identity.discoverable_transports || page->identity.link_state != PXSYS_BT_LINK_IDLE));
     lv_obj_set_hidden(button, state->power != PXSYS_BT_ON || !(state->capabilities & transport));
+}
+
+static lv_obj_t* bluetooth_row_label(lv_obj_t* row, int index) {
+    return lv_obj_get_child(lv_obj_get_child(row, 1), index);
+}
+
+static void bluetooth_address(char text[18], const uint8_t* address) {
+    snprintf(text, 18, "%02X:%02X:%02X:%02X:%02X:%02X", address[0], address[1],
+             address[2], address[3], address[4], address[5]);
+}
+
+static void bluetooth_visibility(pxsys_reference_lvgl_t* ui, bool changed) {
+    bluetooth_page_t* page = ui->bt_page;
+    const pxsys_bt_identity_t* id = &page->identity;
+    if (!page->visibility || !id->discoverable_capabilities) return;
+    uint32_t elapsed = lv_tick_elaps(page->identity_tick) / 1000u;
+    unsigned seconds = elapsed < id->remaining_seconds ? id->remaining_seconds - elapsed : 0;
+    if (!changed && seconds == page->displayed_seconds) return;
+    page->displayed_seconds = seconds;
+    uint8_t transports = id->discoverable_transports ? id->discoverable_transports : id->discoverable_capabilities;
+    const char* radios = transports == PXSYS_BT_LE ? "BLE" :
+                         transports == PXSYS_BT_CLASSIC ? "Classic" : "BLE + Classic";
+    char duration[16], text[128];
+    snprintf(duration, sizeof(duration), "%u:%02u", seconds / 60u, seconds % 60u);
+    const bool allows_link = (transports & id->link_capabilities & PXSYS_BT_LE) != 0;
+    snprintf(text, sizeof(text), "%s · %s%s%s", radios,
+             id->discoverable_transports ? duration : translated(ui, "bt.window", "2 minutes"),
+             allows_link ? " · " : "", allows_link ? translated(ui, "bt.allow_link", "BLE connections allowed") : "");
+    bluetooth_set_label(bluetooth_row_label(page->visibility, 0), id->discoverable_transports ?
+        translated(ui, "bt.visible_on", "Discoverable · Tap to stop") : translated(ui, "bt.visible", "Allow nearby discovery"));
+    bluetooth_set_label(bluetooth_row_label(page->visibility, 1), id->pending ? translated(ui,"bt.pending","Applying…") : text);
+}
+
+static void bluetooth_adapter_controls(pxsys_reference_lvgl_t* ui) {
+    bluetooth_page_t* page = ui->bt_page;
+    const pxsys_bt_identity_t* id = &page->identity;
+    const bool on = page->snapshot.power == PXSYS_BT_ON;
+    lv_obj_set_hidden(lv_obj_get_parent(page->adapter), !id->generation);
+    bluetooth_set_label(bluetooth_row_label(page->name, 1), id->name);
+    lv_obj_set_state(page->name, LV_STATE_DISABLED, id->pending || !ui->bluetooth->set_name);
+    if (page->visibility) {
+        lv_obj_set_hidden(page->visibility, !on || !id->discoverable_capabilities);
+        lv_obj_set_state(page->visibility, LV_STATE_DISABLED, id->pending || (!id->discoverable_transports &&
+            (page->snapshot.scanning || id->link_state != PXSYS_BT_LINK_IDLE)));
+        bluetooth_visibility(ui, true);
+    }
+    lv_obj_set_hidden(page->link, !on || id->link_state == PXSYS_BT_LINK_IDLE);
+    if (on && id->link_state != PXSYS_BT_LINK_IDLE) {
+        char address[18], text[120];
+        bluetooth_address(address, id->peer);
+        const bool connected = id->link_state == PXSYS_BT_LINK_CONNECTED;
+        const char* state = connected ? translated(ui, "bt.connected", "Connected") :
+            id->link_state == PXSYS_BT_LINK_CONNECTING ? translated(ui, "bt.connecting", "Connecting…") :
+            translated(ui, "bt.disconnecting", "Disconnecting…");
+        const bool can_disconnect = (connected || id->link_state == PXSYS_BT_LINK_CONNECTING) &&
+                                    ui->bluetooth->disconnect && !id->pending;
+        const char* action = connected ? translated(ui, "bt.disconnect", "Disconnect") : translated(ui,"settings.cancel","Cancel");
+        snprintf(text, sizeof(text), "%s · %s%s%s", state, address, can_disconnect ? " · " : "",
+                 can_disconnect ? action : "");
+        bluetooth_set_label(lv_obj_get_child(page->link, 0), text);
+        lv_obj_set_state(page->link, LV_STATE_DISABLED, !can_disconnect);
+    }
+}
+
+static bool bluetooth_can_connect(const bluetooth_page_t* page, const pxsys_bt_device_t* device) {
+    return device->transport == PXSYS_BT_LE && device->connectable &&
+           (page->identity.link_capabilities & PXSYS_BT_LE) && page->snapshot.power == PXSYS_BT_ON &&
+           !page->snapshot.scanning && !page->identity.pending && !page->identity.discoverable_transports &&
+           page->identity.link_state == PXSYS_BT_LINK_IDLE;
+}
+
+static bool bluetooth_is_peer(const pxsys_bt_identity_t* id, const pxsys_bt_device_t* device) {
+    return id->link_state != PXSYS_BT_LINK_IDLE && device->transport == PXSYS_BT_LE &&
+           device->address_type == id->peer_type && !memcmp(device->address, id->peer, sizeof(id->peer));
+}
+
+static void bluetooth_action(lv_event_t* event);
+
+static void bluetooth_result_rows(pxsys_reference_lvgl_t* ui, unsigned count) {
+    bluetooth_page_t* page = ui->bt_page;
+    pxsys_reference_layout_t layout;
+    if (lv_obj_get_child_count(page->results) < count &&
+        pxsys_reference_layout_compute(&ui->display, &layout) != PXSYS_STATUS_OK) return;
+    while (lv_obj_get_child_count(page->results) > count)
+        lv_obj_delete(lv_obj_get_child(page->results, -1));
+    for (unsigned i = 0; i < count; ++i) {
+        const pxsys_bt_device_t* device = &page->devices[i];
+        lv_obj_t* row = lv_obj_get_child(page->results, (int32_t)i);
+        if (!row) {
+            row = make_settings_row(ui, &layout, page->results, LV_SYMBOL_BLUETOOTH, PXSYS_COLOR_ACCENT,
+                                    "", "", bluetooth_action, ui);
+            make_label(row, translated(ui, "bt.connect", "Connect"), typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
+                       color_token(ui, PXSYS_COLOR_ACCENT));
+            lv_label_set_long_mode(bluetooth_row_label(row, 0), LV_LABEL_LONG_MODE_DOTS);
+        }
+        char address[18], detail[48];
+        bluetooth_address(address, device->address);
+        if (device->rssi != INT8_MIN && device->rssi != INT8_MAX)
+            snprintf(detail, sizeof(detail), "%s · %d dBm", address, (int)device->rssi);
+        else snprintf(detail, sizeof(detail), "%s", address);
+        bluetooth_set_label(bluetooth_row_label(row, 0), device->name[0] ? device->name : translated(ui,"bt.unnamed","Unnamed device"));
+        bluetooth_set_label(bluetooth_row_label(row, 1), detail);
+        const bool connectable = ui->bluetooth->connect && bluetooth_can_connect(page, device);
+        const bool peer = bluetooth_is_peer(&page->identity, device);
+        const char* action = translated(ui, "bt.connect", "Connect");
+        if (peer) {
+            switch (page->identity.link_state) {
+            case PXSYS_BT_LINK_CONNECTING: action = translated(ui, "bt.connecting", "Connecting…"); break;
+            case PXSYS_BT_LINK_CONNECTED: action = translated(ui, "bt.connected", "Connected"); break;
+            default: action = translated(ui, "bt.disconnecting", "Disconnecting…"); break;
+            }
+        }
+        bluetooth_set_label(lv_obj_get_child(row, 2), action);
+        lv_obj_set_hidden(lv_obj_get_child(row, 2), !connectable && !peer);
+        if (connectable) pxsys_lvgl_add_flags(row, LV_OBJ_FLAG_CLICKABLE);
+        else pxsys_lvgl_remove_flags(row, LV_OBJ_FLAG_CLICKABLE);
+    }
+    lv_obj_set_hidden(lv_obj_get_parent(page->results), !count);
 }
 
 static void bluetooth_refresh(pxsys_reference_lvgl_t* ui) {
     bluetooth_page_t* page = ui->bt_page;
+    if (page->editing || page->editor) return;
     const uint32_t previous = page->snapshot.generation;
+    const uint8_t old_power = page->snapshot.power;
+    const bool was_scanning = page->snapshot.scanning;
     const pxsys_bt_provider_t* provider = ui->bluetooth;
     if (page->owned_session && provider->read_session &&
         provider->read_session(provider->context, page->owned_session, previous, &page->snapshot,
@@ -8866,7 +9058,25 @@ static void bluetooth_refresh(pxsys_reference_lvgl_t* ui) {
     if (!page->owned_session || !provider->read_session)
         provider->read(provider->context, previous, &page->snapshot, page->devices, PXSYS_BT_DEVICE_MAX);
     const pxsys_bt_snapshot_t* state = &page->snapshot;
-    if (previous && state->generation == previous) return;
+    const bool scan_changed = !previous || state->generation != previous;
+    const bool identity_changed = state->identity_generation != page->identity.generation;
+    const uint8_t previous_link = page->identity.link_state;
+    const uint8_t previous_pending = page->identity.pending;
+    const uint8_t previous_visibility = page->identity.discoverable_transports;
+    const pxsys_status_t previous_error = page->identity.last_error;
+    const uint8_t previous_capabilities = page->identity.link_capabilities;
+    if (page->adapter && identity_changed) {
+        if (!state->identity_generation || provider->read_identity(provider->context, &page->identity) != PXSYS_STATUS_OK)
+            page->identity = (pxsys_bt_identity_t){0};
+        page->identity_tick = lv_tick_get();
+        if (previous && page->identity.last_error != PXSYS_STATUS_OK && page->identity.last_error != previous_error)
+            settings_message(ui, bluetooth_error(ui, page->identity.last_error), PXSYS_TOAST_ERROR);
+    }
+    if (page->adapter && (!previous || identity_changed || old_power != state->power || was_scanning != state->scanning))
+        bluetooth_adapter_controls(ui);
+    else if (page->identity.discoverable_transports)
+        bluetooth_visibility(ui, false);
+    if (!scan_changed && !identity_changed) return;
     if (state->session && page->owned_session != state->session) page->owned_session = 0;
     const bool on = state->power == PXSYS_BT_ON;
     const bool off = state->power == PXSYS_BT_OFF;
@@ -8885,30 +9095,17 @@ static void bluetooth_refresh(pxsys_reference_lvgl_t* ui) {
     const char* status = "";
     if (state->last_error != PXSYS_STATUS_OK)
         status = bluetooth_error(ui, state->last_error);
+    else if (page->identity.last_error != PXSYS_STATUS_OK)
+        status = bluetooth_error(ui, page->identity.last_error);
     else if (state->scanning && !page->owned_session)
         status = translated(ui, "bt.scanning", "Scanning…");
     bluetooth_set_label(page->message, status);
     lv_obj_set_hidden(page->message, !*status);
     const unsigned count = on ? LV_MIN(state->count, PXSYS_BT_DEVICE_MAX) : 0;
-    while (lv_obj_get_child_count(page->results) > count)
-        lv_obj_delete(lv_obj_get_child(page->results, -1));
-    for (unsigned i = 0; i < count; ++i) {
-        const pxsys_bt_device_t* device = &page->devices[i];
-        lv_obj_t* label = lv_obj_get_child(page->results, (int32_t)i);
-        if (!label) {
-            label = make_label(page->results, "", typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
-                               color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
-            lv_obj_set_width(label, LV_PCT(100));
-            lv_obj_set_style_pad_all(label, ui_px(ui, 8), 0);
-        }
-        char text[96];
-        const uint8_t* a = device->address;
-        snprintf(text, sizeof(text), "%.*s%s%02X:%02X:%02X:%02X:%02X:%02X",
-                 (int)sizeof(device->name), device->name, *device->name ? "\n" : "",
-                 a[0], a[1], a[2], a[3], a[4], a[5]);
-        bluetooth_set_label(label, text);
-    }
-    lv_obj_set_hidden(page->results, !count);
+    if (scan_changed || previous_link != page->identity.link_state || previous_pending != page->identity.pending ||
+        previous_visibility != page->identity.discoverable_transports || previous_capabilities != page->identity.link_capabilities ||
+        (identity_changed && page->identity.link_state != PXSYS_BT_LINK_IDLE))
+        bluetooth_result_rows(ui, count);
 }
 
 static void bluetooth_poll(lv_timer_t* timer) {
@@ -8927,6 +9124,23 @@ static void bluetooth_action(lv_event_t* event) {
     if (button == page->power) {
         status = pxsys_system_status_service_set_toggle(pxsys_standard_system_status(ui->system),
             PXSYS_TOGGLE_BLUETOOTH, page->snapshot.power == PXSYS_BT_OFF);
+    } else if (button == page->name && ui->bluetooth->set_name) {
+        if (page->identity.pending) return;
+        snprintf(page->draft, sizeof(page->draft), "%s", page->identity.name);
+        page->editing = 1;
+        rebuild(ui);
+        return;
+    } else if (button == page->visibility && ui->bluetooth->set_discoverable) {
+        const uint8_t transports = page->identity.discoverable_transports ? 0 : page->identity.discoverable_capabilities;
+        status = ui->bluetooth->set_discoverable(ui->bluetooth->context, transports, transports ? PXSYS_BT_DISCOVERABLE_SECONDS : 0);
+    } else if (button == page->link && ui->bluetooth->disconnect) {
+        status = ui->bluetooth->disconnect(ui->bluetooth->context);
+    } else if (lv_obj_get_parent(button) == page->results) {
+        const uint32_t i = lv_obj_get_index(button);
+        if (i >= page->snapshot.count || i >= PXSYS_BT_DEVICE_MAX || !ui->bluetooth->connect ||
+            !bluetooth_can_connect(page, &page->devices[i])) return;
+        const pxsys_bt_device_t* peer = &page->devices[i];
+        status = ui->bluetooth->connect(ui->bluetooth->context, peer->address, peer->address_type);
     } else if (page->snapshot.scanning) {
         if (!page->owned_session ||
             button != (page->scan_transport == PXSYS_BT_LE ? page->le : page->classic))
@@ -8947,6 +9161,26 @@ static void bluetooth_action(lv_event_t* event) {
     if (ui->bt_page) bluetooth_refresh(ui);
 }
 
+static void bluetooth_save_name(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    bluetooth_page_t* page = ui->bt_page;
+    if (!page || !page->editing || !page->editor || !ui->bluetooth->set_name) return;
+    const char* name = lv_textarea_get_text(page->editor);
+    const pxsys_string_t value = pxsys_string_from_cstr(name);
+    if (!pxsys_display_text_validate(value, PXSYS_BT_NAME_MAX - 1) || strspn(name, " ") == value.size) {
+        settings_message(ui, translated(ui,"bt.name.invalid","Enter a name of 1–29 UTF-8 bytes"), PXSYS_TOAST_ERROR);
+        return;
+    }
+    pxsys_status_t result = ui->bluetooth->set_name(ui->bluetooth->context, name);
+    if (result != PXSYS_STATUS_OK && result != PXSYS_STATUS_PENDING) {
+        settings_message(ui, bluetooth_error(ui, result), PXSYS_TOAST_ERROR);
+        return;
+    }
+    page->editing = 0;
+    /* Finish the IME key event before destroying its target. */
+    (void)lv_async_call(rebuild_async, ui);
+}
+
 static void build_bluetooth_page(pxsys_reference_lvgl_t* ui,
                                  const pxsys_reference_layout_t* layout) {
     page_content_init(ui, layout);
@@ -8965,16 +9199,43 @@ static void build_bluetooth_page(pxsys_reference_lvgl_t* ui,
             return;
         }
     }
+    if (page->editing) {
+        page->editor = lv_textarea_create(ui->content);
+        style_settings_text_field(ui, page->editor);
+        lv_textarea_set_one_line(page->editor, true);
+        lv_textarea_set_max_length(page->editor, PXSYS_BT_NAME_MAX - 1);
+        lv_textarea_set_text(page->editor, page->draft);
+        lv_obj_add_event_cb(page->editor, bluetooth_save_name, LV_EVENT_READY, ui);
+        lv_obj_add_state(page->editor, LV_STATE_FOCUSED);
+        ui->key_text_activation = page->editor; /* Entering the rename screen explicitly activates text input. */
+        if (ui->app_ime_timer) lv_timer_ready(ui->app_ime_timer);
+        make_page_button(ui, ui->content, translated(ui,"settings.confirm","Confirm"),
+                         PXA_LVGL_ACTION_PRIMARY, bluetooth_save_name, ui);
+        return;
+    }
     page->snapshot.generation = 0; /* New widgets need the current devices. */
     page->power = make_page_button(ui, ui->content, "", PXA_LVGL_ACTION_PRIMARY, bluetooth_action, ui);
     navigation_tag_focus(page->power, "bt.power");
+    if (ui->bluetooth->read_identity) {
+        page->link = make_page_button(ui, ui->content, "", PXA_LVGL_ACTION_SECONDARY, bluetooth_action, ui);
+        navigation_tag_focus(page->link, "bt.link");
+    }
     page->le = make_page_button(ui, ui->content, "",
         PXA_LVGL_ACTION_SECONDARY, bluetooth_action, ui);
     page->classic = make_page_button(ui, ui->content, "",
         PXA_LVGL_ACTION_SECONDARY, bluetooth_action, ui);
     page->message = make_label(ui->content, "", typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
                                color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
-    page->results = make_settings_section(ui, ui->content, NULL);
+    page->results = make_settings_section(ui, ui->content, translated(ui, "bt.nearby", "Nearby devices"));
+    if (ui->bluetooth->read_identity) {
+        page->adapter = make_settings_section(ui, ui->content, translated(ui, "bt.adapter", "This device"));
+        page->name = make_settings_row(ui, layout, page->adapter, LV_SYMBOL_EDIT, PXSYS_COLOR_ACCENT,
+            translated(ui, "bt.name", "Device name"), "", ui->bluetooth->set_name ? bluetooth_action : NULL, ui);
+        if (ui->bluetooth->set_name) add_settings_chevron(ui, page->name);
+        if (ui->bluetooth->set_discoverable)
+            page->visibility = make_settings_row(ui, layout, page->adapter, LV_SYMBOL_EYE_OPEN, PXSYS_COLOR_ACCENT,
+                translated(ui, "bt.visible", "Allow nearby discovery"), "", bluetooth_action, ui);
+    }
     bluetooth_refresh(ui);
 }
 #endif
@@ -10322,6 +10583,12 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
 #endif
     }
 #if REFERENCE_BT_SETTINGS
+    if (ui->bt_page && ui->bt_page->editor) {
+        if (ui->bt_page->editing)
+            snprintf(ui->bt_page->draft, sizeof(ui->bt_page->draft), "%s", lv_textarea_get_text(ui->bt_page->editor));
+        if (ui->app_ime_target == ui->bt_page->editor) app_input_method_close(ui);
+        ui->bt_page->editor = NULL;
+    }
     if (ui->bt_page && (ui->active_page != REFERENCE_PAGE_BLUETOOTH || !ui->content_active))
         bluetooth_page_close(ui);
 #endif
@@ -10500,6 +10767,12 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
             } else if (ui->active_page == REFERENCE_PAGE_BLUETOOTH) {
                 title_key = "control.bluetooth";
                 title_default = "Bluetooth";
+#if REFERENCE_BT_SETTINGS
+                if (ui->bt_page && ui->bt_page->editing) {
+                    title_key = "bt.name";
+                    title_default = "Device name";
+                }
+#endif
             } else if (ui->active_page == REFERENCE_PAGE_WIFI) {
                 title_key = "settings.wifi";
                 title_default = "Wi-Fi";

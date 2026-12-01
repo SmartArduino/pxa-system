@@ -99,6 +99,10 @@ typedef struct {
     uint8_t theme_seen;
     uint8_t status_seen;
     pxsys_bt_snapshot_t bluetooth;
+    pxsys_bt_identity_t bt_identity;
+    uint32_t bt_visibility_started, bt_link_started;
+    uint16_t bt_visibility_seconds;
+    bool bt_name_loaded;
     uint8_t bt_scan_transport;
     uint32_t bt_scan_started, bt_cache_session;
     uint8_t scheme;
@@ -869,6 +873,11 @@ static bool simulator_memory_info(void* context, uint64_t* available_bytes,
 }
 
 /* A deterministic discovery fixture. The desktop never opens a host adapter. */
+static void simulator_bluetooth_identity_changed(simulator_preferences_t* prefs) {
+    if (!++prefs->bluetooth.identity_generation) ++prefs->bluetooth.identity_generation;
+    prefs->bt_identity.generation = prefs->bluetooth.identity_generation;
+}
+
 static void simulator_bluetooth_advance(simulator_preferences_t* prefs) {
     pxsys_bt_snapshot_t* state = &prefs->bluetooth;
     if (state->scanning && lv_tick_elaps(prefs->bt_scan_started) >= 800) {
@@ -877,6 +886,16 @@ static void simulator_bluetooth_advance(simulator_preferences_t* prefs) {
         state->session = 0;
         ++state->generation;
     }
+    pxsys_bt_identity_t* id = &prefs->bt_identity;
+    if (id->discoverable_transports && lv_tick_elaps(prefs->bt_visibility_started) >= prefs->bt_visibility_seconds * 1000u) {
+        id->discoverable_transports = 0;
+        simulator_bluetooth_identity_changed(prefs);
+    }
+    if ((id->link_state == PXSYS_BT_LINK_CONNECTING || id->link_state == PXSYS_BT_LINK_DISCONNECTING) &&
+        lv_tick_elaps(prefs->bt_link_started) >= 600) {
+        id->link_state = id->link_state == PXSYS_BT_LINK_CONNECTING ? PXSYS_BT_LINK_CONNECTED : PXSYS_BT_LINK_IDLE;
+        simulator_bluetooth_identity_changed(prefs);
+    }
 }
 
 static void simulator_bluetooth_read(void* context, uint32_t previous,
@@ -884,8 +903,8 @@ static void simulator_bluetooth_read(void* context, uint32_t previous,
     simulator_preferences_t* prefs = context;
     pxsys_bt_snapshot_t* state = &prefs->bluetooth;
     static const pxsys_bt_device_t fixtures[] = {
-        {{0x02,0,0,0,0,1}, 0, PXSYS_BT_LE, -48, "PXA BLE sensor"},
-        {{0x02,0,0,0,0,2}, 0, PXSYS_BT_CLASSIC, -62, "PXA Classic controller"},
+        {{0x02,0,0,0,0,1}, 0, PXSYS_BT_LE, -48, "PXA BLE sensor", 1},
+        {{0x02,0,0,0,0,2}, 0, PXSYS_BT_CLASSIC, -62, "PXA Classic controller", 0},
     };
     simulator_bluetooth_advance(prefs);
     *out = *state;
@@ -909,7 +928,8 @@ static pxsys_status_t simulator_bluetooth_start(void* context, uint8_t transport
         return PXSYS_STATUS_INVALID_ARGUMENT;
     simulator_bluetooth_advance(prefs);
     if (state->power != PXSYS_BT_ON) return PXSYS_STATUS_BAD_STATE;
-    if (state->scanning) return PXSYS_STATUS_BUSY;
+    if (state->scanning || prefs->bt_identity.discoverable_transports || prefs->bt_identity.link_state != PXSYS_BT_LINK_IDLE)
+        return PXSYS_STATUS_BUSY;
     prefs->bt_scan_transport = transport;
     prefs->bt_scan_started = lv_tick_get();
     state->scanning = 1;
@@ -944,9 +964,97 @@ static pxsys_status_t simulator_bluetooth_power(void* context, pxsys_toggle_cont
         prefs->bluetooth.power = enabled ? PXSYS_BT_ON : PXSYS_BT_OFF;
         prefs->bluetooth.scanning = prefs->bluetooth.count = 0;
         prefs->bt_cache_session = prefs->bluetooth.session = 0;
+        prefs->bt_identity.discoverable_transports = 0;
+        prefs->bt_identity.link_state = PXSYS_BT_LINK_IDLE;
+        simulator_bluetooth_identity_changed(prefs);
         ++prefs->bluetooth.generation;
     }
     return pxsys_system_status_service_update(service, &status);
+}
+
+static pxsys_status_t simulator_bluetooth_identity(void* ctx, pxsys_bt_identity_t* out) {
+    simulator_preferences_t* prefs = ctx;
+    if (!prefs->bt_name_loaded) {
+        char path[sizeof(prefs->path) + sizeof(".bluetooth")];
+        snprintf(path, sizeof(path), "%s.bluetooth", prefs->path);
+        FILE* file = *prefs->path ? fopen(path, "rb") : NULL;
+        if (file) {
+            char name[PXSYS_BT_NAME_MAX];
+            size_t n = fread(name, 1, sizeof(name), file);
+            if (!ferror(file) && pxsys_display_text_validate(pxsys_string(name, n), sizeof(name) - 1)) {
+                name[n] = 0;
+                memcpy(prefs->bt_identity.name, name, n + 1);
+            }
+            fclose(file);
+        }
+        prefs->bt_name_loaded = true;
+    }
+    simulator_bluetooth_advance(prefs);
+    *out = prefs->bt_identity;
+    out->remaining_seconds = out->discoverable_transports ?
+        prefs->bt_visibility_seconds - lv_tick_elaps(prefs->bt_visibility_started) / 1000u : 0;
+    return PXSYS_STATUS_OK;
+}
+
+static pxsys_status_t simulator_bluetooth_name(void* ctx, const char* name) {
+    simulator_preferences_t* prefs = ctx;
+    pxsys_string_t text = pxsys_string_from_cstr(name);
+    if (!pxsys_display_text_validate(text, PXSYS_BT_NAME_MAX - 1) || strspn(name, " ") == text.size)
+        return PXSYS_STATUS_INVALID_ARGUMENT;
+    if (!strcmp(name, prefs->bt_identity.name)) return PXSYS_STATUS_OK;
+    char path[sizeof(prefs->path) + sizeof(".bluetooth")], temp[sizeof(path) + 4];
+    snprintf(path, sizeof(path), "%s.bluetooth", prefs->path);
+    snprintf(temp, sizeof(temp), "%s.tmp", path);
+    FILE* file = *prefs->path ? fopen(temp, "wb") : NULL;
+    if (!file) return PXSYS_STATUS_UNAVAILABLE;
+    const bool written = fwrite(name, 1, text.size, file) == text.size;
+    if (fclose(file) != 0 || !written || rename(temp, path) != 0) {
+        (void)unlink(temp);
+        return PXSYS_STATUS_UNAVAILABLE;
+    }
+    prefs->bt_name_loaded = true;
+    memcpy(prefs->bt_identity.name, name, text.size + 1);
+    simulator_bluetooth_identity_changed(prefs);
+    return PXSYS_STATUS_OK;
+}
+
+static pxsys_status_t simulator_bluetooth_visibility(void* ctx, uint8_t transports, uint16_t seconds) {
+    simulator_preferences_t* prefs = ctx;
+    if (prefs->bluetooth.power != PXSYS_BT_ON) return PXSYS_STATUS_BAD_STATE;
+    if ((transports & ~prefs->bt_identity.discoverable_capabilities) || (!transports != !seconds) ||
+        seconds > PXSYS_BT_DISCOVERABLE_SECONDS) return PXSYS_STATUS_INVALID_ARGUMENT;
+    if (transports && (prefs->bluetooth.scanning || prefs->bt_identity.link_state != PXSYS_BT_LINK_IDLE)) return PXSYS_STATUS_BUSY;
+    prefs->bt_visibility_started = lv_tick_get();
+    prefs->bt_visibility_seconds = seconds;
+    prefs->bt_identity.discoverable_transports = transports;
+    simulator_bluetooth_identity_changed(prefs);
+    return PXSYS_STATUS_OK;
+}
+
+static pxsys_status_t simulator_bluetooth_connect(void* ctx, const uint8_t address[6], uint8_t type) {
+    simulator_preferences_t* prefs = ctx;
+    const uint8_t fixture_peer[6] = {2, 0, 0, 0, 0, 1};
+    if (prefs->bluetooth.power != PXSYS_BT_ON || prefs->bt_identity.link_state != PXSYS_BT_LINK_IDLE)
+        return PXSYS_STATUS_BAD_STATE;
+    if (prefs->bt_identity.discoverable_transports || prefs->bluetooth.scanning) return PXSYS_STATUS_BUSY;
+    if (!address || type || prefs->bt_scan_transport != PXSYS_BT_LE || !prefs->bluetooth.count ||
+        memcmp(fixture_peer, address, sizeof(fixture_peer))) return PXSYS_STATUS_NOT_FOUND;
+    memcpy(prefs->bt_identity.peer, address, sizeof(fixture_peer));
+    prefs->bt_identity.peer_type = type;
+    prefs->bt_identity.link_state = PXSYS_BT_LINK_CONNECTING;
+    prefs->bt_link_started = lv_tick_get();
+    simulator_bluetooth_identity_changed(prefs);
+    return PXSYS_STATUS_PENDING;
+}
+
+static pxsys_status_t simulator_bluetooth_disconnect(void* ctx) {
+    simulator_preferences_t* prefs = ctx;
+    if (prefs->bt_identity.link_state != PXSYS_BT_LINK_CONNECTED && prefs->bt_identity.link_state != PXSYS_BT_LINK_CONNECTING)
+        return PXSYS_STATUS_BAD_STATE;
+    prefs->bt_identity.link_state = PXSYS_BT_LINK_DISCONNECTING;
+    prefs->bt_link_started = lv_tick_get();
+    simulator_bluetooth_identity_changed(prefs);
+    return PXSYS_STATUS_PENDING;
 }
 
 static size_t simulator_wifi_scan(void* context,
@@ -1934,8 +2042,13 @@ static int run_simulator(const simulator_options_t* options) {
     simulator_preferences_t preferences = {0};
     preferences.bluetooth.generation = 1;
     preferences.bluetooth.capabilities = PXSYS_BT_LE | PXSYS_BT_CLASSIC;
+    preferences.bt_identity = (pxsys_bt_identity_t){.name = "PXA Simulator", .link_capabilities = PXSYS_BT_LE,
+        .discoverable_capabilities = PXSYS_BT_LE | PXSYS_BT_CLASSIC};
+    simulator_bluetooth_identity_changed(&preferences);
     const pxsys_bt_provider_t bluetooth = {
         &preferences, simulator_bluetooth_read, simulator_bluetooth_start, simulator_bluetooth_stop, simulator_bluetooth_read_session,
+        simulator_bluetooth_identity, simulator_bluetooth_name, simulator_bluetooth_visibility,
+        simulator_bluetooth_connect, simulator_bluetooth_disconnect,
     };
     pxsys_reference_lvgl_config_t ui_config;
     pxsys_reference_lvgl_t* ui = NULL;
