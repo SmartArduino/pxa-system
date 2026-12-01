@@ -536,18 +536,26 @@ static pxa_status_t load_seekable_artifact(
         status = PXA_STATUS_RESOURCE_LIMIT;
         goto close_reader;
     }
-    status = pxa_wamr_read_exact(&reader, 0, header, sizeof(header));
-    if (status != PXA_STATUS_OK) goto close_reader;
-    if (kind == PXA_ARTIFACT_AOT && get_package_type(header, sizeof(header)) == Wasm_Module_AoT) {
-        status = pxa_wamr_read_aot(&reader, header, &slot->module, &buffered,
-            (slot->package_component->flags & PXA_PACKAGE_COMPONENT_FLAG_PINNED_MEMORY) != 0,
-            engine->host_managed_heap_size, error, error_size);
+    if (reader.size < sizeof(header)) {
+        status = PXA_STATUS_IO_ERROR;
+        goto close_reader;
+    }
+    /* Probe only AOT streams. Buffered modules can read the file once. */
+    const size_t prefix = kind == PXA_ARTIFACT_AOT ? sizeof(header) : 0;
+    if (prefix) {
+        status = pxa_wamr_read_exact(&reader, 0, header, prefix);
+        if (status != PXA_STATUS_OK) goto close_reader;
+        if (get_package_type(header, sizeof(header)) == Wasm_Module_AoT) {
+            status = pxa_wamr_read_aot(&reader, header, &slot->module, &buffered,
+                (slot->package_component->flags & PXA_PACKAGE_COMPONENT_FLAG_PINNED_MEMORY) != 0,
+                engine->host_managed_heap_size, error, error_size);
 #if defined(ESP_PLATFORM)
-        if (status == PXA_STATUS_OK && slot->module)
-            ESP_LOGI(PXA_WAMR_LOG_TAG, "AOT streamed: file=%u source_buffer=0%s",
-                     (unsigned)reader.size, streaming_only ? " fast_source" : "");
+            if (status == PXA_STATUS_OK && slot->module)
+                ESP_LOGI(PXA_WAMR_LOG_TAG, "AOT streamed: file=%u source_buffer=0%s",
+                         (unsigned)reader.size, streaming_only ? " fast_source" : "");
 #endif
-        if (status != PXA_STATUS_OK || !buffered) goto close_reader;
+            if (status != PXA_STATUS_OK || !buffered) goto close_reader;
+        }
     }
     if (streaming_only) {
         status = PXA_STATUS_UNSUPPORTED;
@@ -567,7 +575,9 @@ static pxa_status_t load_seekable_artifact(
         status = PXA_STATUS_RESOURCE_LIMIT;
         goto close_reader;
     }
-    status = pxa_wamr_read_exact(&reader, 0, slot->module_bytes, (size_t)reader.size);
+    if (prefix) memcpy(slot->module_bytes, header, prefix);
+    status = pxa_wamr_read_exact(&reader, prefix, slot->module_bytes + prefix,
+                                 (size_t)reader.size - prefix);
     if (status == PXA_STATUS_OK) slot->module_size = (size_t)reader.size;
 close_reader:
     reader.close(reader.context);

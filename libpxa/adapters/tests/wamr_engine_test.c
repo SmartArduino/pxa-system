@@ -431,6 +431,8 @@ check_rejected_import(const char *label, const char *guest_path,
 
 static pxa_wamr_artifact_reader_t file_reader;
 static unsigned reader_opens, reader_closes;
+static int reader_is_wasm;
+static uint64_t reader_position;
 static void close_reader(void *context) {
     (void)context; CHECK(reader_opens == reader_closes + 1);
     file_reader.close(file_reader.context); ++reader_closes;
@@ -438,15 +440,21 @@ static void close_reader(void *context) {
 static pxa_status_t read_reader(void *context, uint64_t offset, uint8_t *output,
                                 size_t capacity, size_t *size) {
     (void)context; CHECK(capacity <= 16384);
+    if (reader_is_wasm) CHECK(offset == reader_position);
     /* Simulate a seekable SD/VFS driver that returns short reads. */
     if (capacity > 127) capacity = 127;
-    return file_reader.read_at(file_reader.context, offset, output, capacity, size);
+    pxa_status_t status = file_reader.read_at(file_reader.context, offset, output, capacity, size);
+    if (status == PXA_STATUS_OK && reader_is_wasm) reader_position += *size;
+    return status;
 }
 static pxa_status_t open_reader(void *context, pxa_bytes_t path,
                                 pxa_wamr_artifact_reader_t *output) {
     CHECK(reader_opens == reader_closes);
     pxa_status_t status = pxa_wamr_open_artifact_file(context, path, &file_reader);
     if (status != PXA_STATUS_OK) return status;
+    reader_is_wasm = path.size >= 5 &&
+        memcmp(path.data + path.size - 5, ".wasm", 5) == 0;
+    reader_position = 0;
     ++reader_opens; *output = file_reader;
     output->context = NULL; output->read_at = read_reader; output->close = close_reader;
     return PXA_STATUS_OK;
