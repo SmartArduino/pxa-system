@@ -520,6 +520,7 @@ static void check_storage_mount(fixture_t* f) {
     assert(ui->file_entries == NULL);
     click(control(ui->content, settings_action_clicked, PXSYS_ROLE_FILE_MANAGER));
     assert(ui->content_owner == REFERENCE_PAGE_FILE_MANAGER);
+    assert(header_back(ui) != NULL);
     assert(!strcmp(lv_label_get_text(ui->title),
         translated(ui, "app.system-file-manager.name", "File Manager")));
     settle(ui);
@@ -551,12 +552,15 @@ static void check_storage_mount(fixture_t* f) {
     }
     click(tile);
     assert(ui->content_owner == REFERENCE_PAGE_FILE_MANAGER);
+    assert(control(navigation_page_root(ui), back_clicked, NULL) == NULL);
     assert(!strcmp(ui->file_path, "/sdcard") && ui->file_entry_count == 1);
 
     click(control(ui->content, file_manager_up_clicked, NULL));
     assert(ui->file_path[0] == '\0' && ui->file_entries[0].is_mount);
-    click(header_back(ui));
-    assert(ui->file_entries == NULL);
+    assert(control(navigation_page_root(ui), back_clicked, NULL) == NULL);
+    assert(control(navigation_page_root(ui), file_new_folder_clicked, NULL) != NULL);
+    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
+    assert(ui->active_page == REFERENCE_PAGE_HOME && ui->file_entries == NULL);
 
     assert(open_role(ui, PXSYS_ROLE_SETTINGS) == PXSYS_STATUS_OK);
     click(control(ui->content, settings_action_clicked, PXSYS_ROLE_FILE_MANAGER));

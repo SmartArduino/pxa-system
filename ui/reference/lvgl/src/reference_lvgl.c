@@ -9667,6 +9667,17 @@ static void build_file_manager(pxsys_reference_lvgl_t* ui,
 
 #endif /* PXSYS_REFERENCE_UI_BUILTIN_SETTINGS */
 
+static bool page_has_header_back(pxsys_reference_lvgl_t* ui) {
+    if (ui->active_page != REFERENCE_PAGE_FILE_MANAGER) return true;
+    pxsys_instance_ref_t previous;
+    pxsys_instance_snapshot_t snapshot = {.struct_size = sizeof(snapshot)};
+    return pxsys_task_manager_task(pxsys_standard_system_tasks(ui->system),
+                                  1, &previous, &snapshot) == PXSYS_STATUS_OK &&
+        snapshot.app != NULL &&
+        pxsys_app_identity_equal(&snapshot.app->identity,
+                                 &ui->identities[REFERENCE_PAGE_SETTINGS]);
+}
+
 static void rebuild(pxsys_reference_lvgl_t* ui) {
     pxsys_reference_layout_t layout;
     lv_obj_t* navigation;
@@ -9935,9 +9946,11 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
                 lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START,
                                       LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
                 lv_obj_set_style_pad_column(header, ui_px(ui, 10), 0);
-                lv_obj_t* back = make_settings_header_button(
-                    ui, header, LV_SYMBOL_LEFT, 0xF053, back_clicked);
-                navigation_tag_focus(back, "navigation.back");
+                if (page_has_header_back(ui)) {
+                    lv_obj_t* back = make_settings_header_button(
+                        ui, header, LV_SYMBOL_LEFT, 0xF053, back_clicked);
+                    navigation_tag_focus(back, "navigation.back");
+                }
                 title_parent = header;
             }
             ui->title = make_label(title_parent,
