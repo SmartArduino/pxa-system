@@ -12,6 +12,8 @@ typedef struct {
     pxsys_reference_lvgl_t* ui;
     lv_indev_t* device;
     lv_group_t* group;
+    lv_point_t pointer;
+    lv_indev_state_t pointer_state;
     unsigned order[TEST_APP_ITEMS];
     size_t app_count;
     unsigned app_list_calls;
@@ -44,8 +46,9 @@ static void flush(lv_display_t* display, const lv_area_t* area, uint8_t* pixels)
     lv_display_flush_ready(display);
 }
 static void read_device(lv_indev_t* device, lv_indev_data_t* data) {
-    (void)device;
-    data->state = LV_INDEV_STATE_RELEASED;
+    const fixture_t* f = lv_indev_get_user_data(device);
+    data->point = f->pointer;
+    data->state = f->pointer_state;
 }
 static void settle(pxsys_reference_lvgl_t* ui) {
     lv_tick_inc(400);
@@ -212,6 +215,21 @@ static void click(lv_obj_t* object) {
     assert(object != NULL);
     lv_obj_send_event(object, LV_EVENT_CLICKED, NULL);
 }
+static void tap_app_row(fixture_t* f, lv_obj_t* row) {
+    if (f->group != NULL) {
+        click(row);
+        return;
+    }
+    lv_area_t area, viewport;
+    lv_obj_get_coords(row, &area);
+    lv_obj_get_coords(f->ui->content, &viewport);
+    assert(lv_area_intersect(&area, &area, &viewport));
+    f->pointer = (lv_point_t){(area.x1 + area.x2) / 2, (area.y1 + area.y2) / 2};
+    f->pointer_state = LV_INDEV_STATE_PRESSED;
+    lv_indev_read(f->device);
+    f->pointer_state = LV_INDEV_STATE_RELEASED;
+    lv_indev_read(f->device);
+}
 static lv_obj_t* performance_toggle(lv_obj_t* root, const performance_control_t* control) {
     for (uint32_t i = 0; i < lv_obj_get_event_count(root); ++i) {
         lv_event_dsc_t* event = lv_obj_get_event_dsc(root, i);
@@ -249,6 +267,7 @@ static void create(fixture_t* f, lv_display_t* display, bool animations, lv_inde
     f->device = lv_indev_create();
     lv_indev_set_display(f->device, display);
     lv_indev_set_type(f->device, type);
+    lv_indev_set_user_data(f->device, f);
     lv_indev_set_read_cb(f->device, read_device);
     if (type != LV_INDEV_TYPE_POINTER) {
         f->group = lv_group_create();
@@ -756,6 +775,7 @@ static void check_file_view(fixture_t* f) {
 static void check_dynamic_apps(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     assert(open_role(ui, PXSYS_ROLE_APP_MANAGER) == PXSYS_STATUS_OK);
+    if (f->group == NULL) scroll_to(f, NULL, 137);
     lv_obj_t* row = app_row(ui, ui->content, "test.app-08");
     assert(row != NULL);
     int32_t saved_y = scroll_to(f, row, 137);
@@ -765,16 +785,23 @@ static void check_dynamic_apps(fixture_t* f) {
     f->order[0] = moved;
     pxsys_reference_lvgl_refresh_apps(ui);
     assert(lv_obj_get_scroll_y(ui->content) == saved_y);
+    if (f->group == NULL) lv_obj_scroll_to_y(ui->content, 0, LV_ANIM_OFF);
     row = app_row(ui, ui->content, "test.app-08");
-    assert(row != NULL && navigation_object_key(ui->content, row) == key);
-    if (f->group != NULL) assert(lv_group_get_focused(f->group) == row);
+    assert(row != NULL);
+    if (f->group != NULL) {
+        assert(navigation_object_key(ui->content, row) == key);
+        assert(lv_group_get_focused(f->group) == row);
+    } else {
+        lv_obj_scroll_to_y(ui->content, saved_y, LV_ANIM_OFF);
+    }
     /* Remove the focused identity and shrink the list below the saved viewport. */
     memmove(&f->order[0], &f->order[1], (TEST_ITEMS - 1) * sizeof(f->order[0]));
     f->app_count = 1;
     pxsys_reference_lvgl_refresh_apps(ui);
     settle(ui);
     assert(app_row(ui, ui->content, "test.app-08") == NULL);
-    assert(navigation_find_focus(ui->content, ui->content, key) == NULL);
+    if (f->group != NULL)
+        assert(navigation_find_focus(ui->content, ui->content, key) == NULL);
     const int32_t scroll_y = lv_obj_get_scroll_y(ui->content);
     /* LVGL reports a negative bottom distance when all content fits. */
     const int32_t max_scroll_y = LV_MAX(0, scroll_y + lv_obj_get_scroll_bottom(ui->content));
@@ -832,7 +859,9 @@ static void check_large_app_list(fixture_t* f) {
     ui->app_icon_context = f;
     assert(open_role(ui, PXSYS_ROLE_APP_MANAGER) == PXSYS_STATUS_OK);
     assert(ui->managed_app_count == TEST_APP_ITEMS);
-    assert(lv_obj_get_child_count(ui->managed_app_rows) == TEST_APP_ITEMS);
+    const uint32_t rows = lv_obj_get_child_count(ui->managed_app_rows);
+    if (f->group != NULL) assert(rows == TEST_APP_ITEMS);
+    else assert(rows < TEST_APP_ITEMS / 4);
     assert(f->loaded_icons == 0);
     assert(lv_timer_get_paused(ui->managed_icon_timer));
     lv_refr_now(lv_obj_get_display(ui->content));
@@ -852,13 +881,17 @@ static void check_large_app_list(fixture_t* f) {
                                                       &max_icon_damage_width) == 1);
     assert(max_icon_damage_width > 0 && max_icon_damage_width < lv_obj_get_width(first));
     for (unsigned i = 0; i < 8; ++i) settle(ui);
-    lv_obj_t* last = app_row(ui, ui->content, "test.app-79");
-    assert(last != NULL);
     assert(lv_obj_get_child_count(first) == 1);
-    assert(lv_obj_get_child_count(last) == 0);
+    lv_obj_t* last = app_row(ui, ui->content, "test.app-79");
+    if (f->group != NULL) assert(last != NULL && lv_obj_get_child_count(last) == 0);
+    else assert(last == NULL);
     lv_obj_scroll_to_y(ui->content, lv_obj_get_scroll_bottom(ui->content), LV_ANIM_OFF);
     for (unsigned i = 0; i < 8; ++i) settle(ui);
-    assert(lv_obj_get_child_count(first) == 0);
+    assert(lv_obj_get_child_count(ui->managed_app_rows) == rows);
+    if (f->group != NULL) assert(lv_obj_get_child_count(first) == 0);
+    else assert(app_row(ui, ui->content, "test.app-00") == NULL);
+    last = app_row(ui, ui->content, "test.app-79");
+    assert(last != NULL);
     assert(lv_obj_get_child_count(last) == 1);
     assert(f->loaded_icons == 2);
     const managed_app_icon_t* last_icon =
@@ -867,9 +900,19 @@ static void check_large_app_list(fixture_t* f) {
     /* A downscaled icon can release its original source before the row is evicted. */
     const bool last_icon_rasterized = last_icon->icon.source != &launcher_gear_image;
     assert(f->released_icons == (last_icon_rasterized ? 2u : 1u));
-    click(last);
+    tap_app_row(f, last);
     assert(ui->app_dialog != NULL && strcmp(ui->pending_identity, "test.app-79") == 0);
     page_close_dialogs(ui);
+    if (f->group == NULL) {
+        lv_obj_scroll_to_y(ui->content, 0, LV_ANIM_OFF);
+        for (unsigned i = 0; i < 8; ++i) settle(ui);
+        first = app_row(ui, ui->content, "test.app-00");
+        assert(first != NULL && lv_obj_get_child_count(first) == 1);
+        assert(app_row(ui, ui->content, "test.app-79") == NULL);
+        tap_app_row(f, first);
+        assert(ui->app_dialog != NULL && strcmp(ui->pending_identity, "test.app-00") == 0);
+        page_close_dialogs(ui);
+    }
     click(header_back(ui));
     assert(f->released_icons == f->loaded_icons);
     assert(ui->managed_apps == NULL && ui->managed_icon_timer == NULL);
@@ -1144,7 +1187,7 @@ int main(void) {
             if (i == 0) check_storage_mount(&f);
             if (i == 0 && mode == 0) check_file_view(&f);
             check_dynamic_apps(&f);
-            if (i == 0 && mode == 0) check_large_app_list(&f);
+            if (i == 0 && mode != 1) check_large_app_list(&f);
             check_app_identity_display(&f);
             check_developer_options(&f);
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS

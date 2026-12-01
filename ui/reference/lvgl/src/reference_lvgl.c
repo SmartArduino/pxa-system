@@ -909,6 +909,8 @@ struct pxsys_reference_lvgl {
     size_t managed_app_count;
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     lv_obj_t* managed_app_rows;
+    size_t managed_row_count;
+    size_t managed_first_row;
     lv_timer_t* managed_icon_timer;
     managed_app_icon_t* managed_icons;
     size_t managed_icon_capacity;
@@ -9216,9 +9218,51 @@ static void release_managed_app_view(pxsys_reference_lvgl_t* ui) {
         lv_style_reset(&ui->managed_pressed_style);
         ui->managed_app_rows = NULL;
     }
+    ui->managed_row_count = 0;
+    ui->managed_first_row = 0;
+}
+
+static size_t managed_app_visible_first(const pxsys_reference_lvgl_t* ui,
+                                        size_t* end) {
+    lv_area_t viewport, section;
+    lv_obj_get_coords(ui->content, &viewport);
+    lv_obj_get_content_coords(ui->managed_app_rows, &section);
+    const int32_t height = ui->managed_row_height;
+    if (end != NULL)
+        *end = LV_MIN(ui->managed_app_count,
+            (size_t)LV_MAX(0, viewport.y2 - section.y1 + height) / height);
+    return (size_t)LV_MAX(0, viewport.y1 - section.y1) / height;
+}
+
+static void managed_app_rows_scrolled(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    const size_t visible_first = managed_app_visible_first(ui, NULL);
+    const size_t first = LV_MIN(visible_first > 0 ? visible_first - 1u : 0,
+                                ui->managed_app_count - ui->managed_row_count);
+    if (first == ui->managed_first_row) return;
+    const size_t previous = ui->managed_first_row;
+    ui->managed_first_row = first;
+    for (size_t index = first; index < first + ui->managed_row_count; ++index) {
+        if (index >= previous && index < previous + ui->managed_row_count)
+            continue;
+        lv_obj_t* row = lv_obj_get_child(ui->managed_app_rows,
+                                        (int32_t)(index % ui->managed_row_count));
+        const size_t old = (size_t)(uintptr_t)lv_obj_get_user_data(row);
+        if (ui->managed_icon_capacity != 0) {
+            managed_app_icon_t* slot = &ui->managed_icons[old % ui->managed_icon_capacity];
+            if (slot->row_index == old + 1u) release_managed_icon(slot, true);
+        }
+        if (old + 1u == ui->managed_app_count || index + 1u == ui->managed_app_count)
+            lv_obj_set_style_border_side(row,
+                index + 1u == ui->managed_app_count ? LV_BORDER_SIDE_NONE : LV_BORDER_SIDE_BOTTOM, 0);
+        lv_obj_set_user_data(row, (void*)(uintptr_t)index);
+        lv_obj_set_y(row, (int32_t)index * ui->managed_row_height);
+    }
 }
 
 static bool load_managed_app_icon(pxsys_reference_lvgl_t* ui, size_t index) {
+    if (index < ui->managed_first_row ||
+        index - ui->managed_first_row >= ui->managed_row_count) return false;
     managed_app_icon_t* slot = &ui->managed_icons[index % ui->managed_icon_capacity];
     if (slot->row_index == index + 1u) return false;
     slot->row_index = index + 1u;
@@ -9239,7 +9283,8 @@ static bool load_managed_app_icon(pxsys_reference_lvgl_t* ui, size_t index) {
     if (app == NULL) return false;
     if (ui->resolve_app_icon(ui->app_icon_context, app, &slot->icon) &&
         slot->icon.source != NULL) {
-        lv_obj_t* row = lv_obj_get_child(ui->managed_app_rows, (int32_t)index);
+        lv_obj_t* row = lv_obj_get_child(ui->managed_app_rows,
+                                        (int32_t)(index % ui->managed_row_count));
         slot->image = lv_image_create(row);
         if (slot->image != NULL) {
             pxsys_lvgl_remove_flags(slot->image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
@@ -9268,14 +9313,9 @@ static bool load_managed_app_icon(pxsys_reference_lvgl_t* ui, size_t index) {
 static void load_managed_app_icons(lv_timer_t* timer) {
     pxsys_reference_lvgl_t* ui = lv_timer_get_user_data(timer);
     if (lv_obj_is_scrolling(ui->content)) return;
-    lv_area_t viewport, first_row;
     lv_obj_update_layout(ui->content);
-    lv_obj_get_coords(ui->content, &viewport);
-    lv_obj_get_coords(lv_obj_get_child(ui->managed_app_rows, 0), &first_row);
-    const size_t first = LV_MIN(ui->managed_app_count,
-        (size_t)LV_MAX(0, viewport.y1 - first_row.y1) / ui->managed_row_height);
-    const size_t end = LV_MIN(ui->managed_app_count,
-        (size_t)LV_MAX(0, viewport.y2 - first_row.y1 + ui->managed_row_height) / ui->managed_row_height);
+    size_t end;
+    const size_t first = LV_MIN(ui->managed_app_count, managed_app_visible_first(ui, &end));
     const size_t keep_first = first > 0 ? first - 1u : first;
     const size_t keep_end = LV_MIN(ui->managed_app_count, end + 1u);
     for (size_t i = 0; i < ui->managed_icon_capacity; ++i) {
@@ -9309,7 +9349,6 @@ static void managed_app_view_drawn(lv_event_t* event) {
 static void build_app_manager(pxsys_reference_lvgl_t* ui,
                               const pxsys_reference_layout_t* layout) {
     lv_obj_t* section;
-    size_t index;
     const bool input_methods=ui->active_page==REFERENCE_PAGE_INPUT_METHOD_APPS;
     const pxsys_reference_app_filter_t filter=input_methods?
         PXSYS_REFERENCE_APPS_INPUT_METHODS:PXSYS_REFERENCE_APPS_ALL;
@@ -9356,24 +9395,40 @@ static void build_app_manager(pxsys_reference_lvgl_t* ui,
     lv_style_set_bg_color(&ui->managed_pressed_style, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH));
     lv_style_set_bg_opa(&ui->managed_pressed_style, LV_OPA_COVER);
 
-    /* Every entry remains focusable by a controller. Its text and fallback
-     * are drawn only when visible, and no offscreen image widgets are built. */
-    for (index = 0; index < ui->managed_app_count; ++index) {
+    const size_t visible_rows = ui->display.height / (uint32_t)ui->managed_row_height + 4u;
+    /* Controllers traverse the full focus group. Touch uses a fixed set of
+     * row objects inside a section sized for the entire scroll range. */
+    const int32_t section_padding = lv_obj_get_style_pad_top(section, 0) +
+        lv_obj_get_style_pad_bottom(section, 0);
+    const bool recycle = ui->managed_app_count > visible_rows &&
+        ui->managed_app_count <= (size_t)(LV_COORD_MAX - section_padding) / ui->managed_row_height &&
+        navigation_keypad_group(ui) == NULL;
+    ui->managed_row_count = recycle ? visible_rows : ui->managed_app_count;
+    if (recycle) {
+        lv_obj_set_layout(section, LV_LAYOUT_NONE);
+        lv_obj_set_height(section, (int32_t)ui->managed_app_count *
+                         ui->managed_row_height + section_padding);
+        lv_obj_add_event_cb(ui->content, managed_app_rows_scrolled, LV_EVENT_SCROLL, ui);
+    }
+    for (size_t index = 0; index < ui->managed_row_count; ++index) {
         lv_obj_t* row = lv_obj_create(section);
         lv_obj_add_style(row, &ui->managed_row_style, LV_PART_MAIN);
         lv_obj_add_style(row, &ui->managed_pressed_style, LV_STATE_PRESSED);
         pxsys_lvgl_remove_flags(row, LV_OBJ_FLAG_SCROLLABLE);
         pxsys_lvgl_add_flags(row, LV_OBJ_FLAG_CLICKABLE);
-        navigation_add_focus_key(row, navigation_text_key(ui->managed_apps[index].identity));
+        if (recycle)
+            lv_obj_set_y(row, (int32_t)index * ui->managed_row_height);
+        else
+            navigation_add_focus_key(row, navigation_text_key(ui->managed_apps[index].identity));
         lv_obj_set_user_data(row, (void*)(uintptr_t)index);
         lv_obj_add_event_cb(row, draw_managed_app_row, LV_EVENT_DRAW_MAIN, ui);
         lv_obj_add_event_cb(row, app_row_clicked, LV_EVENT_CLICKED, ui);
     }
-    lv_obj_set_style_border_side(lv_obj_get_child(section, -1), LV_BORDER_SIDE_NONE, 0);
+    if (!recycle)
+        lv_obj_set_style_border_side(lv_obj_get_child(section, -1), LV_BORDER_SIDE_NONE, 0);
 
     if (ui->resolve_app_icon != NULL) {
-        const size_t capacity = LV_MIN(ui->managed_app_count,
-            ui->display.height / (uint32_t)ui->managed_row_height + 4u);
+        const size_t capacity = LV_MIN(ui->managed_app_count, visible_rows);
         ui->managed_icons = ui->allocator.allocate(ui->allocator.context,
                                                   capacity * sizeof(*ui->managed_icons));
         if (ui->managed_icons != NULL) {
