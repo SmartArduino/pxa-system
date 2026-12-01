@@ -44,7 +44,8 @@ C++ exposes `Rgb565Header`, `Rgb565Command` and
 The 32-byte header describes a RGB565LE target rectangle and its byte pitch;
 up to 4096 ordered 32-byte commands follow, with no trailing bytes. Offsets
 refer to Guest linear memory, including source offsets. The target is limited
-to 262144 pixels and a batch to 4194304 clipped destination pixel visits.
+to 524288 pixels and a batch to 4194304 clipped destination pixel visits.
+Earlier Hosts may limit RGB565 targets to 262144 pixels.
 
 Kind 0 fills a clipped rectangle with `color`; its source fields and flags
 must be zero and `light` must be 255. Kind 1 blits a source rectangle and

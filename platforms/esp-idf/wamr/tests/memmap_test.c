@@ -13,6 +13,7 @@
 static struct { void *pointer; void *origin; size_t capacity, reserved; } allocations[8];
 static unsigned slow_calls,fail_next,raw_residue;
 static unsigned realloc_calls;
+static unsigned poison_memory;
 static size_t adjacent_bytes;
 void *heap_caps_malloc(size_t bytes,unsigned caps) {
     (void)caps;
@@ -21,6 +22,7 @@ void *heap_caps_malloc(size_t bytes,unsigned caps) {
     for(unsigned i=0;i<8;++i) if(!allocations[i].pointer) {
         void *origin=malloc(bytes+adjacent_bytes+2*EXPECTED_ALIGNMENT); assert(origin);
         void *p=(void *)((((uintptr_t)origin+EXPECTED_ALIGNMENT-1)&~(uintptr_t)(EXPECTED_ALIGNMENT-1))+raw_residue);
+        if (poison_memory) memset(p, 0xde, bytes);
         allocations[i].origin=origin;allocations[i].pointer=p;allocations[i].capacity=bytes;
         allocations[i].reserved=bytes+adjacent_bytes;return p;
     }
@@ -128,6 +130,7 @@ int main(void) {
     assert(!pxa_wamr_load_memory_begin(0));
     assert(!pxa_wamr_load_memory_begin(SIZE_MAX));
     fail_next=1;assert(!pxa_wamr_load_memory_begin(65536));
+    poison_memory=1;
     assert(pxa_wamr_load_memory_begin(65536));
     assert(!pxa_wamr_load_memory_begin(65536));
     assert(!pxa_wamr_load_memory_scratch(0));
@@ -135,12 +138,16 @@ int main(void) {
     uint8_t *a=pxa_wamr_load_memory_scratch(30001);
     uint8_t *b=pxa_wamr_load_memory_scratch(30000);
     assert(a && b && (uintptr_t)b%16==0 && b>=a+30001);
+    /* Skip the reservation-wide write. The untouched gap and tail must
+     * nevertheless be zero alongside the dirty scratch after adoption. */
+    assert(a[0]==0xde && a[30000]==0xde && b[0]==0xde && b[29999]==0xde);
     memset(a,0xa5,30001);memset(b,0x5a,30000);
     pthread_t thread;assert(!pthread_create(&thread,NULL,other_owner,a));
     assert(!pthread_join(thread,NULL));assert(a[0]==0xa5 && b[0]==0x5a);
     pxa_wamr_load_memory_ready(); // Live scratch cannot be adopted.
     uint8_t *separate=os_mmap(NULL,65536,MMAP_PROT_NONE,MMAP_MAP_NONE,0);
-    assert(separate && separate!=a);os_munmap(separate,65536);
+    assert(separate && separate!=a && separate[0]==0 && separate[65535]==0);
+    os_munmap(separate,65536);
     assert(!pxa_wamr_load_memory_release(&thread));
     assert(pxa_wamr_load_memory_release(a) && pxa_wamr_load_memory_release(b));
     pxa_wamr_load_memory_ready();assert(!pxa_wamr_load_memory_scratch(1));

@@ -133,6 +133,10 @@ typedef struct {
     pxa_wamr_artifact_open_fn open_artifact;
     /* Opt-in Core 2.1 main-loop support; requires now_us. No extra thread. */
     pxa_wamr_cooperate_fn cooperate;
+    /* Optional accelerated source for the same authenticated AOT bytes.
+     * Its reader may be forward-only. Any failed attempt is closed before
+     * opening the original through open_artifact. */
+    pxa_wamr_artifact_open_fn open_aot_fast;
 } pxa_wamr_engine_config_t;
 
 typedef struct pxa_wamr_engine pxa_wamr_engine_t;
