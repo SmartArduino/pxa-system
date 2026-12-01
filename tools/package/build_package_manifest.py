@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 import re
 import struct
 import subprocess
@@ -655,6 +656,33 @@ def main(argv):
             flags |= COMPONENT_FLAG_PINNED_MEMORY
         top.append((16, component(component_id, kind, flags, aot_targets, engine_abi,
                                   services, include_wasm=include_wasm)))
+
+    aot_lz4 = os.environ.get("PXA_PACKAGE_AOT_LZ4", "0")
+    require(aot_lz4 in ("0", "1"), "PXA_PACKAGE_AOT_LZ4 must be 0 or 1")
+    if aot_lz4 == "1" and binary_targets:
+        from aot_companion import BLOCK_BYTES, MAX_BLOCKS, encode_companion
+        from build_pxa_container import Lz4
+
+        sizes = {path: size for path, size, _ in files}
+        generated = {}
+        encoder = None
+        for component_id, (targets, _) in artifact_sets.items():
+            for platform in targets:
+                path = f"artifacts/{component_id}.{platform}.aot"
+                if not 64 * 1024 <= sizes[path] <= MAX_BLOCKS * BLOCK_BYTES:
+                    continue
+                if encoder is None:
+                    encoder = Lz4(level=0)
+                packed = encode_companion((package_dir / path).read_bytes(),
+                                          policy.pinned, encoder.compress)
+                if packed is None:
+                    continue
+                companion = path + ".pxl"
+                require(len(companion) <= 255, "AOT companion path too long")
+                (package_dir / companion).write_bytes(packed)
+                generated[companion] = (companion, len(packed), hashlib.sha256(packed).digest())
+        files = sorted([entry for entry in files if entry[0] not in generated]
+                       + list(generated.values()), key=lambda entry: entry[0])
 
     for path, size, digest in files:
         top.append((17, records([
