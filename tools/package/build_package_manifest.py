@@ -672,7 +672,7 @@ def main(argv):
                 if not 64 * 1024 <= sizes[path] <= MAX_BLOCKS * BLOCK_BYTES:
                     continue
                 if encoder is None:
-                    encoder = Lz4(level=0)
+                    encoder = Lz4()
                 packed = encode_companion((package_dir / path).read_bytes(),
                                           policy.pinned, encoder.compress)
                 if packed is None:
