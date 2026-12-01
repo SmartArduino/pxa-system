@@ -104,6 +104,7 @@ struct pxa_wamr_engine {
                              uint8_t *output, size_t capacity, size_t *size);
         pxa_wamr_artifact_open_fn open;
     } artifact;
+    pxa_wamr_artifact_open_fn open_aot_fast;
     uint64_t (*now_us)(void *context);
     pxa_status_t (*prepare_start)(void *context, pxa_component_t component,
                                   uint64_t instance_id, uint8_t kind);
@@ -516,55 +517,83 @@ static pxa_status_t load_module_buffer(pxa_wamr_engine_t *engine,
     return PXA_STATUS_OK;
 }
 
-/* The reader is scoped to loading: no open file or storage callback remains
- * in the execution path. AOT-only packages never fall back to interpretation. */
+/* The owner closes each source before any retry or guest execution. */
+static pxa_status_t load_seekable_artifact(
+    pxa_wamr_engine_t *engine, pxa_wamr_entry_t *slot, pxa_bytes_t path,
+    uint8_t kind, pxa_wamr_artifact_open_fn open_source, int streaming_only,
+    char *error, uint32_t error_size) {
+    pxa_wamr_artifact_reader_t reader = {0};
+    pxa_status_t status = open_source(engine->host_context, path, &reader);
+    uint8_t header[8];
+    int buffered = 0;
+    if (status != PXA_STATUS_OK) return status;
+    if (!reader.read_at || !reader.close) {
+        if (reader.close) reader.close(reader.context);
+        return PXA_STATUS_INVALID_ARGUMENT;
+    }
+    if (!reader.size || reader.size > UINT32_MAX ||
+        (engine->max_module_bytes && reader.size > engine->max_module_bytes)) {
+        status = PXA_STATUS_RESOURCE_LIMIT;
+        goto close_reader;
+    }
+    status = pxa_wamr_read_exact(&reader, 0, header, sizeof(header));
+    if (status != PXA_STATUS_OK) goto close_reader;
+    if (kind == PXA_ARTIFACT_AOT && get_package_type(header, sizeof(header)) == Wasm_Module_AoT) {
+        status = pxa_wamr_read_aot(&reader, header, &slot->module, &buffered,
+            (slot->package_component->flags & PXA_PACKAGE_COMPONENT_FLAG_PINNED_MEMORY) != 0,
+            engine->host_managed_heap_size, error, error_size);
+#if defined(ESP_PLATFORM)
+        if (status == PXA_STATUS_OK && slot->module)
+            ESP_LOGI(PXA_WAMR_LOG_TAG, "AOT streamed: file=%u source_buffer=0%s",
+                     (unsigned)reader.size, streaming_only ? " fast_source" : "");
+#endif
+        if (status != PXA_STATUS_OK || !buffered) goto close_reader;
+    }
+    if (streaming_only) {
+        status = PXA_STATUS_UNSUPPORTED;
+        goto close_reader;
+    }
+    if (engine->allocate_artifact) {
+        slot->module_bytes = engine->allocate_artifact(engine->artifact_allocator_context,
+                                                       (size_t)reader.size);
+        if (!slot->module_bytes) {
+            status = PXA_STATUS_RESOURCE_LIMIT;
+            goto close_reader;
+        }
+        slot->module_capacity = (size_t)reader.size;
+        slot->dynamic_module_bytes = 1;
+    }
+    if (!slot->module_bytes || reader.size > slot->module_capacity) {
+        status = PXA_STATUS_RESOURCE_LIMIT;
+        goto close_reader;
+    }
+    status = pxa_wamr_read_exact(&reader, 0, slot->module_bytes, (size_t)reader.size);
+    if (status == PXA_STATUS_OK) slot->module_size = (size_t)reader.size;
+close_reader:
+    reader.close(reader.context);
+    return status;
+}
+
 static pxa_status_t load_artifact(pxa_wamr_engine_t *engine,
                                   pxa_wamr_entry_t *slot, pxa_bytes_t path,
                                   uint8_t kind, char *error, uint32_t error_size) {
-    pxa_wamr_artifact_reader_t reader = {0};
     pxa_status_t status;
     LoadArgs args = {0};
     error[0] = 0;
     if (engine->seekable_artifacts) {
-        uint8_t header[8];
-        int buffered = 0;
-        status = engine->artifact.open(engine->host_context, path, &reader);
-        if (status != PXA_STATUS_OK) return status;
-        if (!reader.read_at || !reader.close) {
-            if (reader.close) reader.close(reader.context);
-            return PXA_STATUS_INVALID_ARGUMENT;
-        }
-        if (!reader.size || reader.size > UINT32_MAX ||
-            (engine->max_module_bytes && reader.size > engine->max_module_bytes)) {
-            status = PXA_STATUS_RESOURCE_LIMIT; goto close_reader;
-        }
-        status = pxa_wamr_read_exact(&reader, 0, header, sizeof(header));
-        if (status != PXA_STATUS_OK) goto close_reader;
-        if (kind == PXA_ARTIFACT_AOT && get_package_type(header, sizeof(header)) == Wasm_Module_AoT) {
-            status = pxa_wamr_read_aot(&reader, header, &slot->module, &buffered,
-                (slot->package_component->flags & PXA_PACKAGE_COMPONENT_FLAG_PINNED_MEMORY) != 0,
-                engine->host_managed_heap_size, error, error_size);
+        if (kind == PXA_ARTIFACT_AOT && engine->open_aot_fast) {
+            status = load_seekable_artifact(engine, slot, path, kind,
+                engine->open_aot_fast, 1, error, error_size);
+            if (status == PXA_STATUS_OK) return status;
 #if defined(ESP_PLATFORM)
-            if (status == PXA_STATUS_OK && slot->module)
-                ESP_LOGI(PXA_WAMR_LOG_TAG, "AOT streamed: file=%u source_buffer=0",
-                         (unsigned)reader.size);
+            if (status != PXA_STATUS_NOT_FOUND)
+                ESP_LOGW(PXA_WAMR_LOG_TAG, "Fast AOT source failed: status=%d, reading original",
+                         (int)status);
 #endif
-            if (status != PXA_STATUS_OK || !buffered) goto close_reader;
+            error[0] = 0;
         }
-        if (engine->allocate_artifact) {
-            slot->module_bytes = engine->allocate_artifact(engine->artifact_allocator_context,
-                                                           (size_t)reader.size);
-            if (!slot->module_bytes) { status = PXA_STATUS_RESOURCE_LIMIT; goto close_reader; }
-            slot->module_capacity = (size_t)reader.size;
-            slot->dynamic_module_bytes = 1;
-        }
-        if (!slot->module_bytes || reader.size > slot->module_capacity) {
-            status = PXA_STATUS_RESOURCE_LIMIT; goto close_reader;
-        }
-        status = pxa_wamr_read_exact(&reader, 0, slot->module_bytes, (size_t)reader.size);
-        if (status == PXA_STATUS_OK) slot->module_size = (size_t)reader.size;
-close_reader:
-        reader.close(reader.context);
+        status = load_seekable_artifact(engine, slot, path, kind,
+            engine->artifact.open, 0, error, error_size);
         if (status != PXA_STATUS_OK || slot->module) return status;
     } else {
         status = load_module_buffer(engine, slot, path);
@@ -950,7 +979,7 @@ static int call(pxa_wamr_engine_t *engine, pxa_wamr_entry_t *entry,
 }
 
 static int config_valid(const pxa_wamr_engine_config_t *config) {
-    return config != NULL && config->struct_size >= sizeof(*config) &&
+    return config != NULL && config->struct_size >= offsetof(pxa_wamr_engine_config_t, open_aot_fast) &&
            (config->read_artifact != NULL || config->open_artifact != NULL) &&
            config->max_components != 0 &&
            (config->cooperate == NULL || config->now_us != NULL) &&
@@ -1065,8 +1094,13 @@ pxa_status_t pxa_wamr_engine_init(void *workspace, size_t workspace_size,
     engine->magic = PXA_WAMR_ENGINE_MAGIC;
     engine->host_context = config->host_context;
     engine->seekable_artifacts = config->open_artifact != NULL;
-    if (engine->seekable_artifacts) engine->artifact.open = config->open_artifact;
-    else engine->artifact.read = config->read_artifact;
+    if (engine->seekable_artifacts) {
+        engine->artifact.open = config->open_artifact;
+        if (config->struct_size >= sizeof(*config))
+            engine->open_aot_fast = config->open_aot_fast;
+    } else {
+        engine->artifact.read = config->read_artifact;
+    }
     engine->now_us = config->now_us;
     engine->prepare_start = config->prepare_start;
     engine->call_timeout_us = config->call_timeout_us;
