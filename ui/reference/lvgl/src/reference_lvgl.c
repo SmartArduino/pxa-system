@@ -103,8 +103,10 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("bt.name.invalid", "Enter a name of 1–29 UTF-8 bytes"),
     RESOURCE_ENTRY("bt.visible", "Allow nearby discovery"),
     RESOURCE_ENTRY("bt.visible_on", "Discoverable · Tap to stop"),
-    RESOURCE_ENTRY("bt.window", "2 minutes"),
-    RESOURCE_ENTRY("bt.allow_link", "BLE connections allowed"),
+    RESOURCE_ENTRY("bt.window", "2 min"),
+    RESOURCE_ENTRY("bt.le_visible", "BLE visible"),
+    RESOURCE_ENTRY("bt.le_link", "BLE links"),
+    RESOURCE_ENTRY("bt.classic_visible", "Classic visible"),
     RESOURCE_ENTRY("bt.pending", "Applying…"),
     RESOURCE_ENTRY("bt.connect", "Connect"),
     RESOURCE_ENTRY("bt.connecting", "Connecting…"),
@@ -325,7 +327,9 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("bt.visible", "允许附近设备发现"),
     RESOURCE_ENTRY("bt.visible_on", "附近设备可发现 · 点按关闭"),
     RESOURCE_ENTRY("bt.window", "2 分钟"),
-    RESOURCE_ENTRY("bt.allow_link", "允许 BLE 连接"),
+    RESOURCE_ENTRY("bt.le_visible", "BLE 可发现"),
+    RESOURCE_ENTRY("bt.le_link", "BLE 可连接"),
+    RESOURCE_ENTRY("bt.classic_visible", "经典可发现"),
     RESOURCE_ENTRY("bt.pending", "正在应用…"),
     RESOURCE_ENTRY("bt.connect", "连接"),
     RESOURCE_ENTRY("bt.connecting", "正在连接…"),
@@ -8944,14 +8948,14 @@ static void bluetooth_visibility(pxsys_reference_lvgl_t* ui, bool changed) {
     if (!changed && seconds == page->displayed_seconds) return;
     page->displayed_seconds = seconds;
     uint8_t transports = id->discoverable_transports ? id->discoverable_transports : id->discoverable_capabilities;
-    const char* radios = transports == PXSYS_BT_LE ? "BLE" :
-                         transports == PXSYS_BT_CLASSIC ? "Classic" : "BLE + Classic";
-    char duration[16], text[128];
+    const bool le = (transports & PXSYS_BT_LE) != 0;
+    const bool classic = (transports & PXSYS_BT_CLASSIC) != 0;
+    const char* le_mode = (id->link_capabilities & PXSYS_BT_LE) ?
+        translated(ui, "bt.le_link", "BLE links") : translated(ui, "bt.le_visible", "BLE visible");
+    char duration[16], text[96];
     snprintf(duration, sizeof(duration), "%u:%02u", seconds / 60u, seconds % 60u);
-    const bool allows_link = (transports & id->link_capabilities & PXSYS_BT_LE) != 0;
-    snprintf(text, sizeof(text), "%s · %s%s%s", radios,
-             id->discoverable_transports ? duration : translated(ui, "bt.window", "2 minutes"),
-             allows_link ? " · " : "", allows_link ? translated(ui, "bt.allow_link", "BLE connections allowed") : "");
+    snprintf(text, sizeof(text), "%s · %s%s%s", id->discoverable_transports ? duration : translated(ui, "bt.window", "2 min"),
+             le ? le_mode : "", le && classic ? " / " : "", classic ? translated(ui, "bt.classic_visible", "Classic visible") : "");
     bluetooth_set_label(bluetooth_row_label(page->visibility, 0), id->discoverable_transports ?
         translated(ui, "bt.visible_on", "Discoverable · Tap to stop") : translated(ui, "bt.visible", "Allow nearby discovery"));
     bluetooth_set_label(bluetooth_row_label(page->visibility, 1), id->pending ? translated(ui,"bt.pending","Applying…") : text);
