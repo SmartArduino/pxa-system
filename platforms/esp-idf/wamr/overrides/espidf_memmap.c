@@ -66,6 +66,26 @@ static __thread struct {
     bool ready, adopted;
 } load_memory;
 
+static void *
+allocate_data(size_t size)
+{
+    void *origin = heap_caps_malloc(size + PXA_WAMR_DATA_OVERHEAD,
+                                   PXA_WAMR_DATA_CAPS);
+    if (!origin) {
+#ifdef ESP_PLATFORM
+        ESP_LOGE("PxaWamrMap", "data allocation failed: bytes=%u free=%u largest=%u",
+                 (unsigned)size, (unsigned)heap_caps_get_free_size(PXA_WAMR_DATA_CAPS),
+                 (unsigned)heap_caps_get_largest_free_block(PXA_WAMR_DATA_CAPS));
+#endif
+        return NULL;
+    }
+    /* Host workers partition byte-priority and RGB565 planes together.
+     * Virtual alignment must survive translation to native cache lines. */
+    uint8_t *memory = aligned_data(origin);
+    ((uintptr_t *)memory)[-1] = (uintptr_t)origin;
+    return memory;
+}
+
 void *
 os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
 {
@@ -152,36 +172,20 @@ os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
         return buf_fixed;
 #endif
     }
-    else {
-        void *buf_origin = heap_caps_malloc(size + PXA_WAMR_DATA_OVERHEAD,
-                                           PXA_WAMR_DATA_CAPS);
-        if (!buf_origin) {
-#ifdef ESP_PLATFORM
-            ESP_LOGE("PxaWamrMap", "data allocation failed: bytes=%u free=%u largest=%u",
-                     (unsigned)size, (unsigned)heap_caps_get_free_size(PXA_WAMR_DATA_CAPS),
-                     (unsigned)heap_caps_get_largest_free_block(PXA_WAMR_DATA_CAPS));
-#endif
-            return NULL;
-        }
-
-        /* Host workers partition byte-priority and RGB565 planes together.
-         * Virtual alignment must survive translation to native cache lines. */
-        void *buf_fixed = aligned_data(buf_origin);
-
-        uintptr_t *addr_field = (uintptr_t *)buf_fixed - 1;
-        *addr_field = (uintptr_t)buf_origin;
-
-        memset(buf_fixed, 0, size);
-        return buf_fixed;
-    }
+    void *memory = allocate_data(size);
+    if (memory) memset(memory, 0, size);
+    return memory;
 }
 
 int
 pxa_wamr_load_memory_begin(size_t bytes)
 {
-    if (load_memory.memory || bytes == 0) return 0;
-    void *memory = os_mmap(NULL, bytes, MMAP_PROT_READ | MMAP_PROT_WRITE,
-                           MMAP_MAP_NONE, os_get_invalid_handle());
+    if (load_memory.memory || bytes == 0 ||
+        bytes > SIZE_MAX - PXA_WAMR_DATA_OVERHEAD)
+        return 0;
+    /* Loader loans are initialized by their callers. The first Guest
+     * mapping still clears the entire reservation before exposing it. */
+    void *memory = allocate_data(bytes);
     if (!memory) return 0;
     load_memory.memory = memory;
     load_memory.bytes = bytes;
