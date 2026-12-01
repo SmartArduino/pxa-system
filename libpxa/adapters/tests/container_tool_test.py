@@ -60,6 +60,33 @@ def signed_package(root: Path, tools: Path, key: Path, meta: Path,
     return output
 
 
+def check_aot_companion(root: Path, tools: Path, key: Path, meta: Path) -> None:
+    from build_pxa_container import manifest_files
+
+    package = root / "aot-companion"
+    artifact = package / "artifacts" / "main.linux-x86_64.aot"
+    artifact.parent.mkdir(parents=True)
+    raw = b"\0aot" + struct.pack("<III", 6, 0, 48) + bytes(48)
+    for section in range(1, 6):
+        body = bytes([section]) * (81920 if section == 2 else 32)
+        raw += struct.pack("<II", section, len(body)) + body
+    artifact.write_bytes(raw)
+    environment = dict(os.environ, PXA_PACKAGE_AOT_LZ4="1")
+    subprocess.run([sys.executable, str(tools / "build_package_manifest.py"),
+                    str(meta), str(package), str(key), "linux-x86_64",
+                    load_wamr_metadata()["engine_abi"], "--artifact-mode", "aot"],
+                   check=True, env=environment)
+    companion = artifact.with_suffix(".aot.pxl")
+    packed = companion.read_bytes()
+    assert packed[:4] == b"PXL1" and len(packed) < len(raw)
+    assert artifact.read_bytes() == raw
+    inventory = manifest_files((package / "manifest.pxm").read_bytes())
+    assert inventory == [
+        ("artifacts/" + artifact.name, len(raw), hashlib.sha256(raw).digest()),
+        ("artifacts/" + companion.name, len(packed), hashlib.sha256(packed).digest()),
+    ]
+
+
 def main() -> None:
     verifier = Path(sys.argv[1]).resolve()
     tools = Path(sys.argv[2]).resolve()
@@ -83,6 +110,7 @@ def main() -> None:
 
         rotated_meta = root / "rotated.json"
         metadata(rotated_meta, 2, lineage.name)
+        check_aot_companion(root, tools, new_key, rotated_meta)
         rotated = signed_package(root, tools, new_key, rotated_meta,
                                  root / "rotated.pxa")
         storage_ok = root / "storage-ok"

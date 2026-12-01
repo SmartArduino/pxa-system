@@ -92,16 +92,20 @@ static void priority_tile_cases(pxa_runtime_t *runtime, pxa_component_t componen
 
 /* Compare exact RGB565 sampling, brightness, flip, clipping and ordered
  * overlapping commands against an independent scalar reference. Include row
- * padding, byte-sized worker boundaries and full 288 -> 480 frame resolve. */
+ * padding, byte-sized worker boundaries and full console viewports. */
 static void rgb565_cases(pxa_runtime_t *runtime, pxa_component_t component, uint64_t handle) {
     const size_t bytes = 1500000;
     uint8_t *m = malloc(bytes), *expected = malloc(bytes), *before = malloc(bytes);
     assert(m && expected && before);
+    const unsigned dimensions[][4] = {
+        {19, 13, 47, 31}, {288, 288, 480, 480},
+        {320, 224, 640, 480}, {240, 160, 720, 480},
+    };
     uint32_t random = 173;
-    for (unsigned pass = 0; pass < 260; ++pass) {
+    for (unsigned pass = 0; pass < 268; ++pass) {
         memset(m, 0x59, bytes);
-        unsigned sw = pass < 256 ? 19 : 288, sh = pass < 256 ? 13 : 288;
-        unsigned w = pass < 256 ? 47 : 480, hgt = pass < 256 ? 31 : 480;
+        const unsigned *shape = dimensions[pass < 256 ? 0 : 1 + (pass - 256) / 4];
+        unsigned sw = shape[0], sh = shape[1], w = shape[2], hgt = shape[3];
         unsigned sp = (sw + 3) * 2, tp = (w + (pass == 257 ? 0 : 5)) * 2;
         for (unsigned y = 0; y < sh; ++y) for (unsigned x = 0; x < sw; ++x) {
             random = random * 1664525u + 1013904223u;
@@ -110,7 +114,7 @@ static void rgb565_cases(pxa_runtime_t *runtime, pxa_component_t component, uint
         uint8_t *packet = m + 1200000;
         pxa_game_render_rgb565_header_wire_t head = {0};
         head.magic = PXA_GAME_RENDER_RGB565_MAGIC; head.version = 1; head.count = 2;
-        head.target_offset = 300000; head.target_bytes = (hgt - 1) * tp + w * 2;
+        head.target_offset = 300000 + (pass >= 260 && (pass & 1) ? 2 : 0); head.target_bytes = (hgt - 1) * tp + w * 2;
         head.target_width = w; head.target_height = hgt; head.target_pitch = tp;
         pxa_game_render_rgb565_header_encode(packet, 32, &head);
         pxa_game_render_rgb565_command_wire_t cmds[2] = {{0}};
@@ -118,7 +122,8 @@ static void rgb565_cases(pxa_runtime_t *runtime, pxa_component_t component, uint
         cmds[0].width = w; cmds[0].height = hgt;
         cmds[1].kind = 1; cmds[1].light = pass < 256 ? pass : 255;
         cmds[1].flags = pass < 256 ? pass % 4 : 0;
-        cmds[1].x = pass < 256 ? (int)(pass % 13) - 6 : pass == 258 ? -7 : pass == 259 ? 3 : 0;
+        cmds[1].x = pass < 256 ? (int)(pass % 13) - 6 :
+            pass < 260 ? (pass == 258 ? -7 : pass == 259 ? 3 : 0) : (int)(pass % 4) - 1;
         cmds[1].y = pass < 256 ? (int)(pass % 9) - 4 : pass == 258 ? -2 : pass == 259 ? 5 : 0;
         cmds[1].width = w; cmds[1].height = hgt;
         cmds[1].source_offset = 64; cmds[1].source_bytes = (sh - 1) * sp + sw * 2;
