@@ -452,6 +452,28 @@ static pxa_status_t open_reader(void *context, pxa_bytes_t path,
     return PXA_STATUS_OK;
 }
 
+#ifdef PXA_WAMR_TEST_AOT_DATA_PATH
+static int fast_source_enabled, fast_source_fail_at_end;
+static unsigned fast_source_failures;
+static pxa_status_t read_fast_source(void *context, uint64_t offset, uint8_t *output,
+                                     size_t capacity, size_t *size) {
+    const size_t count = capacity > 127 ? 127 : capacity;
+    if (fast_source_fail_at_end && offset + count == file_reader.size) {
+        ++fast_source_failures;
+        *size = 0;
+        return PXA_STATUS_DENIED;
+    }
+    return read_reader(context, offset, output, capacity, size);
+}
+static pxa_status_t open_fast_source(void *context, pxa_bytes_t path,
+                                    pxa_wamr_artifact_reader_t *output) {
+    if (!fast_source_enabled) return PXA_STATUS_NOT_FOUND;
+    pxa_status_t status = open_reader(context, path, output);
+    if (status == PXA_STATUS_OK) output->read_at = read_fast_source;
+    return status;
+}
+#endif
+
 static void check_wasi_guest(const char *label, const char *guest_path,
                              const char *artifact_name,
                              uint64_t instance_id, uint64_t features,
@@ -754,6 +776,9 @@ int main(void) {
     if (getenv("PXA_TEST_ARTIFACT_READER")) {
         engine_config.read_artifact = NULL;
         engine_config.open_artifact = open_reader;
+#ifdef PXA_WAMR_TEST_AOT_DATA_PATH
+        engine_config.open_aot_fast = open_fast_source;
+#endif
     }
     engine_config.now_us = now_us;
     engine_config.call_timeout_us = 0;
@@ -1053,6 +1078,23 @@ int main(void) {
                              PXA_WAMR_TEST_AOT_DATA_PATH, "aot-data.aot",
                              UINT32_C(0x7ffffffa), 0, package_dir,
                              runtime, &engine_ops, &artifact_probe);
+        if (engine_config.open_aot_fast) {
+            unsigned opens = reader_opens;
+            fast_source_enabled = 1;
+            check_wasi_guest("fast AOT source without opening original",
+                             PXA_WAMR_TEST_AOT_DATA_PATH, "aot-data.aot",
+                             UINT32_C(0x7ffffffa), 0, package_dir,
+                             runtime, &engine_ops, &artifact_probe);
+            CHECK(reader_opens == opens + 1 && reader_closes == reader_opens);
+            fast_source_fail_at_end = 1;
+            check_wasi_guest("AOT reopened after last fast read fails",
+                             PXA_WAMR_TEST_AOT_DATA_PATH, "aot-data.aot",
+                             UINT32_C(0x7ffffffa), 0, package_dir,
+                             runtime, &engine_ops, &artifact_probe);
+            CHECK(fast_source_failures == 1);
+            CHECK(reader_opens == opens + 3 && reader_closes == reader_opens);
+            fast_source_enabled = 0;
+        }
         {
             uint8_t bytes[8192];
             FILE *input = fopen(PXA_WAMR_TEST_AOT_DATA_PATH, "rb");
