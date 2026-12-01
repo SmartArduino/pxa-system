@@ -603,7 +603,8 @@ if(PXA_BUILD_ADAPTERS AND PXA_WAMR_SOURCE_DIR)
                     -Wl,--max-memory=1048576)
                 set(wamr_aot_data_AOT "${CMAKE_CURRENT_BINARY_DIR}/wamr_aot_data_guest.aot")
                 add_custom_command(OUTPUT ${wamr_aot_data_AOT}
-                    COMMAND "${PXA_WAMRC}" --target=x86_64 -o ${wamr_aot_data_AOT}
+                    COMMAND "${PXA_WAMRC}" --target=x86_64 --stack-bounds-checks=1
+                            -o ${wamr_aot_data_AOT}
                             ${wamr_aot_data_guest_WASM}
                     DEPENDS ${wamr_aot_data_guest_WASM})
                 add_custom_target(wamr_aot_data_guest_aot DEPENDS ${wamr_aot_data_AOT})

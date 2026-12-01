@@ -1,0 +1,546 @@
+--- a/core/iwasm/aot/aot_loader.c
++++ b/core/iwasm/aot/aot_loader.c
+@@ -297,9 +297,8 @@
+     return mem;
+ }
+ 
+-/* Relocation arrays die before loading returns. When a pinned mapping has
+- * been reserved, borrow its not-yet-initialized bytes instead of increasing
+- * the peak permanent heap. Validation and relocation order are unchanged. */
++/* The relocation symbol lookup array dies before loading returns. Borrow
++ * its storage from the not-yet-initialized pinned mapping when available. */
+ static void *
+ loader_malloc_temporary(uint64 size, char *error_buf, uint32 error_buf_size)
+ {
+@@ -3199,11 +3198,78 @@
+     return !strcmp(section_name, ".text") || !strcmp(section_name, ".ltext");
+ }
+ 
+-static bool
+-do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
++typedef struct AOTRelocationReader {
++    const uint8 *cursor;
++    uint8 *symbol_buf;
++    const uint8 *symbol_buf_end;
++    const uint32 *symbol_offsets;
++    char **symbols;
++    uint32 symbol_count;
++    bool is_load_from_file_buf;
++} AOTRelocationReader;
++
++/* The caller checks the complete group fits the section. Each record starts
++ * on a 4-byte boundary, including the two 64-bit fields on 64-bit targets. */
++static inline bool
++read_relocation(AOTRelocationReader *reader, AOTModule *module,
++                AOTRelocation *relocation, char *error_buf,
++                uint32 error_buf_size)
++{
++    const uint8 *buf = reader->cursor;
++    uint32 type, symbol_index;
++
++    if (sizeof(void *) == 8) {
++        uint64 offset = GET_U64_FROM_ADDR((uint32 *)buf);
++        uint64 addend = GET_U64_FROM_ADDR((uint32 *)(buf + 8));
++        if (!is_little_endian()) {
++            exchange_uint64((uint8 *)&offset);
++            exchange_uint64((uint8 *)&addend);
++        }
++        relocation->relocation_offset = offset;
++        relocation->relocation_addend = (int64)addend;
++        buf += 16;
++    }
++    else {
++        uint32 offset = *(const uint32 *)buf;
++        uint32 addend = *(const uint32 *)(buf + 4);
++        if (!is_little_endian()) {
++            exchange_uint32((uint8 *)&offset);
++            exchange_uint32((uint8 *)&addend);
++        }
++        relocation->relocation_offset = offset;
++        relocation->relocation_addend = (int32)addend;
++        buf += 8;
++    }
++    type = *(const uint32 *)buf;
++    symbol_index = *(const uint32 *)(buf + 4);
++    if (!is_little_endian()) {
++        exchange_uint32((uint8 *)&type);
++        exchange_uint32((uint8 *)&symbol_index);
++    }
++    reader->cursor = buf + 8;
++
++    if (symbol_index >= reader->symbol_count) {
++        set_error_buf(error_buf, error_buf_size, "symbol index out of range");
++        return false;
++    }
++    if (reader->symbols[symbol_index] == NULL) {
++        uint8 *name = reader->symbol_buf + reader->symbol_offsets[symbol_index];
++        bool is_load_from_file_buf = reader->is_load_from_file_buf;
++        read_string(name, reader->symbol_buf_end, reader->symbols[symbol_index]);
++    }
++    relocation->relocation_type = type;
++    relocation->symbol_name = reader->symbols[symbol_index];
++    return true;
++fail:
++    return false;
++}
++
++static bool
++do_text_relocation(AOTModule *module, const char *section_name,
++                   uint32 count, AOTRelocationReader *reader,
+                    char *error_buf, uint32 error_buf_size)
+ {
+-    bool is_literal = is_literal_relocation(group->section_name);
++    bool is_literal = is_literal_relocation(section_name);
+     uint8 *aot_text = is_literal ? module->literal : module->code;
+     uint32 aot_text_size =
+         is_literal ? module->literal_size : module->code_size;
+@@ -3212,21 +3278,23 @@
+     uint32 ymm_plt_index = 0, xmm_plt_index = 0;
+     uint32 real_plt_index = 0, float_plt_index = 0, j;
+ #endif
+-    const char *symbol, *p;
+-    void *symbol_addr;
+-    AOTRelocation *relocation = group->relocations;
+-
+-    if (group->relocation_count > 0 && !aot_text) {
++    const char *symbol, *p, *last_target_symbol = NULL;
++    void *symbol_addr, *last_target_addr = NULL;
++    int32 last_target_index = -1;
++
++    if (count > 0 && !aot_text) {
+         set_error_buf(error_buf, error_buf_size,
+                       "invalid text relocation count");
+         return false;
+     }
+ 
+-    for (i = 0; i < group->relocation_count; i++, relocation++) {
++    for (i = 0; i < count; i++) {
+         int32 symbol_index = -1;
+-        /* load_relocation_section already obtained a stable NUL-terminated
+-         * string for this symbol. It is only read during relocation. */
+-        symbol = relocation->symbol_name;
++        AOTRelocation relocation;
++        if (!read_relocation(reader, module, &relocation, error_buf,
++                             error_buf_size))
++            return false;
++        symbol = relocation.symbol_name;
+ 
+ #if WASM_ENABLE_STATIC_PGO != 0
+         if (!strcmp(symbol, "__llvm_profile_runtime")
+@@ -3236,7 +3304,11 @@
+         }
+ #endif
+ 
+-        if (!strncmp(symbol, AOT_FUNC_PREFIX, strlen(AOT_FUNC_PREFIX))) {
++        if (symbol == last_target_symbol) {
++            symbol_addr = last_target_addr;
++            symbol_index = last_target_index;
++        }
++        else if (!strncmp(symbol, AOT_FUNC_PREFIX, strlen(AOT_FUNC_PREFIX))) {
+             p = symbol + strlen(AOT_FUNC_PREFIX);
+             if (*p == '\0'
+                 || (func_index = (uint32)atoi(p)) >= module->func_count) {
+@@ -3246,9 +3318,9 @@
+             }
+ #if (defined(BUILD_TARGET_X86_64) || defined(BUILD_TARGET_AMD_64)) \
+     && !defined(BH_PLATFORM_WINDOWS)
+-            if (relocation->relocation_type == R_X86_64_GOTPCREL
+-                || relocation->relocation_type == R_X86_64_GOTPCRELX
+-                || relocation->relocation_type == R_X86_64_REX_GOTPCRELX) {
++            if (relocation.relocation_type == R_X86_64_GOTPCREL
++                || relocation.relocation_type == R_X86_64_GOTPCRELX
++                || relocation.relocation_type == R_X86_64_REX_GOTPCRELX) {
+                 GOTItem *got_item = module->got_item_list;
+                 uint32 got_item_idx = 0;
+ 
+@@ -3327,7 +3399,7 @@
+            In Windows PE file, the data is stored in some individual ".rdata"
+            sections. We simply create extra plt data, parse the values from
+            the symbols and stored them into the extra plt data. */
+-        else if (!strcmp(group->section_name, ".text")
++        else if (!strcmp(section_name, ".text")
+                  && !strncmp(symbol, YMM_PLT_PREFIX, strlen(YMM_PLT_PREFIX))
+                  && strlen(symbol) == strlen(YMM_PLT_PREFIX) + 64) {
+             char ymm_buf[17] = { 0 };
+@@ -3345,7 +3417,7 @@
+             }
+             ymm_plt_index++;
+         }
+-        else if (!strcmp(group->section_name, ".text")
++        else if (!strcmp(section_name, ".text")
+                  && !strncmp(symbol, XMM_PLT_PREFIX, strlen(XMM_PLT_PREFIX))
+                  && strlen(symbol) == strlen(XMM_PLT_PREFIX) + 32) {
+             char xmm_buf[17] = { 0 };
+@@ -3364,7 +3436,7 @@
+             }
+             xmm_plt_index++;
+         }
+-        else if (!strcmp(group->section_name, ".text")
++        else if (!strcmp(section_name, ".text")
+                  && !strncmp(symbol, REAL_PLT_PREFIX, strlen(REAL_PLT_PREFIX))
+                  && strlen(symbol) == strlen(REAL_PLT_PREFIX) + 16) {
+             char real_buf[17] = { 0 };
+@@ -3380,7 +3452,7 @@
+             }
+             real_plt_index++;
+         }
+-        else if (!strcmp(group->section_name, ".text")
++        else if (!strcmp(section_name, ".text")
+                  && !strncmp(symbol, REAL_PLT_PREFIX, strlen(REAL_PLT_PREFIX))
+                  && strlen(symbol) == strlen(REAL_PLT_PREFIX) + 8) {
+             char float_buf[9] = { 0 };
+@@ -3398,15 +3470,23 @@
+             float_plt_index++;
+         }
+ #endif /* end of defined(BH_PLATFORM_WINDOWS) */
+-        else if (!(symbol_addr = resolve_target_sym(symbol, &symbol_index))) {
+-            set_error_buf_v(error_buf, error_buf_size,
+-                            "resolve symbol %s failed", symbol);
+-            return false;
++        else {
++            symbol_addr = resolve_target_sym(symbol, &symbol_index);
++            if (!symbol_addr) {
++                set_error_buf_v(error_buf, error_buf_size,
++                                "resolve symbol %s failed", symbol);
++                return false;
++            }
++            /* The reader interns one pointer per symbol table entry. Exact
++             * pointer equality reuses the runtime address and its PLT index. */
++            last_target_symbol = symbol;
++            last_target_addr = symbol_addr;
++            last_target_index = symbol_index;
+         }
+ 
+         if (!apply_relocation(
+-                module, aot_text, aot_text_size, relocation->relocation_offset,
+-                relocation->relocation_addend, relocation->relocation_type,
++                module, aot_text, aot_text_size, relocation.relocation_offset,
++                relocation.relocation_addend, relocation.relocation_type,
+                 symbol_addr, symbol_index, error_buf, error_buf_size))
+             return false;
+     }
+@@ -3415,31 +3495,31 @@
+ }
+ 
+ static bool
+-do_data_relocation(AOTModule *module, AOTRelocationGroup *group,
++do_data_relocation(AOTModule *module, char *section_name,
++                   uint32 count, AOTRelocationReader *reader,
+                    char *error_buf, uint32 error_buf_size)
+ 
+ {
+     uint8 *data_addr;
+     uint32 data_size = 0, i;
+-    AOTRelocation *relocation = group->relocations;
+     void *symbol_addr = NULL;
+     char *symbol, *data_section_name;
+ 
+-    if (!strncmp(group->section_name, ".rela.", 6)) {
+-        data_section_name = group->section_name + strlen(".rela");
+-    }
+-    else if (!strncmp(group->section_name, ".rel.", 5)) {
+-        data_section_name = group->section_name + strlen(".rel");
+-    }
+-    else if (!strcmp(group->section_name, ".rdata")) {
+-        data_section_name = group->section_name;
++    if (!strncmp(section_name, ".rela.", 6)) {
++        data_section_name = section_name + strlen(".rela");
++    }
++    else if (!strncmp(section_name, ".rel.", 5)) {
++        data_section_name = section_name + strlen(".rel");
++    }
++    else if (!strcmp(section_name, ".rdata")) {
++        data_section_name = section_name;
+     }
+ #if WASM_ENABLE_STATIC_PGO != 0
+-    else if (!strncmp(group->section_name, ".rel__llvm_prf_data", 19)) {
+-        data_section_name = group->section_name + strlen(".rel");
+-    }
+-    else if (!strncmp(group->section_name, ".rela__llvm_prf_data", 20)) {
+-        data_section_name = group->section_name + strlen(".rela");
++    else if (!strncmp(section_name, ".rel__llvm_prf_data", 19)) {
++        data_section_name = section_name + strlen(".rel");
++    }
++    else if (!strncmp(section_name, ".rela__llvm_prf_data", 20)) {
++        data_section_name = section_name + strlen(".rela");
+     }
+ #endif
+     else {
+@@ -3450,14 +3530,18 @@
+ 
+     data_addr = get_data_section_addr(module, data_section_name, &data_size);
+ 
+-    if (group->relocation_count > 0 && !data_addr) {
++    if (count > 0 && !data_addr) {
+         set_error_buf(error_buf, error_buf_size,
+                       "invalid data relocation count");
+         return false;
+     }
+ 
+-    for (i = 0; i < group->relocation_count; i++, relocation++) {
+-        symbol = relocation->symbol_name;
++    for (i = 0; i < count; i++) {
++        AOTRelocation relocation;
++        if (!read_relocation(reader, module, &relocation, error_buf,
++                             error_buf_size))
++            return false;
++        symbol = relocation.symbol_name;
+         if (is_text_section(symbol)) {
+             symbol_addr = module->code;
+         }
+@@ -3477,7 +3561,7 @@
+             uint32 j;
+             for (j = 0; j < module->data_section_count; j++) {
+                 if (!strncmp(module->data_sections[j].name, symbol, 15)) {
+-                    bh_assert(relocation->relocation_addend + sizeof(uint64)
++                    bh_assert(relocation.relocation_addend + sizeof(uint64)
+                               <= module->data_sections[j].size);
+                     symbol_addr = module->data_sections[j].data;
+                     break;
+@@ -3511,8 +3595,8 @@
+         }
+ 
+         if (!apply_relocation(
+-                module, data_addr, data_size, relocation->relocation_offset,
+-                relocation->relocation_addend, relocation->relocation_type,
++                module, data_addr, data_size, relocation.relocation_offset,
++                relocation.relocation_addend, relocation.relocation_type,
+                 symbol_addr, -1, error_buf, error_buf_size))
+             return false;
+     }
+@@ -3549,9 +3633,12 @@
+                         AOTModule *module, bool is_load_from_file_buf,
+                         char *error_buf, uint32 error_buf_size)
+ {
+-    AOTRelocationGroup *groups = NULL, *group;
+     uint32 symbol_count = 0;
+-    uint32 group_count = 0, i, j, got_item_count = 0;
++    uint32 group_count = 0, i, got_item_count = 0;
++#if defined(BH_PLATFORM_WINDOWS) || defined(BUILD_TARGET_X86_64) \
++    || defined(BUILD_TARGET_AMD_64)
++    uint32 j;
++#endif
+     uint64 size;
+     uint32 *symbol_offsets, total_string_len;
+     uint8 *symbol_buf, *symbol_buf_end;
+@@ -3568,6 +3655,7 @@
+     }
+ 
+     read_uint32(buf, buf_end, total_string_len);
++    CHECK_BUF(buf, buf_end, total_string_len);
+     symbol_buf = (uint8 *)buf;
+     symbol_buf_end = symbol_buf + total_string_len;
+ 
+@@ -3699,8 +3787,6 @@
+     /* Resolve the relocations of type R_X86_64_GOTPCREL */
+     for (i = 0; i < group_count; i++) {
+         uint32 name_index, relocation_count;
+-        uint16 group_name_len;
+-        uint8 *group_name;
+ 
+         /* section name address is 4 bytes aligned. */
+         buf = (uint8 *)align_ptr(buf, sizeof(uint32));
+@@ -3712,24 +3798,17 @@
+             goto fail;
+         }
+ 
+-        group_name = symbol_buf + symbol_offsets[name_index];
+-        group_name_len = *(uint16 *)group_name;
+-        group_name += sizeof(uint16);
+-
+         read_uint32(buf, buf_end, relocation_count);
+ 
+         for (j = 0; j < relocation_count; j++) {
+-            AOTRelocation relocation = { 0 };
+-            char group_name_buf[128] = { 0 };
+-            char symbol_name_buf[128] = { 0 };
+-            uint32 symbol_index;
++            uint32 relocation_type, symbol_index;
+             uint16 symbol_name_len;
+             uint8 *symbol_name;
+ 
+             /* relocation offset and addend */
+             buf += sizeof(void *) * 2;
+ 
+-            read_uint32(buf, buf_end, relocation.relocation_type);
++            read_uint32(buf, buf_end, relocation_type);
+             read_uint32(buf, buf_end, symbol_index);
+ 
+             if (symbol_index >= symbol_count) {
+@@ -3738,20 +3817,23 @@
+                 goto fail;
+             }
+ 
++            if (relocation_type != R_X86_64_GOTPCREL
++                && relocation_type != R_X86_64_GOTPCRELX
++                && relocation_type != R_X86_64_REX_GOTPCRELX)
++                continue;
++
+             symbol_name = symbol_buf + symbol_offsets[symbol_index];
+             symbol_name_len = *(uint16 *)symbol_name;
+             symbol_name += sizeof(uint16);
+ 
+-            bh_memcpy_s(group_name_buf, (uint32)sizeof(group_name_buf),
+-                        group_name, group_name_len);
+-            bh_memcpy_s(symbol_name_buf, (uint32)sizeof(symbol_name_buf),
+-                        symbol_name, symbol_name_len);
+-
+-            if ((relocation.relocation_type == R_X86_64_GOTPCREL
+-                 || relocation.relocation_type == R_X86_64_GOTPCRELX
+-                 || relocation.relocation_type == R_X86_64_REX_GOTPCRELX)
+-                && !strncmp(symbol_name_buf, AOT_FUNC_PREFIX,
+-                            strlen(AOT_FUNC_PREFIX))) {
++            if (symbol_name_len > strlen(AOT_FUNC_PREFIX)
++                && !memcmp(symbol_name, AOT_FUNC_PREFIX,
++                           strlen(AOT_FUNC_PREFIX))) {
++                char symbol_name_buf[129] = { 0 };
++                if (symbol_name_len >= sizeof(symbol_name_buf))
++                    continue;
++                bh_memcpy_s(symbol_name_buf, (uint32)sizeof(symbol_name_buf),
++                            symbol_name, symbol_name_len);
+                 uint32 func_idx =
+                     atoi(symbol_name_buf + strlen(AOT_FUNC_PREFIX));
+                 GOTItem *got_item = module->got_item_list;
+@@ -3823,20 +3905,20 @@
+     buf = symbol_buf_end;
+     read_uint32(buf, buf_end, group_count);
+ 
+-    /* Allocate memory for relocation groups */
+-    size = sizeof(AOTRelocationGroup) * (uint64)group_count;
+-    if (size > 0
+-        && !(groups = loader_malloc_temporary(size, error_buf, error_buf_size))) {
+-        goto fail;
+-    }
+-
+-    /* Load each relocation group */
+-    for (i = 0, group = groups; i < group_count; i++, group++) {
+-        AOTRelocation *relocation;
+-        uint32 name_index;
+-
+-        /* section name address is 4 bytes aligned. */
+-        buf = (uint8 *)align_ptr(buf, sizeof(uint32));
++    AOTRelocationReader reader = {
++        .symbol_buf = symbol_buf,
++        .symbol_buf_end = symbol_buf_end,
++        .symbol_offsets = symbol_offsets,
++        .symbols = symbols,
++        .symbol_count = symbol_count,
++        .is_load_from_file_buf = is_load_from_file_buf,
++    };
++    const size_t record_size = 2 * sizeof(void *) + 2 * sizeof(uint32);
++
++    /* Decode and apply each group in file order. The serialized records
++     * already live in the section buffer, so no decoded array is needed. */
++    for (i = 0; i < group_count; i++) {
++        uint32 name_index, relocation_count;
+         read_uint32(buf, buf_end, name_index);
+ 
+         if (name_index >= symbol_count) {
+@@ -3847,60 +3929,24 @@
+ 
+         if (symbols[name_index] == NULL) {
+             uint8 *name_addr = symbol_buf + symbol_offsets[name_index];
+-
+-            read_string(name_addr, buf_end, symbols[name_index]);
+-        }
+-        group->section_name = symbols[name_index];
+-
+-        read_uint32(buf, buf_end, group->relocation_count);
+-
+-        /* Allocate memory for relocations */
+-        size = sizeof(AOTRelocation) * (uint64)group->relocation_count;
+-        if (!(group->relocations = relocation =
+-                  loader_malloc_temporary(size, error_buf, error_buf_size))) {
+-            ret = false;
++            read_string(name_addr, symbol_buf_end, symbols[name_index]);
++        }
++        char *section_name = symbols[name_index];
++
++        read_uint32(buf, buf_end, relocation_count);
++        if (relocation_count > (size_t)(buf_end - buf) / record_size) {
++            set_error_buf(error_buf, error_buf_size, "unexpected end");
+             goto fail;
+         }
+-
+-        /* Load each relocation */
+-        for (j = 0; j < group->relocation_count; j++, relocation++) {
+-            uint32 symbol_index;
+-
+-            if (sizeof(void *) == 8) {
+-                read_uint64(buf, buf_end, relocation->relocation_offset);
+-                read_uint64(buf, buf_end, relocation->relocation_addend);
+-            }
+-            else {
+-                uint32 offset32, addend32;
+-                read_uint32(buf, buf_end, offset32);
+-                relocation->relocation_offset = (uint64)offset32;
+-                read_uint32(buf, buf_end, addend32);
+-                relocation->relocation_addend = (int64)(int32)addend32;
+-            }
+-            read_uint32(buf, buf_end, relocation->relocation_type);
+-            read_uint32(buf, buf_end, symbol_index);
+-
+-            if (symbol_index >= symbol_count) {
+-                set_error_buf(error_buf, error_buf_size,
+-                              "symbol index out of range");
+-                goto fail;
+-            }
+-
+-            if (symbols[symbol_index] == NULL) {
+-                uint8 *symbol_addr = symbol_buf + symbol_offsets[symbol_index];
+-
+-                read_string(symbol_addr, buf_end, symbols[symbol_index]);
+-            }
+-            relocation->symbol_name = symbols[symbol_index];
+-        }
+-
+-        if (!strcmp(group->section_name, ".rel.text")
+-            || !strcmp(group->section_name, ".rela.text")
+-            || !strcmp(group->section_name, ".rel.ltext")
+-            || !strcmp(group->section_name, ".rela.ltext")
+-            || !strcmp(group->section_name, ".rela.literal")
++        reader.cursor = buf;
++
++        if (!strcmp(section_name, ".rel.text")
++            || !strcmp(section_name, ".rela.text")
++            || !strcmp(section_name, ".rel.ltext")
++            || !strcmp(section_name, ".rela.ltext")
++            || !strcmp(section_name, ".rela.literal")
+ #ifdef BH_PLATFORM_WINDOWS
+-            || !strcmp(group->section_name, ".text")
++            || !strcmp(section_name, ".text")
+ #endif
+         ) {
+ #if !defined(BH_PLATFORM_LINUX) && !defined(BH_PLATFORM_LINUX_SGX)   \
+@@ -3914,13 +3960,16 @@
+                 goto fail;
+             }
+ #endif
+-            if (!do_text_relocation(module, group, error_buf, error_buf_size))
++            if (!do_text_relocation(module, section_name, relocation_count,
++                                    &reader, error_buf, error_buf_size))
+                 goto fail;
+         }
+         else {
+-            if (!do_data_relocation(module, group, error_buf, error_buf_size))
++            if (!do_data_relocation(module, section_name, relocation_count,
++                                    &reader, error_buf, error_buf_size))
+                 goto fail;
+         }
++        buf = reader.cursor;
+     }
+ 
+     /* Set read only for AOT code and some data sections */
+@@ -3962,12 +4011,6 @@
+ fail:
+     if (symbols) {
+         loader_free_temporary(symbols);
+-    }
+-    if (groups) {
+-        for (i = 0, group = groups; i < group_count; i++, group++)
+-            if (group->relocations)
+-                loader_free_temporary(group->relocations);
+-        loader_free_temporary(groups);
+     }
+ 
+     (void)map_flags;

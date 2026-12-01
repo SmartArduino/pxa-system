@@ -17,6 +17,7 @@ int pxa_wamr_load_memory_begin(size_t bytes) {
     load_capacity=bytes;load_used=load_leases=0;++load_begins;return 1;
 }
 void *pxa_wamr_load_memory_scratch(size_t bytes) {
+    if (!load_arena) return NULL;
     if(fail_scratch){fail_scratch=0;return NULL;}
     size_t at=(load_used+15)&~(size_t)15;
     if(at>load_capacity || bytes>load_capacity-at)return NULL;
@@ -158,6 +159,45 @@ static void put32(uint8_t *p, uint32_t v) {
     for (unsigned n=0;n<4;++n) p[n]=(uint8_t)(v>>(8*n));
 }
 
+static void check_relocation_stream(const uint8_t *original, size_t length,
+                                    size_t runtime_base) {
+    size_t section = 8;
+    while (u32(original + section) != 5)
+        section = (section + 8 + u32(original + section + 4) + 3) & ~(size_t)3;
+    size_t body = section + 8;
+    assert(body + u32(original + section + 4) == length);
+    size_t strings = body + 4 + (size_t)u32(original + body) * 4;
+    size_t groups = (strings + 4 + u32(original + strings) + 3) & ~(size_t)3;
+    uint32_t group_count = u32(original + groups);
+    assert(group_count > 0);
+
+    /* Insert a valid empty group ahead of the original relocations. */
+    size_t first = groups + 4;
+    uint8_t *input = malloc(length + 8);
+    assert(input);
+    memcpy(input, original, first);
+    memcpy(input + first + 8, original + first, length - first);
+    put32(input + section + 4, u32(original + section + 4) + 8);
+    put32(input + groups, group_count + 1);
+    put32(input + first, u32(original + first));
+    put32(input + first + 4, 0);
+    Source source = {.bytes = input, .size = length + 8};
+    pxa_status_t status;
+    int buffered;
+    wasm_module_t module = load(&source, &status, &buffered);
+    assert(module && status == PXA_STATUS_OK && !buffered);
+    run(module);
+
+    /* Fail in the final relocation after parsing earlier valid records. */
+    memcpy(input, original, length);
+    put32(input + length - 8, UINT32_MAX);
+    source = (Source){.bytes = input, .size = length};
+    module = load(&source, &status, &buffered);
+    assert(!module && status != PXA_STATUS_OK && !buffered);
+    assert(mapped_bytes == 0 && runtime_bytes == runtime_base);
+    free(input);
+}
+
 int main(void) {
     FILE *file = fopen(PXA_WAMR_TEST_AOT_DATA_PATH,"rb");
     assert(file && !fseek(file,0,SEEK_END));
@@ -175,6 +215,7 @@ int main(void) {
     init.mem_alloc_option.allocator.free_func=c.object;
     assert(wasm_runtime_full_init(&init));
     size_t runtime_base=runtime_bytes;
+    check_relocation_stream(original, length, runtime_base);
     for (unsigned n=0;n<20;++n) {
 #ifdef PXA_WAMR_TEST_LOAD_MEMORY
         fail_reservation=n%3==0;fail_scratch=n%4==0;
