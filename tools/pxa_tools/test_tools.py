@@ -26,6 +26,10 @@ class DevelopmentToolsTest(unittest.TestCase):
                          'Linux x64 source SDK bootstrap')
     def test_offline_source_toolchain_uses_only_the_pinned_wamrc(self):
         recipe = json.loads((SDK_ROOT / 'config/wamr.json').read_text())
+        patch_key = subprocess.check_output(
+            [sys.executable, SDK_ROOT / 'tools/wamr/metadata.py', 'compiler_patch_key'],
+            text=True,
+        ).strip()
         with tempfile.TemporaryDirectory() as folder:
             cache = Path(folder)
             sdk = cache / 'sdk'
@@ -38,8 +42,10 @@ class DevelopmentToolsTest(unittest.TestCase):
             env = {'PATH': os.defpath, 'PYTHON': sys.executable, 'WASI_SDK_DIR': str(wasi),
                    'PXA_WAMR_CACHE_DIR': str(cache)}
             with patch.dict(os.environ, env, clear=True):
-                pinned = cache / f"wamrc-build-{recipe['commit']}-llvm-{recipe['llvm']['commit']}" / 'wamrc'
-                stale = cache / 'wamrc-build-old-llvm-old' / 'wamrc'
+                prefix = f"wamrc-build-{recipe['commit']}"
+                suffix = f"llvm-{recipe['llvm']['commit']}"
+                pinned = cache / f"{prefix}-{patch_key}-{suffix}" / 'wamrc'
+                stale = cache / f"{prefix}-different-patches-{suffix}" / 'wamrc'
                 stale.parent.mkdir()
                 stale.touch(mode=0o755)
                 with self.assertRaisesRegex(ToolError, 'Offline: pinned wamrc'):

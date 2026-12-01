@@ -32,7 +32,11 @@ def main() -> int:
     arguments = parser.parse_args()
     document = load(arguments.metadata)
     for key in arguments.keys:
-        value = lookup(document, key)
+        if key == "compiler_patch_key":
+            from prepare_overlay import compiler_patch_key
+            value = compiler_patch_key(arguments.metadata)
+        else:
+            value = lookup(document, key)
         if isinstance(value, (dict, list)):
             print(json.dumps(value, separators=(",", ":")))
         else:

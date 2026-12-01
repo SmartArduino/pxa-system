@@ -16,21 +16,22 @@ elif [[ $# != 0 ]]; then
   printf 'Usage: %s [--cached-only]\n' "$0" >&2
   exit 1
 fi
-pins="$("$python_bin" "$metadata_tool" commit llvm.repository llvm.ref llvm.commit)"
+pins="$("$python_bin" "$metadata_tool" commit llvm.repository llvm.ref llvm.commit compiler_patch_key)"
 {
   read -r wamr_commit
   read -r llvm_repo
   read -r llvm_ref
   read -r llvm_commit
+  read -r compiler_patch_key
 } <<< "$pins"
 wamr_source_dir="${PXA_WAMR_SOURCE_DIR:-${PXA_WAMR_COMPILER_DIR:-$pxa_system_dir/wamr}}"
 cache_dir="${PXA_WAMR_CACHE_DIR:-$pxa_system_dir/.pxa}"
-build_dir="${PXA_WAMR_BUILD_DIR:-$cache_dir/wamrc-build-$wamr_commit-llvm-$llvm_commit}"
+build_dir="${PXA_WAMR_BUILD_DIR:-$cache_dir/wamrc-build-$wamr_commit-$compiler_patch_key-llvm-$llvm_commit}"
 llvm_dir="${PXA_WAMR_LLVM_DIR:-$cache_dir/llvm-$llvm_commit}"
 # CMake's stable target name is "wamrc". Its versioned filename comes from
 # WAMR's own version.cmake, not from PXA's runtime compatibility label.
 wamrc_bin="$build_dir/wamrc"
-lock_file="${PXA_WAMR_LOCK_FILE:-$cache_dir/wamrc-$wamr_commit-llvm-$llvm_commit.lock}"
+lock_file="${PXA_WAMR_LOCK_FILE:-$cache_dir/wamrc-$wamr_commit-$compiler_patch_key-llvm-$llvm_commit.lock}"
 build_jobs="${PXA_WAMR_JOBS:-}"
 host_arch="$(uname -m)"
 host_cc="${PXA_WAMR_CC:-clang}"
@@ -181,7 +182,17 @@ if ! llvm_build_is_complete; then
 fi
 
 say "Building x86_64 host wamrc"
-cmake -S "$wamr_source_dir/wamr-compiler" -B "$build_dir" \
+compiler_source="$build_dir/pxa-wamr-source/wamr"
+extra_patches=()
+if [[ -n ${PXA_WAMR_EXTRA_PATCH_LIST:-} ]]; then
+  while IFS= read -r patch || [[ -n "$patch" ]]; do
+    if [[ -n "$patch" ]]; then extra_patches+=("--extra-patch=$patch"); fi
+  done < "$PXA_WAMR_EXTRA_PATCH_LIST"
+fi
+"$python_bin" "$pxa_system_dir/tools/wamr/prepare_overlay.py" \
+  --source "$wamr_source_dir" --output "$compiler_source" --profile compiler \
+  "${extra_patches[@]}" >&2
+cmake -S "$compiler_source/wamr-compiler" -B "$build_dir" \
   -DCMAKE_BUILD_TYPE=Release \
   -DWAMR_BUILD_WITH_CUSTOM_LLVM=1 \
   -DLLVM_DIR="$llvm_build_dir/lib/cmake/llvm" \

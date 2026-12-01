@@ -1,7 +1,7 @@
 [submodule "wamr"]
 	path = wamr
-	url = https://github.com/lucinhu/wasm-micro-runtime.git
-	branch = codex/pxa-esp-runtime
+	url = https://github.com/wasm-micro-runtime/wasm-micro-runtime.git
+	branch = main
 [submodule "ui/backends/lvgl/page_manager"]
 	path = ui/backends/lvgl/page_manager
 	url = https://github.com/lucinhu/page_manager.git

@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import subprocess
+import sys
 
 SDK = Path(__file__).resolve().parents[2]
 
@@ -49,14 +50,13 @@ def main():
         commands.append([str(value) for value in command])
         subprocess.run(command, check=True)
 
-    run(["git", "clone", "--quiet", "--shared", str(args.source.resolve()), str(source)])
-    run(["git", "-C", str(source), "checkout", "--quiet", "--detach", revision])
-    run(["git", "-C", str(source), "apply", "--check", str(patch)])
-    run(["git", "-C", str(source), "apply", str(patch)])
+    prepare = [sys.executable, str(SDK / "tools/wamr/prepare_overlay.py"),
+               "--profile", "compiler", "--source", str(args.source.resolve()),
+               "--output", str(source), "--extra-patch", str(patch)]
     range_patch = patch.with_name("initial-memory-ranges.patch")
     if args.initial_bound_ranges:
-        run(["git", "-C", str(source), "apply", "--check", str(range_patch)])
-        run(["git", "-C", str(source), "apply", str(range_patch)])
+        prepare.extend(["--extra-patch", str(range_patch)])
+    run(prepare)
     build = output / "build"
     run(["cmake", "-S", str(source / "wamr-compiler"), "-B", str(build), "-G", "Ninja",
          "-DCMAKE_BUILD_TYPE=Release", "-DWAMR_BUILD_WITH_CUSTOM_LLVM=1",

@@ -64,8 +64,7 @@ def main() -> int:
     if not OVERRIDE.is_file() or OVERRIDE.stat().st_size == 0:
         raise RuntimeError("ESP-IDF memory-map override is missing")
     wiring = INTEGRATION.read_text(encoding="utf-8")
-    for required in ("prepare_overlay.py", "patches/series",
-                     "overrides/espidf_memmap.c", "pxsys_replace_wamr_source",
+    for required in (".pxa-source", "overrides/espidf_memmap.c", "pxsys_replace_wamr_source",
                      "CMAKE_CONFIGURE_DEPENDS"):
         if required not in wiring:
             raise RuntimeError(f"WAMR CMake integration is missing {required}")

@@ -1,7 +1,7 @@
 {
-  "repository": "https://github.com/lucinhu/wasm-micro-runtime.git",
-  "commit": "f7ecaaa6a72acb9a1d1dbb6d3c7bbfacf8c84edb",
-  "version": "pxa-wamr-f7ecaaa6",
+  "repository": "https://github.com/wasm-micro-runtime/wasm-micro-runtime.git",
+  "commit": "fd3c104fff67a0df47b08b2d59bb4229b906d2d4",
+  "version": "pxa-wamr-fd3c104f",
   "engine_abi": "wamr-pxa-aot-v6-core-1",
   "llvm": {
     "repository": "https://github.com/espressif/llvm-project.git",

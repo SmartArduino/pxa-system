@@ -53,13 +53,15 @@ def main():
     if not 1 <= args.jobs <= 64:
         raise ToolError('--jobs must be in 1..64')
     metadata = json.loads((ROOT / 'config/wamr.json').read_text())
+    compiler_key = invoke([sys.executable, ROOT / 'tools/wamr/metadata.py',
+                           'compiler_patch_key'], capture=True)
     llvm = metadata['llvm']
     host = 'windows-x64' if os.name == 'nt' else platform.system().lower() + '-x64'
     cache = args.cache.resolve()
     source = Path(os.environ.get('PXA_WAMR_SOURCE_DIR', ROOT / 'wamr')).resolve()
     llvm_source = Path(os.environ.get('PXA_WAMR_LLVM_DIR', cache / ('llvm-' + llvm['commit']))).resolve()
     llvm_build = cache / ('llvm-build-' + llvm['commit'] + '-' + host)
-    build = cache / ('wamrc-' + metadata['commit'] + '-' + llvm['commit'] + '-' + host)
+    build = cache / f"wamrc-{metadata['commit']}-{compiler_key}-{llvm['commit']}-{host}"
     binary = executable(build / 'wamrc')
     with locked(build.with_suffix('.lock')):
         if args.cached_only and not binary.is_file():
@@ -88,7 +90,10 @@ def main():
                     '-DLLVM_ENABLE_ZLIB=OFF', '-DLLVM_ENABLE_ZSTD=OFF',
                     '-DLLVM_BUILD_LLVM_DYLIB=OFF', '-DLLVM_APPEND_VC_REV=ON'])
             invoke(['cmake', '--build', llvm_build, '--parallel', args.jobs])
-            invoke(['cmake', '-S', source / 'wamr-compiler', '-B', build, *options,
+            compiler_source = build / 'pxa-wamr-source/wamr'
+            invoke([sys.executable, ROOT / 'tools/wamr/prepare_overlay.py',
+                    '--source', source, '--output', compiler_source, '--profile', 'compiler'])
+            invoke(['cmake', '-S', compiler_source / 'wamr-compiler', '-B', build, *options,
                     '-DWAMR_BUILD_WITH_CUSTOM_LLVM=1',
                     '-DLLVM_DIR=' + str(llvm_build / 'lib/cmake/llvm'),
                     '-DWAMR_BUILD_PLATFORM=' + ('windows' if os.name == 'nt' else platform.system().lower()),

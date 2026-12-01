@@ -1,0 +1,75 @@
+diff --git a/core/iwasm/compilation/aot_llvm_extra.cpp b/core/iwasm/compilation/aot_llvm_extra.cpp
+--- a/core/iwasm/compilation/aot_llvm_extra.cpp
++++ b/core/iwasm/compilation/aot_llvm_extra.cpp
+@@ -191,11 +191,10 @@
+ }
+ 
+ #if LLVM_VERSION_MAJOR >= 18 && defined(WAMR_HAVE_RISCV_ASM_PARSER)
+-/* Wasm has no bswap opcode. LLVM's Wasm backend expands bswap32 into
+- * rotl(x,24) ^ (((rotl(x,16) ^ x) >> 8) & 0x00ff00ff). Recover it
+- * only when every operand is the same SSA value and every constant matches. */
++/* Wasm has no bswap opcode. Match the Wasm backend's full bswap32
++ * expansion and the shortened expansion for bswap32(x) >> 16. */
+ static Value *
+-match_wasm_bswap(Instruction &I)
++match_wasm_bswap(Instruction &I, unsigned &Shift)
+ {
+     using namespace llvm::PatternMatch;
+     Value *X;
+@@ -204,7 +203,21 @@
+     auto Masked =
+         m_c_And(m_LShr(m_c_Xor(Rot16, m_Deferred(X)), m_SpecificInt(8)),
+                 m_SpecificInt(0x00ff00ff));
+-    return match(&I, m_c_Xor(Rot24, Masked)) ? X : nullptr;
++    if (match(&I, m_c_Xor(Rot24, Masked))) {
++        Shift = 0;
++        return X;
++    }
++
++    // In the shortened form, the shift discards 24 bits so rotl(x,16)
++    // can be replaced with x << 16 before the XOR.
++    auto Low =
++        m_LShr(m_c_Xor(m_Shl(m_Deferred(X), m_SpecificInt(16)), m_Deferred(X)),
++               m_SpecificInt(24));
++    if (match(&I, m_c_Xor(m_LShr(Rot24, m_SpecificInt(16)), Low))) {
++        Shift = 16;
++        return X;
++    }
++    return nullptr;
+ }
+ 
+ static CallInst *
+@@ -288,21 +301,26 @@
+             for (Instruction &I : llvm::make_early_inc_range(BB)) {
+                 if (I.getType() != I32)
+                     continue;
+-                CallInst *Call = nullptr;
++                Instruction *Replacement = nullptr;
+                 if (use_zbb && I.getOpcode() == Instruction::Xor) {
+-                    if (Value *X = match_wasm_bswap(I)) {
++                    unsigned Shift;
++                    if (Value *X = match_wasm_bswap(I, Shift)) {
+                         auto *BSwap = Intrinsic::getDeclaration(
+                             &M, Intrinsic::bswap, I32);
+-                        Call = CallInst::Create(BSwap, { X }, "", &I);
++                        Replacement = CallInst::Create(BSwap, { X }, "", &I);
++                        if (Shift)
++                            Replacement = BinaryOperator::CreateLShr(
++                                Replacement, ConstantInt::get(I32, Shift),
++                                "", &I);
+                     }
+                 }
+                 else if (HasPie
+                          && (I.getOpcode() == Instruction::Sub
+                              || I.getOpcode() == Instruction::Add))
+-                    Call = match_esp_scaled_sub(I, Ty, Sub2, Sub4);
+-                if (Call) {
+-                    Call->setDebugLoc(I.getDebugLoc());
+-                    I.replaceAllUsesWith(Call);
++                    Replacement = match_esp_scaled_sub(I, Ty, Sub2, Sub4);
++                if (Replacement) {
++                    Replacement->setDebugLoc(I.getDebugLoc());
++                    I.replaceAllUsesWith(Replacement);
+                     I.eraseFromParent();
+                 }
+             }

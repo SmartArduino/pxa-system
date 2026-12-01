@@ -1,0 +1,1765 @@
+diff --git a/build-scripts/esp-idf/wamr/CMakeLists.txt b/build-scripts/esp-idf/wamr/CMakeLists.txt
+index c5662f2a..847eae8a 100644
+--- a/build-scripts/esp-idf/wamr/CMakeLists.txt
++++ b/build-scripts/esp-idf/wamr/CMakeLists.txt
+@@ -5,7 +5,7 @@
+ if (NOT CMAKE_BUILD_EARLY_EXPANSION)
+ 
+   if (CONFIG_IDF_TARGET_ARCH_RISCV)
+-    if (CONFIG_IDF_TARGET_ESP32P4)
++    if (CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
+       set (WAMR_BUILD_TARGET "RISCV32_ILP32F")
+     else ()
+       set (WAMR_BUILD_TARGET "RISCV32_ILP32")
+@@ -64,6 +64,10 @@ if (NOT CMAKE_BUILD_EARLY_EXPANSION)
+     set (WAMR_BUILD_PERF_PROFILING 1)
+   endif ()
+ 
++  if (CONFIG_WAMR_ENABLE_DUMP_CALL_STACK)
++    set (WAMR_BUILD_DUMP_CALL_STACK 1)
++  endif ()
++
+   if (CONFIG_WAMR_ENABLE_REF_TYPES)
+     set (WAMR_BUILD_REF_TYPES 1)
+   endif ()
+@@ -91,7 +95,7 @@ endif ()
+ 
+ idf_component_register(SRCS ${srcs}
+                        INCLUDE_DIRS ${include_dirs}
+-                       REQUIRES pthread lwip esp_timer
++                       REQUIRES pthread lwip esp_timer esp_mm
+                        KCONFIG ${CMAKE_CURRENT_LIST_DIR}/Kconfig)
+ 
+ # ESP-IDF enables -Wformat-security by default.  It must be disabled together
+@@ -101,7 +105,7 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
+                        "-Wno-format-security")
+ 
+ if (CONFIG_IDF_TARGET_ARCH_RISCV)
+-  if (CONFIG_IDF_TARGET_ESP32P4)
++  if (CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
+     target_compile_definitions(${COMPONENT_LIB} PUBLIC -DBUILD_TARGET_RISCV32_ILP32F=1)
+   else ()
+     target_compile_definitions(${COMPONENT_LIB} PUBLIC -DBUILD_TARGET_RISCV32_ILP32=1)
+diff --git a/build-scripts/esp-idf/wamr/Kconfig b/build-scripts/esp-idf/wamr/Kconfig
+index 5ed49625..0fb5e217 100644
+--- a/build-scripts/esp-idf/wamr/Kconfig
++++ b/build-scripts/esp-idf/wamr/Kconfig
+@@ -67,6 +67,10 @@ menu "WASM Micro Runtime"
+         bool "Performance profiling"
+         default n
+ 
++    config WAMR_ENABLE_DUMP_CALL_STACK
++        bool "Guest call stack diagnostics"
++        default y
++
+     config WAMR_ENABLE_REF_TYPES
+         bool "Reference types"
+         default n
+@@ -74,4 +78,41 @@ menu "WASM Micro Runtime"
+     config WAMR_ENABLE_SHARED_MEMORY
+         bool "Shared memory"
+         default n
++
++    config WAMR_LINEAR_MEMORY_IN_PSRAM
++        bool "Allocate guest linear memory and app heap in PSRAM"
++        depends on SPIRAM && (SPIRAM_USE_CAPS_ALLOC || SPIRAM_USE_MALLOC)
++        default n
++        help
++            Allocate WAMR's non-executable mmap region, which backs guest
++            linear memory and the host-managed app heap, explicitly from
++            PSRAM. Runtime metadata, native task stacks, and relocated AOT
++            code continue to use internal memory.
++
++    config WAMR_LINEAR_MEMORY_RESERVE_MAX
++        bool "Reserve the maximum linear memory size at instantiation"
++        default n
++        help
++            Build support for reserving a module's linear memory at its
++            declared (or host-capped) maximum page count when the instance is
++            created and growing it in place. memory.grow then never relocates
++            the linear memory base, so host pointers into guest memory (for
++            example DMA scan-out buffers) stay valid for the lifetime of the
++            instance. The embedder enables it per instantiation with
++            wasm_runtime_set_linear_memory_reserve_max(); instances created
++            while it is off start at their initial size as usual.
++
++    config WAMR_AOT_CODE_IN_PSRAM
++        bool "Place relocated AOT executable code in PSRAM"
++        depends on WAMR_ENABLE_AOT && SPIRAM
++        depends on SPIRAM_USE_CAPS_ALLOC || SPIRAM_USE_MALLOC
++        depends on IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31 || IDF_TARGET_ESP32S2 || IDF_TARGET_ESP32S3
++        default n
++        help
++            Allocate WAMR's relocated AOT text from executable PSRAM. ESP32-P4
++            and ESP32-S31 use their unified external-memory address ranges;
++            Xtensa targets use the platform's I-bus/D-bus mirror. Keep this
++            disabled when only guest data should use PSRAM. Xtensa literal
++            relocations may also be unable to reach runtime symbols from
++            external memory.
+ endmenu
+diff --git a/build-scripts/warnings.cmake b/build-scripts/warnings.cmake
+index 14d86ca8..e824cdeb 100644
+--- a/build-scripts/warnings.cmake
++++ b/build-scripts/warnings.cmake
+@@ -10,8 +10,12 @@ else ()
+   # -Wundef catches a feature macro that is used with #if but never given a
+   # default, which would silently evaluate to 0.  Every WASM_ENABLE_* /
+   # BH_ENABLE_* macro is expected to have an explicit value, see CONTRIBUTING.md.
++  # ESP-IDF Kconfig headers intentionally leave disabled options undefined.
++  if (NOT WAMR_BUILD_PLATFORM STREQUAL "esp-idf")
++    add_compile_options(-Wundef)
++  endif()
+   add_compile_options(
+-    -Wall -Wextra -Wformat -Wformat-security -Wundef
++    -Wall -Wextra -Wformat -Wformat-security
+      $<$<COMPILE_LANGUAGE:C>:-Wshadow>
+   )
+   # -pedantic causes warnings like "ISO C forbids initialization between function pointer and ‘void *’" which
+diff --git a/core/config.h b/core/config.h
+index ee16eebd..434c1058 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -685,6 +685,10 @@ unless used elsewhere */
+ #define WASM_MEM_DUAL_BUS_MIRROR 0
+ #endif
+ 
++#ifndef WASM_MEM_INTERNAL_DUAL_BUS_MIRROR
++#define WASM_MEM_INTERNAL_DUAL_BUS_MIRROR 0
++#endif
++
+ /* The max number of module instance contexts. */
+ #ifndef WASM_MAX_INSTANCE_CONTEXTS
+ #define WASM_MAX_INSTANCE_CONTEXTS 8
+diff --git a/core/iwasm/aot/aot_loader.c b/core/iwasm/aot/aot_loader.c
+index 121708d6..5c769f68 100644
+--- a/core/iwasm/aot/aot_loader.c
++++ b/core/iwasm/aot/aot_loader.c
+@@ -3188,12 +3188,12 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+     uint8 *aot_text = is_literal ? module->literal : module->code;
+     uint32 aot_text_size =
+         is_literal ? module->literal_size : module->code_size;
+-    uint32 i, func_index, symbol_len;
++    uint32 i, func_index;
+ #if defined(BH_PLATFORM_WINDOWS)
+     uint32 ymm_plt_index = 0, xmm_plt_index = 0;
+     uint32 real_plt_index = 0, float_plt_index = 0, j;
+ #endif
+-    char symbol_buf[128] = { 0 }, *symbol, *p;
++    const char *symbol, *p;
+     void *symbol_addr;
+     AOTRelocation *relocation = group->relocations;
+ 
+@@ -3205,17 +3205,9 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+ 
+     for (i = 0; i < group->relocation_count; i++, relocation++) {
+         int32 symbol_index = -1;
+-        symbol_len = (uint32)strlen(relocation->symbol_name);
+-        if (symbol_len + 1 <= sizeof(symbol_buf))
+-            symbol = symbol_buf;
+-        else {
+-            if (!(symbol = loader_malloc(symbol_len + 1, error_buf,
+-                                         error_buf_size))) {
+-                return false;
+-            }
+-        }
+-        bh_memcpy_s(symbol, symbol_len, relocation->symbol_name, symbol_len);
+-        symbol[symbol_len] = '\0';
++        /* load_relocation_section already obtained a stable NUL-terminated
++         * string for this symbol. It is only read during relocation. */
++        symbol = relocation->symbol_name;
+ 
+ #if WASM_ENABLE_STATIC_PGO != 0
+         if (!strcmp(symbol, "__llvm_profile_runtime")
+@@ -3231,7 +3223,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+                 || (func_index = (uint32)atoi(p)) >= module->func_count) {
+                 set_error_buf_v(error_buf, error_buf_size,
+                                 "invalid import symbol %s", symbol);
+-                goto check_symbol_fail;
++                return false;
+             }
+ #if (defined(BUILD_TARGET_X86_64) || defined(BUILD_TARGET_AMD_64)) \
+     && !defined(BH_PLATFORM_WINDOWS)
+@@ -3265,7 +3257,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+                 || (func_index = (uint32)atoi(p)) >= module->func_count) {
+                 set_error_buf_v(error_buf, error_buf_size, "invalid symbol %s",
+                                 symbol);
+-                goto check_symbol_fail;
++                return false;
+             }
+             symbol_addr = module->func_ptrs[func_index];
+         }
+@@ -3276,7 +3268,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+                 || (func_index = (uint32)atoi(p)) >= module->func_count) {
+                 set_error_buf_v(error_buf, error_buf_size, "invalid symbol %s",
+                                 symbol);
+-                goto check_symbol_fail;
++                return false;
+             }
+             symbol_addr = module->func_ptrs[func_index];
+         }
+@@ -3304,7 +3296,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+             if (!symbol_addr) {
+                 set_error_buf_v(error_buf, error_buf_size,
+                                 "invalid data section (%s)", symbol);
+-                goto check_symbol_fail;
++                return false;
+             }
+         }
+         else if (!strcmp(symbol, ".literal")) {
+@@ -3329,7 +3321,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+                                 (uint64 *)((uint8 *)symbol_addr + 8 * j))) {
+                     set_error_buf_v(error_buf, error_buf_size,
+                                     "resolve symbol %s failed", symbol);
+-                    goto check_symbol_fail;
++                    return false;
+                 }
+             }
+             ymm_plt_index++;
+@@ -3348,7 +3340,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+                                 (uint64 *)((uint8 *)symbol_addr + 8 * j))) {
+                     set_error_buf_v(error_buf, error_buf_size,
+                                     "resolve symbol %s failed", symbol);
+-                    goto check_symbol_fail;
++                    return false;
+                 }
+             }
+             xmm_plt_index++;
+@@ -3365,7 +3357,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+             if (!str2uint64(real_buf, (uint64 *)symbol_addr)) {
+                 set_error_buf_v(error_buf, error_buf_size,
+                                 "resolve symbol %s failed", symbol);
+-                goto check_symbol_fail;
++                return false;
+             }
+             real_plt_index++;
+         }
+@@ -3382,7 +3374,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+             if (!str2uint32(float_buf, (uint32 *)symbol_addr)) {
+                 set_error_buf_v(error_buf, error_buf_size,
+                                 "resolve symbol %s failed", symbol);
+-                goto check_symbol_fail;
++                return false;
+             }
+             float_plt_index++;
+         }
+@@ -3390,12 +3382,9 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+         else if (!(symbol_addr = resolve_target_sym(symbol, &symbol_index))) {
+             set_error_buf_v(error_buf, error_buf_size,
+                             "resolve symbol %s failed", symbol);
+-            goto check_symbol_fail;
++            return false;
+         }
+ 
+-        if (symbol != symbol_buf)
+-            wasm_runtime_free(symbol);
+-
+         if (!apply_relocation(
+                 module, aot_text, aot_text_size, relocation->relocation_offset,
+                 relocation->relocation_addend, relocation->relocation_type,
+@@ -3404,11 +3393,6 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+     }
+ 
+     return true;
+-
+-check_symbol_fail:
+-    if (symbol != symbol_buf)
+-        wasm_runtime_free(symbol);
+-    return false;
+ }
+ 
+ static bool
+@@ -4326,7 +4310,8 @@ create_sections(AOTModule *module, const uint8 *buf, uint32 size,
+     uint32 section_size;
+     uint64 total_size;
+     uint8 *aot_text;
+-#if (WASM_MEM_DUAL_BUS_MIRROR != 0)
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0) \
++    || (WASM_MEM_INTERNAL_DUAL_BUS_MIRROR != 0)
+     uint8 *mirrored_text;
+ #endif
+ 
+@@ -4368,7 +4353,8 @@ create_sections(AOTModule *module, const uint8 *buf, uint32 size,
+                         goto fail;
+                     }
+ 
+-#if (WASM_MEM_DUAL_BUS_MIRROR != 0)
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0) \
++    || (WASM_MEM_INTERNAL_DUAL_BUS_MIRROR != 0)
+                     mirrored_text = os_get_dbus_mirror(aot_text);
+                     bh_assert(mirrored_text != NULL);
+                     bh_memcpy_s(mirrored_text, (uint32)total_size,
+@@ -4382,8 +4368,14 @@ create_sections(AOTModule *module, const uint8 *buf, uint32 size,
+                     destroy_aot_text = true;
+ 
+                     if ((uint32)total_size > section->section_body_size) {
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0) \
++    || (WASM_MEM_INTERNAL_DUAL_BUS_MIRROR != 0)
++                        memset(mirrored_text + (uint32)section_size, 0,
++                               (uint32)total_size - section_size);
++#else
+                         memset(aot_text + (uint32)section_size, 0,
+                                (uint32)total_size - section_size);
++#endif
+                         section->section_body_size = (uint32)total_size;
+                     }
+                 }
+@@ -4504,6 +4496,11 @@ aot_load_from_aot_file(const uint8 *buf, uint32 size, const LoadArgs *args,
+     if (!module)
+         return NULL;
+ 
++    /* Initial memory segments must be cloned while parsing, before the
++       runtime's post-load ownership flag allows the input to be released.
++       This also makes partial-load cleanup use the correct ownership. */
++    module->is_binary_freeable = args->wasm_binary_freeable;
++
+     os_thread_jit_write_protect_np(false); /* Make memory writable */
+     if (!load(buf, size, module, args->wasm_binary_freeable, args->no_resolve,
+               error_buf, error_buf_size)) {
+diff --git a/core/iwasm/aot/arch/aot_reloc_riscv.c b/core/iwasm/aot/arch/aot_reloc_riscv.c
+index d05ed0d7..52def164 100644
+--- a/core/iwasm/aot/arch/aot_reloc_riscv.c
++++ b/core/iwasm/aot/arch/aot_reloc_riscv.c
+@@ -132,10 +132,12 @@ static SymbolMap target_sym_map[] = {
+     REG_SYM(__unordsf2),
+ #elif __riscv_xlen == 32
+     /* rv32f, support FP instruction but need soft routines
+-     * to convert float and long long
++     * to convert float and long long (FPU converts only to/from i32).
+      */
+     REG_SYM(__floatundisf),
+     REG_SYM(__floatdisf),
++    REG_SYM(__fixunssfdi),
++    REG_SYM(__fixsfdi),
+ #endif
+ #ifdef NEED_SOFT_DP
+     REG_SYM(__adddf3),
+diff --git a/core/iwasm/aot/arch/aot_reloc_xtensa.c b/core/iwasm/aot/arch/aot_reloc_xtensa.c
+index a866883d..7fc25083 100644
+--- a/core/iwasm/aot/arch/aot_reloc_xtensa.c
++++ b/core/iwasm/aot/arch/aot_reloc_xtensa.c
+@@ -159,22 +159,32 @@ check_reloc_offset(uint32 target_section_size, uint64 reloc_offset,
+ static void
+ put_imm16_to_addr(int16 imm16, int16 *addr)
+ {
+-    int8 bytes[8];
+-    int32 *addr_aligned1, *addr_aligned2;
+-
+-    addr_aligned1 = (int32 *)((intptr_t)addr & ~3);
+-
+-    if ((intptr_t)addr % 4 != 3) {
+-        *(int32 *)bytes = *addr_aligned1;
+-        *(int16 *)(bytes + ((intptr_t)addr % 4)) = imm16;
+-        *addr_aligned1 = *(int32 *)bytes;
++    /* Xtensa executable memory requires aligned word stores. Use memcpy for
++     * byte assembly to avoid strict-aliasing violations, and volatile stores
++     * so an optimized build cannot discard the relocation write. */
++    uint8 bytes[8];
++    volatile uint32 *addr_aligned1, *addr_aligned2;
++    uint32 word1, word2;
++    uintptr_t byte_offset = (uintptr_t)addr & 3;
++
++    addr_aligned1 = (volatile uint32 *)((uintptr_t)addr & ~(uintptr_t)3);
++    word1 = *addr_aligned1;
++    memcpy(bytes, &word1, sizeof(word1));
++
++    if (byte_offset != 3) {
++        memcpy(bytes + byte_offset, &imm16, sizeof(imm16));
++        memcpy(&word1, bytes, sizeof(word1));
++        *addr_aligned1 = word1;
+     }
+     else {
+-        addr_aligned2 = (int32 *)(((intptr_t)addr + 3) & ~3);
+-        *(int32 *)bytes = *addr_aligned1;
+-        *(int32 *)(bytes + 4) = *addr_aligned2;
+-        *(int16 *)(bytes + 3) = imm16;
+-        memcpy(addr_aligned1, bytes, 8);
++        addr_aligned2 = addr_aligned1 + 1;
++        word2 = *addr_aligned2;
++        memcpy(bytes + sizeof(word1), &word2, sizeof(word2));
++        memcpy(bytes + byte_offset, &imm16, sizeof(imm16));
++        memcpy(&word1, bytes, sizeof(word1));
++        memcpy(&word2, bytes + sizeof(word1), sizeof(word2));
++        *addr_aligned1 = word1;
++        *addr_aligned2 = word2;
+     }
+ }
+ 
+@@ -217,7 +227,8 @@ apply_relocation(AOTModule *module, uint8 *target_section_addr,
+         case R_XTENSA_32:
+         {
+             uint8 *insn_addr = target_section_addr + reloc_offset;
+-#if (WASM_MEM_DUAL_BUS_MIRROR != 0)
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0) \
++    || (WASM_MEM_INTERNAL_DUAL_BUS_MIRROR != 0)
+             insn_addr = os_get_dbus_mirror((void *)insn_addr);
+             bh_assert(insn_addr != NULL);
+ #endif
+@@ -279,7 +290,8 @@ apply_relocation(AOTModule *module, uint8 *target_section_addr,
+                 return false;
+             }
+ 
+-#if (WASM_MEM_DUAL_BUS_MIRROR != 0)
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0) \
++    || (WASM_MEM_INTERNAL_DUAL_BUS_MIRROR != 0)
+             insn_addr = os_get_dbus_mirror((void *)insn_addr);
+             bh_assert(insn_addr != NULL);
+             l32r_insn = (l32r_insn_t *)insn_addr;
+diff --git a/core/iwasm/common/wasm_exec_env.c b/core/iwasm/common/wasm_exec_env.c
+index 47752950..bfe93858 100644
+--- a/core/iwasm/common/wasm_exec_env.c
++++ b/core/iwasm/common/wasm_exec_env.c
+@@ -26,6 +26,23 @@
+ #endif
+ #endif
+ 
++#if WASM_ENABLE_THREAD_MGR != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
++#ifndef os_thread_local_attribute
++#define os_thread_local_attribute _Thread_local
++#endif
++/* Cache identity only on Guest entry. ESP-IDF's pthread_self cannot be
++   called by external FreeRTOS tasks such as the Host or timer service. */
++static os_thread_local_attribute korp_tid registered_thread_handle;
++static os_thread_local_attribute bool thread_handle_registered;
++
++bool
++wasm_exec_env_is_current_thread(const WASMExecEnv *exec_env)
++{
++    return thread_handle_registered
++           && exec_env->handle == registered_thread_handle;
++}
++#endif
++
+ WASMExecEnv *
+ wasm_exec_env_create_internal(struct WASMModuleInstanceCommon *module_inst,
+                               uint32 stack_size)
+@@ -280,10 +297,33 @@ wasm_exec_env_restore_module_inst(
+ void
+ wasm_exec_env_set_thread_info(WASMExecEnv *exec_env)
+ {
++    korp_tid self = os_self_thread();
++#if WASM_ENABLE_THREAD_MGR != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
++    registered_thread_handle = self;
++    thread_handle_registered = true;
++#endif
++
++    /*
++     * aot_call_function / wasm_call_function invoke this on every
++     * Host->Guest entry. The native stack base is immutable for a
++     * FreeRTOS task, so reuse the cached boundary when the same Host
++     * thread calls again. Refresh if the caller changed or the
++     * embedder set a new user_native_stack_boundary.
++     */
++    if (exec_env->handle == self && exec_env->native_stack_boundary
++        && (!exec_env->user_native_stack_boundary
++            || exec_env->native_stack_boundary
++                   == exec_env->user_native_stack_boundary)) {
++#if WASM_ENABLE_MEMORY_PROFILING != 0
++        exec_env->native_stack_top_min = (void *)UINTPTR_MAX;
++#endif
++        return;
++    }
++
+ #if WASM_ENABLE_THREAD_MGR != 0
+     os_mutex_lock(&exec_env->wait_lock);
+ #endif
+-    exec_env->handle = os_self_thread();
++    exec_env->handle = self;
+     if (exec_env->user_native_stack_boundary)
+         /* WASM_STACK_GUARD_SIZE isn't added for flexibility to developer,
+            he must ensure that enough guard bytes are kept. */
+diff --git a/core/iwasm/common/wasm_exec_env.h b/core/iwasm/common/wasm_exec_env.h
+index 5d80312f..d82da7d4 100644
+--- a/core/iwasm/common/wasm_exec_env.h
++++ b/core/iwasm/common/wasm_exec_env.h
+@@ -174,11 +174,12 @@ typedef struct WASMExecEnv {
+ } WASMExecEnv;
+ 
+ #if WASM_ENABLE_MEMORY_PROFILING != 0
+-#define RECORD_STACK_USAGE(e, p)               \
+-    do {                                       \
+-        if ((e)->native_stack_top_min > (p)) { \
+-            (e)->native_stack_top_min = (p);   \
+-        }                                      \
++#define RECORD_STACK_USAGE(e, p)                                      \
++    do {                                                              \
++        uintptr_t stack_position = (uintptr_t)(p);                    \
++        if ((uintptr_t)(e)->native_stack_top_min > stack_position) {  \
++            (e)->native_stack_top_min = (uint8 *)stack_position;      \
++        }                                                             \
+     } while (0)
+ #else
+ #define RECORD_STACK_USAGE(e, p) (void)0
+@@ -305,6 +306,12 @@ wasm_exec_env_restore_module_inst(
+ void
+ wasm_exec_env_set_thread_info(WASMExecEnv *exec_env);
+ 
++#if WASM_ENABLE_THREAD_MGR != 0 && WASM_ENABLE_DUMP_CALL_STACK != 0
++/* Safe for external tasks which are not registered with the native thread API. */
++bool
++wasm_exec_env_is_current_thread(const WASMExecEnv *exec_env);
++#endif
++
+ #if WASM_ENABLE_THREAD_MGR != 0
+ void *
+ wasm_exec_env_get_thread_arg(WASMExecEnv *exec_env);
+diff --git a/core/iwasm/common/wasm_memory.c b/core/iwasm/common/wasm_memory.c
+index 5560a285..af4e655b 100644
+--- a/core/iwasm/common/wasm_memory.c
++++ b/core/iwasm/common/wasm_memory.c
+@@ -24,6 +24,27 @@ typedef enum Memory_Mode {
+     MEMORY_MODE_SYSTEM_ALLOCATOR
+ } Memory_Mode;
+ 
++#if defined(WASM_LINEAR_MEMORY_RESERVE_MAX) && WASM_LINEAR_MEMORY_RESERVE_MAX != 0
++/* Set by the embedder before instantiating a module whose linear memory the
++ * host keeps raw pointers into. Off by default: memories then start at their
++ * initial size and may relocate on memory.grow, exactly as without the
++ * option. Read at instantiation only; the embedder serializes instantiations
++ * against changing it. */
++static bool linear_memory_reserve_max = false;
++
++void
++wasm_runtime_set_linear_memory_reserve_max(bool reserve_max)
++{
++    linear_memory_reserve_max = reserve_max;
++}
++
++bool
++wasm_runtime_get_linear_memory_reserve_max(void)
++{
++    return linear_memory_reserve_max;
++}
++#endif
++
+ static Memory_Mode memory_mode = MEMORY_MODE_UNKNOWN;
+ 
+ static mem_allocator_t pool_allocator = NULL;
+@@ -1821,7 +1842,11 @@ wasm_enlarge_memory_internal(WASMModuleInstanceCommon *module,
+     memory->num_bytes_per_page = num_bytes_per_page;
+     memory->cur_page_count = total_page_count;
+     memory->max_page_count = max_page_count;
+-    SET_LINEAR_MEMORY_SIZE(memory, total_size_new);
++    /* wasm_enlarge_memory[_with_idx] already holds the shared-memory lock.
++     * On 32-bit targets SET_LINEAR_MEMORY_SIZE acquires that same non-recursive
++     * lock to protect the 64-bit store, which deadlocks every successful
++     * memory.grow. Store directly while the outer lock is held. */
++    BH_ATOMIC_64_STORE(memory->memory_data_size, total_size_new);
+     memory->memory_data_end = memory->memory_data + total_size_new;
+ 
+     wasm_runtime_set_mem_bound_check_bytes(memory, total_size_new);
+@@ -2075,6 +2100,14 @@ wasm_allocate_linear_memory(uint8 **data, bool is_shared_memory,
+         map_size = max_page_count * num_bytes_per_page;
+     }
+     else
++#endif
++#if defined(WASM_LINEAR_MEMORY_RESERVE_MAX) && WASM_LINEAR_MEMORY_RESERVE_MAX != 0
++    if (linear_memory_reserve_max) {
++        /* Reserve the maximum so os_mremap can grow in place and the base
++         * address never moves. */
++        map_size = max_page_count * num_bytes_per_page;
++    }
++    else
+ #endif
+     {
+         map_size = init_page_count * num_bytes_per_page;
+diff --git a/core/iwasm/common/wasm_native.c b/core/iwasm/common/wasm_native.c
+index e1d7fbc0..e5270927 100644
+--- a/core/iwasm/common/wasm_native.c
++++ b/core/iwasm/common/wasm_native.c
+@@ -39,7 +39,7 @@ get_lib_shared_heap_export_apis(NativeSymbol **p_shared_heap_apis);
+ #endif
+ 
+ uint32
+-get_libc_wasi_export_apis(NativeSymbol **p_libc_wasi_apis);
++get_libc_wasi_export_apis(const NativeSymbol **p_libc_wasi_apis);
+ 
+ uint32
+ get_base_lib_export_apis(NativeSymbol **p_base_lib_apis);
+@@ -181,10 +181,11 @@ native_symbol_cmp(const void *native_symbol1, const void *native_symbol2)
+ }
+ 
+ static void *
+-lookup_symbol(NativeSymbol *native_symbols, uint32 n_native_symbols,
++lookup_symbol(const NativeSymbol *native_symbols, uint32 n_native_symbols,
+               const char *symbol, const char **p_signature, void **p_attachment)
+ {
+-    NativeSymbol *native_symbol, key = { 0 };
++    NativeSymbol key = { 0 };
++    const NativeSymbol *native_symbol;
+ 
+     key.symbol = symbol;
+ 
+@@ -260,8 +261,9 @@ wasm_native_resolve_symbol(const char *module_name, const char *field_name,
+ }
+ 
+ static bool
+-register_natives(const char *module_name, NativeSymbol *native_symbols,
+-                 uint32 n_native_symbols, bool call_conv_raw)
++register_sorted_natives(const char *module_name,
++                        const NativeSymbol *native_symbols,
++                        uint32 n_native_symbols, bool call_conv_raw)
+ {
+     NativeSymbolsNode *node;
+ 
+@@ -280,6 +282,17 @@ register_natives(const char *module_name, NativeSymbol *native_symbols,
+     node->next = g_native_symbols_list;
+     g_native_symbols_list = node;
+ 
++    return true;
++}
++
++static bool
++register_natives(const char *module_name, NativeSymbol *native_symbols,
++                 uint32 n_native_symbols, bool call_conv_raw)
++{
++    if (!register_sorted_natives(module_name, native_symbols, n_native_symbols,
++                                 call_conv_raw))
++        return false;
++
+     qsort(native_symbols, n_native_symbols, sizeof(NativeSymbol),
+           native_symbol_cmp);
+ 
+@@ -484,7 +497,7 @@ wasm_native_init()
+ #if WASM_ENABLE_SPEC_TEST != 0 || WASM_ENABLE_LIBC_BUILTIN != 0          \
+     || WASM_ENABLE_BASE_LIB != 0 || WASM_ENABLE_LIBC_EMCC != 0           \
+     || WASM_ENABLE_LIB_RATS != 0 || WASM_ENABLE_WASI_NN != 0             \
+-    || WASM_ENABLE_APP_FRAMEWORK != 0 || WASM_ENABLE_LIBC_WASI != 0      \
++    || WASM_ENABLE_APP_FRAMEWORK != 0                                    \
+     || WASM_ENABLE_LIB_PTHREAD != 0 || WASM_ENABLE_LIB_WASI_THREADS != 0 \
+     || WASM_ENABLE_WASI_NN != 0 || WASM_ENABLE_WASI_EPHEMERAL_NN != 0    \
+     || WASM_ENABLE_SHARED_HEAP != 0
+@@ -506,16 +519,17 @@ wasm_native_init()
+ #endif /* WASM_ENABLE_SPEC_TEST */
+ 
+ #if WASM_ENABLE_LIBC_WASI != 0
++    const NativeSymbol *wasi_symbols;
++    uint32 wasi_symbol_count;
+     g_wasi_context_key = wasm_native_create_context_key(wasi_context_dtor);
+     if (g_wasi_context_key == NULL) {
+         goto fail;
+     }
+-    n_native_symbols = get_libc_wasi_export_apis(&native_symbols);
+-    if (!wasm_native_register_natives("wasi_unstable", native_symbols,
+-                                      n_native_symbols))
+-        goto fail;
+-    if (!wasm_native_register_natives("wasi_snapshot_preview1", native_symbols,
+-                                      n_native_symbols))
++    wasi_symbol_count = get_libc_wasi_export_apis(&wasi_symbols);
++    if (!register_sorted_natives("wasi_unstable", wasi_symbols,
++                                 wasi_symbol_count, false)
++        || !register_sorted_natives("wasi_snapshot_preview1", wasi_symbols,
++                                    wasi_symbol_count, false))
+         goto fail;
+ #endif
+ 
+@@ -602,7 +616,7 @@ wasm_native_init()
+ #if WASM_ENABLE_SPEC_TEST != 0 || WASM_ENABLE_LIBC_BUILTIN != 0          \
+     || WASM_ENABLE_BASE_LIB != 0 || WASM_ENABLE_LIBC_EMCC != 0           \
+     || WASM_ENABLE_LIB_RATS != 0 || WASM_ENABLE_WASI_NN != 0             \
+-    || WASM_ENABLE_APP_FRAMEWORK != 0 || WASM_ENABLE_LIBC_WASI != 0      \
++    || WASM_ENABLE_APP_FRAMEWORK != 0                                    \
+     || WASM_ENABLE_LIB_PTHREAD != 0 || WASM_ENABLE_LIB_WASI_THREADS != 0 \
+     || WASM_ENABLE_WASI_NN != 0 || WASM_ENABLE_WASI_EPHEMERAL_NN != 0    \
+     || WASM_ENABLE_SHARED_HEAP != 0
+@@ -617,7 +631,7 @@ wasm_native_init()
+ #if WASM_ENABLE_SPEC_TEST != 0 || WASM_ENABLE_LIBC_BUILTIN != 0          \
+     || WASM_ENABLE_BASE_LIB != 0 || WASM_ENABLE_LIBC_EMCC != 0           \
+     || WASM_ENABLE_LIB_RATS != 0 || WASM_ENABLE_WASI_NN != 0             \
+-    || WASM_ENABLE_APP_FRAMEWORK != 0 || WASM_ENABLE_LIBC_WASI != 0      \
++    || WASM_ENABLE_APP_FRAMEWORK != 0                                    \
+     || WASM_ENABLE_LIB_PTHREAD != 0 || WASM_ENABLE_LIB_WASI_THREADS != 0 \
+     || WASM_ENABLE_WASI_NN != 0 || WASM_ENABLE_WASI_EPHEMERAL_NN != 0    \
+     || WASM_ENABLE_SHARED_HEAP != 0
+diff --git a/core/iwasm/common/wasm_native.h b/core/iwasm/common/wasm_native.h
+index 9a6afee1..d0c2f93f 100644
+--- a/core/iwasm/common/wasm_native.h
++++ b/core/iwasm/common/wasm_native.h
+@@ -17,7 +17,7 @@ extern "C" {
+ typedef struct NativeSymbolsNode {
+     struct NativeSymbolsNode *next;
+     const char *module_name;
+-    NativeSymbol *native_symbols;
++    const NativeSymbol *native_symbols;
+     uint32 n_native_symbols;
+     bool call_conv_raw;
+ } NativeSymbolsNode, *NativeSymbolsList;
+diff --git a/core/iwasm/common/wasm_runtime_common.c b/core/iwasm/common/wasm_runtime_common.c
+index 69429d8b..b12dc050 100644
+--- a/core/iwasm/common/wasm_runtime_common.c
++++ b/core/iwasm/common/wasm_runtime_common.c
+@@ -2078,11 +2078,11 @@ wasm_runtime_dump_module_inst_mem_consumption(
+     }
+ #endif
+ 
+-    LOG_VERBOSE("WASM module inst memory consumption, total size: %lu",
++    LOG_VERBOSE("WASM module inst memory consumption, total size: %" PRIu64,
+                 mem_conspn.total_size);
+     LOG_VERBOSE("    module inst struct size: %u",
+                 mem_conspn.module_inst_struct_size);
+-    LOG_VERBOSE("    memories size: %lu", mem_conspn.memories_size);
++    LOG_VERBOSE("    memories size: %" PRIu64, mem_conspn.memories_size);
+     LOG_VERBOSE("        app heap size: %u", mem_conspn.app_heap_size);
+     LOG_VERBOSE("    tables size: %u", mem_conspn.tables_size);
+     LOG_VERBOSE("    functions size: %u", mem_conspn.functions_size);
+diff --git a/core/iwasm/compilation/aot_emit_aot_file.c b/core/iwasm/compilation/aot_emit_aot_file.c
+index 3628df02..fa65d760 100644
+--- a/core/iwasm/compilation/aot_emit_aot_file.c
++++ b/core/iwasm/compilation/aot_emit_aot_file.c
+@@ -57,6 +57,7 @@ struct AOTObjectData {
+     AOTTargetInfo target_info;
+ 
+     void *text;
++    uint8 *linked_text;
+     uint32 text_size;
+ 
+     void *text_unlikely;
+@@ -4182,6 +4183,88 @@ get_relocation_groups_count(AOTObjectData *obj_data, uint32 *p_count)
+     return true;
+ }
+ 
++/* RV32 AUIPC/JALR calls to a defined function in the same text section
++ * have a load-address-independent displacement. Bind the canonical LLVM
++ * pair without changing either instruction's registers or its length. */
++static bool
++bind_rv32_local_call(const AOTObjectData *obj, const AOTRelocation *rel)
++{
++    enum { riscv_call = 18, riscv_call_plt = 19 };
++    const char *name = rel->symbol_name;
++    char *end;
++    unsigned long index;
++    uint8 *pair;
++    uint32 upper, lower, displacement;
++    const AOTObjectFunc *func;
++
++    if ((rel->relocation_type != riscv_call
++         && rel->relocation_type != riscv_call_plt)
++        || rel->relocation_addend != 0 || obj->text_size < 8
++        || rel->relocation_offset > obj->text_size - 8
++        || (rel->relocation_offset & 1) || !name
++        || !str_starts_with(name, AOT_FUNC_PREFIX))
++        return false;
++
++    index = strtoul(name + strlen(AOT_FUNC_PREFIX), &end, 10);
++    if (end == name + strlen(AOT_FUNC_PREFIX) || *end || index >= obj->func_count)
++        return false;
++    func = &obj->funcs[index];
++    if (!func->func_name || strcmp(name, func->func_name)
++        || func->text_offset >= obj->text_size || (func->text_offset & 1))
++        return false;
++
++    pair = obj->linked_text + rel->relocation_offset;
++    memcpy(&upper, pair, sizeof(upper));
++    memcpy(&lower, pair + 4, sizeof(lower));
++    if (!is_little_endian()) {
++        exchange_uint32((uint8 *)&upper);
++        exchange_uint32((uint8 *)&lower);
++    }
++    if ((upper & 0xfffff07f) != 0x17 || (lower & 0xfff0707f) != 0x67
++        || !(upper & 0xf80) || ((upper >> 7) & 31) != ((lower >> 15) & 31))
++        return false;
++
++    displacement = (uint32)func->text_offset - (uint32)rel->relocation_offset;
++    upper |= (displacement + 0x800u) & 0xfffff000u;
++    lower |= displacement << 20;
++    if (!is_little_endian()) {
++        exchange_uint32((uint8 *)&upper);
++        exchange_uint32((uint8 *)&lower);
++    }
++    memcpy(pair, &upper, sizeof(upper));
++    memcpy(pair + 4, &lower, sizeof(lower));
++    return true;
++}
++
++static void
++bind_rv32_text_calls(AOTObjectData *obj, AOTRelocationGroup *group)
++{
++    uint32 i, remaining = 0;
++    if (obj->comp_ctx->is_indirect_mode
++        || LLVMBinaryGetType(obj->binary) != LLVMBinaryTypeELF32L
++        || obj->target_info.e_machine != 243 /* EM_RISCV */
++        || strcmp(group->section_name, ".rela.text") || !obj->text_size
++        || !group->relocation_count)
++        return;
++
++    /* The object may be backed by a read-only LLVM memory buffer. */
++    if (!obj->linked_text) {
++        if (!(obj->linked_text = wasm_runtime_malloc(obj->text_size)))
++            return;
++        memcpy(obj->linked_text, obj->text, obj->text_size);
++        obj->text = obj->linked_text;
++    }
++    for (i = 0; i < group->relocation_count; i++) {
++        AOTRelocation *rel = &group->relocations[i];
++        if (!rel->is_symbol_name_allocated && bind_rv32_local_call(obj, rel))
++            continue;
++        if (remaining != i)
++            group->relocations[remaining] = *rel;
++        remaining++;
++    }
++    group->relocation_count = remaining;
++}
++
+ static bool
+ aot_resolve_object_relocation_groups(AOTObjectData *obj_data)
+ {
+@@ -4240,6 +4323,19 @@ aot_resolve_object_relocation_groups(AOTObjectData *obj_data)
+                 return false;
+             }
+ 
++            if (relocation_group->relocation_count) {
++                bind_rv32_text_calls(obj_data, relocation_group);
++                if (!relocation_group->relocation_count) {
++                    /* All calls were bound. This plain .rela.text group has
++                     * no owned section or symbol names. */
++                    wasm_runtime_free(relocation_group->relocations);
++                    memset(relocation_group, 0, sizeof(*relocation_group));
++                    obj_data->relocation_group_count--;
++                    LLVMMoveToNextSection(sec_itr);
++                    continue;
++                }
++            }
++
+             if (obj_data->comp_ctx->enable_llvm_pgo
+                 && (!strcmp(name, ".rela__llvm_prf_data")
+                     || !strcmp(name, ".rel__llvm_prf_data"))) {
+@@ -4333,6 +4429,8 @@ aot_obj_data_destroy(AOTObjectData *obj_data)
+         LLVMDisposeBinary(obj_data->binary);
+     if (obj_data->mem_buf)
+         LLVMDisposeMemoryBuffer(obj_data->mem_buf);
++    if (obj_data->linked_text)
++        wasm_runtime_free(obj_data->linked_text);
+     if (obj_data->funcs)
+         wasm_runtime_free(obj_data->funcs);
+     if (obj_data->data_sections) {
+diff --git a/core/iwasm/compilation/aot_llvm.c b/core/iwasm/compilation/aot_llvm.c
+index c0436193..b2014a1b 100644
+--- a/core/iwasm/compilation/aot_llvm.c
++++ b/core/iwasm/compilation/aot_llvm.c
+@@ -1194,9 +1194,20 @@ create_memory_info(const AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
+     WASMModule *module = comp_ctx->comp_data->wasm_module;
+     WASMFunction *func = module->functions[func_index];
+     LLVMTypeRef bound_check_type;
++    /* Private wasm32 memory with explicit equal limits cannot grow or
++     * shrink, even across imported calls. Host heap insertion increases
++     * both limits equally; retain runtime bounds instead of baking in the
++     * module's original size. Imported/shared/memory64 memories stay on the
++     * existing reload path. */
++    bool fixed_local_memory =
++        module->import_memory_count == 0 && module->memory_count == 1
++        && module->memories[0].flags == MAX_PAGE_COUNT_FLAG
++        && module->memories[0].init_page_count > 0
++        && module->memories[0].init_page_count
++               == module->memories[0].max_page_count;
+     bool mem_space_unchanged =
+         (!func->has_op_memory_grow && !func->has_op_func_call)
+-        || (!module->possible_memory_grow);
++        || (!module->possible_memory_grow) || fixed_local_memory;
+ #if WASM_ENABLE_SHARED_MEMORY != 0
+     bool is_shared_memory;
+ #endif
+@@ -2609,6 +2620,9 @@ aot_compiler_init(void)
+     LLVMInitializeAllTargets();
+     LLVMInitializeAllTargetMCs();
+     LLVMInitializeAllAsmPrinters();
++#ifdef WAMR_HAVE_RISCV_ASM_PARSER
++    LLVMInitializeRISCVAsmParser();
++#endif
+ #else
+     /* Init environment of native for JIT compiler */
+     LLVMInitializeNativeTarget();
+diff --git a/core/iwasm/compilation/aot_llvm_extra.cpp b/core/iwasm/compilation/aot_llvm_extra.cpp
+index cfa677d7..957c5b99 100644
+--- a/core/iwasm/compilation/aot_llvm_extra.cpp
++++ b/core/iwasm/compilation/aot_llvm_extra.cpp
+@@ -30,6 +30,8 @@
+ #include <llvm/IR/DerivedTypes.h>
+ #include <llvm/IR/Module.h>
+ #include <llvm/IR/Instructions.h>
++#include <llvm/IR/InlineAsm.h>
++#include <llvm/IR/PatternMatch.h>
+ #include <llvm/IR/IntrinsicInst.h>
+ #include <llvm/IR/PassManager.h>
+ #include <llvm/Support/CommandLine.h>
+@@ -188,6 +190,127 @@ aot_check_simd_compatibility(LLVMTargetMachineRef target_machine)
+ #endif /* WASM_ENABLE_SIMD */
+ }
+ 
++#if LLVM_VERSION_MAJOR >= 18 && defined(WAMR_HAVE_RISCV_ASM_PARSER)
++/* Wasm has no bswap opcode. LLVM's Wasm backend expands bswap32 into
++ * rotl(x,24) ^ (((rotl(x,16) ^ x) >> 8) & 0x00ff00ff). Recover it
++ * only when every operand is the same SSA value and every constant matches. */
++static Value *
++match_wasm_bswap(Instruction &I)
++{
++    using namespace llvm::PatternMatch;
++    Value *X;
++    auto Rot24 = m_FShl(m_Value(X), m_Deferred(X), m_SpecificInt(24));
++    auto Rot16 = m_FShl(m_Deferred(X), m_Deferred(X), m_SpecificInt(16));
++    auto Masked =
++        m_c_And(m_LShr(m_c_Xor(Rot16, m_Deferred(X)), m_SpecificInt(8)),
++                m_SpecificInt(0x00ff00ff));
++    return match(&I, m_c_Xor(Rot24, Masked)) ? X : nullptr;
++}
++
++static CallInst *
++match_esp_scaled_sub(Instruction &I, FunctionType *Ty, InlineAsm *Sub2,
++                     InlineAsm *Sub4)
++{
++    using namespace llvm::PatternMatch;
++    Value *Base, *Index;
++    ConstantInt *Scale;
++    InlineAsm *Op;
++    if (match(&I, m_Sub(m_Value(Base),
++                        m_OneUse(m_Shl(m_Value(Index), m_ConstantInt(Scale)))))
++        && (Scale->equalsInt(1) || Scale->equalsInt(2)))
++        Op = Scale->equalsInt(1) ? Sub2 : Sub4;
++    else if (match(&I, m_c_Add(m_Value(Base),
++                               m_OneUse(m_Mul(m_Value(Index),
++                                              m_ConstantInt(Scale)))))
++             && (Scale->getSExtValue() == -2 || Scale->getSExtValue() == -4))
++        Op = Scale->getSExtValue() == -2 ? Sub2 : Sub4;
++    else
++        return nullptr;
++
++    /* These PIE arithmetic instructions only read and write ordinary GPRs. */
++    auto *Call = CallInst::Create(Ty, Op, { Base, Index }, "", &I);
++    Call->setDoesNotAccessMemory();
++    Call->setDoesNotThrow();
++    Call->addFnAttr(Attribute::WillReturn);
++    return Call;
++}
++
++/* A reserved Wasm export opts a leaf kernel into Zbb. The guest keeps a
++ * baseline implementation and selects the kernel only on a capable host.
++ * Set attributes before LTO so inlining respects the ISA boundary. */
++static void
++mark_rv32_zbb_variants(Module &M, const TargetMachine &TM, WASMModule *wasm)
++{
++    if (TM.getTargetTriple().getArch() != Triple::riscv32 || !wasm)
++        return;
++    for (uint32 i = 0; i < wasm->export_count; ++i) {
++        const auto &exp = wasm->exports[i];
++        if (exp.kind != EXPORT_KIND_FUNC
++            || exp.index < wasm->import_function_count
++            || !StringRef(exp.name).starts_with("__wamr_rv32_zbb_"))
++            continue;
++        const auto index =
++            std::to_string(exp.index - wasm->import_function_count);
++        Function *F = M.getFunction(AOT_FUNC_INTERNAL_PREFIX + index);
++        if (!F)
++            F = M.getFunction(AOT_FUNC_PREFIX + index);
++        if (F) {
++            F->addFnAttr("target-features",
++                         (TM.getTargetFeatureString() + ",+zbb").str());
++            F->addFnAttr(Attribute::NoInline);
++        }
++    }
++}
++
++static void
++lower_rv32_arithmetic(Module &M, const TargetMachine &TM)
++{
++    if (TM.getTargetTriple().getArch() != Triple::riscv32)
++        return;
++    const MCSubtargetInfo *STI = TM.getMCSubtargetInfo();
++    auto Enabled = [&](StringRef Name) {
++        return llvm::any_of(STI->getAllProcessorFeatures(), [&](const auto &F) {
++            return Name == F.Key && STI->getFeatureBits()[F.Value];
++        });
++    };
++    bool HasPie = Enabled("xesppie"), HasZbb = Enabled("zbb");
++
++    Type *I32 = Type::getInt32Ty(M.getContext());
++    FunctionType *Ty = FunctionType::get(I32, { I32, I32 }, false);
++    auto *Sub2 = InlineAsm::get(Ty, "esp.subx2 $0, $1, $2", "=r,r,r", false);
++    auto *Sub4 = InlineAsm::get(Ty, "esp.subx4 $0, $1, $2", "=r,r,r", false);
++    for (Function &F : M) {
++        bool use_zbb = HasZbb || (F.hasFnAttribute("target-features")
++            && F.getFnAttribute("target-features").getValueAsString().ends_with(",+zbb"));
++        if (!HasPie && !use_zbb)
++            continue;
++        for (BasicBlock &BB : F) {
++            for (Instruction &I : llvm::make_early_inc_range(BB)) {
++                if (I.getType() != I32)
++                    continue;
++                CallInst *Call = nullptr;
++                if (use_zbb && I.getOpcode() == Instruction::Xor) {
++                    if (Value *X = match_wasm_bswap(I)) {
++                        auto *BSwap = Intrinsic::getDeclaration(
++                            &M, Intrinsic::bswap, I32);
++                        Call = CallInst::Create(BSwap, { X }, "", &I);
++                    }
++                }
++                else if (HasPie
++                         && (I.getOpcode() == Instruction::Sub
++                             || I.getOpcode() == Instruction::Add))
++                    Call = match_esp_scaled_sub(I, Ty, Sub2, Sub4);
++                if (Call) {
++                    Call->setDebugLoc(I.getDebugLoc());
++                    I.replaceAllUsesWith(Call);
++                    I.eraseFromParent();
++                }
++            }
++        }
++    }
++}
++#endif
++
+ void
+ aot_apply_llvm_new_pass_manager(AOTCompContext *comp_ctx, LLVMModuleRef module)
+ {
+@@ -313,6 +436,10 @@ aot_apply_llvm_new_pass_manager(AOTCompContext *comp_ctx, LLVMModuleRef module)
+ #endif
+ 
+     Module *M = reinterpret_cast<Module *>(module);
++#if LLVM_VERSION_MAJOR >= 18 && defined(WAMR_HAVE_RISCV_ASM_PARSER)
++    if (!comp_ctx->is_jit_mode)
++        mark_rv32_zbb_variants(*M, *TM, comp_ctx->comp_data->wasm_module);
++#endif
+     if (disable_llvm_lto) {
+         for (Function &F : *M) {
+             F.addFnAttr("disable-tail-calls", "true");
+@@ -402,6 +529,10 @@ aot_apply_llvm_new_pass_manager(AOTCompContext *comp_ctx, LLVMModuleRef module)
+     }
+ 
+     MPM.run(*M, MAM);
++#if LLVM_VERSION_MAJOR >= 18 && defined(WAMR_HAVE_RISCV_ASM_PARSER)
++    if (!comp_ctx->is_jit_mode && comp_ctx->opt_level > 0)
++        lower_rv32_arithmetic(*M, *TM);
++#endif
+ }
+ 
+ char *
+diff --git a/core/iwasm/include/wasm_export.h b/core/iwasm/include/wasm_export.h
+index 210bd4c0..b4b87b84 100644
+--- a/core/iwasm/include/wasm_export.h
++++ b/core/iwasm/include/wasm_export.h
+@@ -401,6 +401,23 @@ wasm_runtime_set_log_level(log_level_t level);
+ WASM_RUNTIME_API_EXTERN bool
+ wasm_runtime_is_running_mode_supported(RunningMode running_mode);
+ 
++/**
++ * Choose whether instances created from now on reserve their maximum linear
++ * memory size up front (so memory.grow never relocates the base) or start at
++ * the initial size. Only available when the runtime is built with
++ * WASM_LINEAR_MEMORY_RESERVE_MAX; the default is false.
++ *
++ * @param reserve_max true to reserve the maximum at instantiation
++ */
++WASM_RUNTIME_API_EXTERN void
++wasm_runtime_set_linear_memory_reserve_max(bool reserve_max);
++
++/**
++ * @return the setting last passed to wasm_runtime_set_linear_memory_reserve_max
++ */
++WASM_RUNTIME_API_EXTERN bool
++wasm_runtime_get_linear_memory_reserve_max(void);
++
+ /**
+  * Set the default running mode for the runtime. It is inherited
+  * to set the running mode of a module instance when it is instantiated,
+diff --git a/core/iwasm/libraries/libc-uvwasi/libc_uvwasi_wrapper.c b/core/iwasm/libraries/libc-uvwasi/libc_uvwasi_wrapper.c
+index fad77406..1513504b 100644
+--- a/core/iwasm/libraries/libc-uvwasi/libc_uvwasi_wrapper.c
++++ b/core/iwasm/libraries/libc-uvwasi/libc_uvwasi_wrapper.c
+@@ -1112,56 +1112,57 @@ wasi_sched_yield(wasm_exec_env_t exec_env)
+     { #func_name, wasi_##func_name, signature, NULL }
+ /* clang-format on */
+ 
+-static NativeSymbol native_symbols_libc_wasi[] = {
++/* Keep in strcmp order for binary search in both WASI namespaces. */
++static const NativeSymbol native_symbols_libc_wasi[] = {
+     REG_NATIVE_FUNC(args_get, "(**)i"),
+     REG_NATIVE_FUNC(args_sizes_get, "(**)i"),
+     REG_NATIVE_FUNC(clock_res_get, "(i*)i"),
+     REG_NATIVE_FUNC(clock_time_get, "(iI*)i"),
+     REG_NATIVE_FUNC(environ_get, "(**)i"),
+     REG_NATIVE_FUNC(environ_sizes_get, "(**)i"),
+-    REG_NATIVE_FUNC(fd_prestat_get, "(i*)i"),
+-    REG_NATIVE_FUNC(fd_prestat_dir_name, "(i*~)i"),
++    REG_NATIVE_FUNC(fd_advise, "(iIIi)i"),
++    REG_NATIVE_FUNC(fd_allocate, "(iII)i"),
+     REG_NATIVE_FUNC(fd_close, "(i)i"),
+     REG_NATIVE_FUNC(fd_datasync, "(i)i"),
++    REG_NATIVE_FUNC(fd_fdstat_get, "(i*)i"),
++    REG_NATIVE_FUNC(fd_fdstat_set_flags, "(ii)i"),
++    REG_NATIVE_FUNC(fd_fdstat_set_rights, "(iII)i"),
++    REG_NATIVE_FUNC(fd_filestat_get, "(i*)i"),
++    REG_NATIVE_FUNC(fd_filestat_set_size, "(iI)i"),
++    REG_NATIVE_FUNC(fd_filestat_set_times, "(iIIi)i"),
+     REG_NATIVE_FUNC(fd_pread, "(i*iI*)i"),
++    REG_NATIVE_FUNC(fd_prestat_dir_name, "(i*~)i"),
++    REG_NATIVE_FUNC(fd_prestat_get, "(i*)i"),
+     REG_NATIVE_FUNC(fd_pwrite, "(i*iI*)i"),
+     REG_NATIVE_FUNC(fd_read, "(i*i*)i"),
++    REG_NATIVE_FUNC(fd_readdir, "(i*~I*)i"),
+     REG_NATIVE_FUNC(fd_renumber, "(ii)i"),
+     REG_NATIVE_FUNC(fd_seek, "(iIi*)i"),
+-    REG_NATIVE_FUNC(fd_tell, "(i*)i"),
+-    REG_NATIVE_FUNC(fd_fdstat_get, "(i*)i"),
+-    REG_NATIVE_FUNC(fd_fdstat_set_flags, "(ii)i"),
+-    REG_NATIVE_FUNC(fd_fdstat_set_rights, "(iII)i"),
+     REG_NATIVE_FUNC(fd_sync, "(i)i"),
++    REG_NATIVE_FUNC(fd_tell, "(i*)i"),
+     REG_NATIVE_FUNC(fd_write, "(i*i*)i"),
+-    REG_NATIVE_FUNC(fd_advise, "(iIIi)i"),
+-    REG_NATIVE_FUNC(fd_allocate, "(iII)i"),
+     REG_NATIVE_FUNC(path_create_directory, "(i*~)i"),
++    REG_NATIVE_FUNC(path_filestat_get, "(ii*~*)i"),
++    REG_NATIVE_FUNC(path_filestat_set_times, "(ii*~IIi)i"),
+     REG_NATIVE_FUNC(path_link, "(ii*~i*~)i"),
+     REG_NATIVE_FUNC(path_open, "(ii*~iIIi*)i"),
+-    REG_NATIVE_FUNC(fd_readdir, "(i*~I*)i"),
+     REG_NATIVE_FUNC(path_readlink, "(i*~*~*)i"),
++    REG_NATIVE_FUNC(path_remove_directory, "(i*~)i"),
+     REG_NATIVE_FUNC(path_rename, "(i*~i*~)i"),
+-    REG_NATIVE_FUNC(fd_filestat_get, "(i*)i"),
+-    REG_NATIVE_FUNC(fd_filestat_set_times, "(iIIi)i"),
+-    REG_NATIVE_FUNC(fd_filestat_set_size, "(iI)i"),
+-    REG_NATIVE_FUNC(path_filestat_get, "(ii*~*)i"),
+-    REG_NATIVE_FUNC(path_filestat_set_times, "(ii*~IIi)i"),
+     REG_NATIVE_FUNC(path_symlink, "(*~i*~)i"),
+     REG_NATIVE_FUNC(path_unlink_file, "(i*~)i"),
+-    REG_NATIVE_FUNC(path_remove_directory, "(i*~)i"),
+     REG_NATIVE_FUNC(poll_oneoff, "(**i*)i"),
+     REG_NATIVE_FUNC(proc_exit, "(i)"),
+     REG_NATIVE_FUNC(proc_raise, "(i)i"),
+     REG_NATIVE_FUNC(random_get, "(*~)i"),
++    REG_NATIVE_FUNC(sched_yield, "()i"),
+     REG_NATIVE_FUNC(sock_recv, "(i*ii**)i"),
+     REG_NATIVE_FUNC(sock_send, "(i*ii*)i"),
+     REG_NATIVE_FUNC(sock_shutdown, "(ii)i"),
+-    REG_NATIVE_FUNC(sched_yield, "()i"),
+ };
+ 
+ uint32
+-get_libc_wasi_export_apis(NativeSymbol **p_libc_wasi_apis)
++get_libc_wasi_export_apis(const NativeSymbol **p_libc_wasi_apis)
+ {
+     *p_libc_wasi_apis = native_symbols_libc_wasi;
+     return sizeof(native_symbols_libc_wasi) / sizeof(NativeSymbol);
+diff --git a/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c b/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c
+index 06d2c412..613bab8e 100644
+--- a/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c
++++ b/core/iwasm/libraries/libc-wasi/libc_wasi_wrapper.c
+@@ -2383,48 +2383,50 @@ wasi_sched_yield(wasm_exec_env_t exec_env)
+     { #func_name, wasi_##func_name, signature, NULL }
+ /* clang-format on */
+ 
+-static NativeSymbol native_symbols_libc_wasi[] = {
++/* Keep in strcmp order for binary search in both WASI namespaces. */
++static const NativeSymbol native_symbols_libc_wasi[] = {
+     REG_NATIVE_FUNC(args_get, "(**)i"),
+     REG_NATIVE_FUNC(args_sizes_get, "(**)i"),
+     REG_NATIVE_FUNC(clock_res_get, "(i*)i"),
+     REG_NATIVE_FUNC(clock_time_get, "(iI*)i"),
+     REG_NATIVE_FUNC(environ_get, "(**)i"),
+     REG_NATIVE_FUNC(environ_sizes_get, "(**)i"),
+-    REG_NATIVE_FUNC(fd_prestat_get, "(i*)i"),
+-    REG_NATIVE_FUNC(fd_prestat_dir_name, "(i*~)i"),
++    REG_NATIVE_FUNC(fd_advise, "(iIIi)i"),
++    REG_NATIVE_FUNC(fd_allocate, "(iII)i"),
+     REG_NATIVE_FUNC(fd_close, "(i)i"),
+     REG_NATIVE_FUNC(fd_datasync, "(i)i"),
++    REG_NATIVE_FUNC(fd_fdstat_get, "(i*)i"),
++    REG_NATIVE_FUNC(fd_fdstat_set_flags, "(ii)i"),
++    REG_NATIVE_FUNC(fd_fdstat_set_rights, "(iII)i"),
++    REG_NATIVE_FUNC(fd_filestat_get, "(i*)i"),
++    REG_NATIVE_FUNC(fd_filestat_set_size, "(iI)i"),
++    REG_NATIVE_FUNC(fd_filestat_set_times, "(iIIi)i"),
+     REG_NATIVE_FUNC(fd_pread, "(i*iI*)i"),
++    REG_NATIVE_FUNC(fd_prestat_dir_name, "(i*~)i"),
++    REG_NATIVE_FUNC(fd_prestat_get, "(i*)i"),
+     REG_NATIVE_FUNC(fd_pwrite, "(i*iI*)i"),
+     REG_NATIVE_FUNC(fd_read, "(i*i*)i"),
++    REG_NATIVE_FUNC(fd_readdir, "(i*~I*)i"),
+     REG_NATIVE_FUNC(fd_renumber, "(ii)i"),
+     REG_NATIVE_FUNC(fd_seek, "(iIi*)i"),
+-    REG_NATIVE_FUNC(fd_tell, "(i*)i"),
+-    REG_NATIVE_FUNC(fd_fdstat_get, "(i*)i"),
+-    REG_NATIVE_FUNC(fd_fdstat_set_flags, "(ii)i"),
+-    REG_NATIVE_FUNC(fd_fdstat_set_rights, "(iII)i"),
+     REG_NATIVE_FUNC(fd_sync, "(i)i"),
++    REG_NATIVE_FUNC(fd_tell, "(i*)i"),
+     REG_NATIVE_FUNC(fd_write, "(i*i*)i"),
+-    REG_NATIVE_FUNC(fd_advise, "(iIIi)i"),
+-    REG_NATIVE_FUNC(fd_allocate, "(iII)i"),
+     REG_NATIVE_FUNC(path_create_directory, "(i*~)i"),
++    REG_NATIVE_FUNC(path_filestat_get, "(ii*~*)i"),
++    REG_NATIVE_FUNC(path_filestat_set_times, "(ii*~IIi)i"),
+     REG_NATIVE_FUNC(path_link, "(ii*~i*~)i"),
+     REG_NATIVE_FUNC(path_open, "(ii*~iIIi*)i"),
+-    REG_NATIVE_FUNC(fd_readdir, "(i*~I*)i"),
+     REG_NATIVE_FUNC(path_readlink, "(i*~*~*)i"),
++    REG_NATIVE_FUNC(path_remove_directory, "(i*~)i"),
+     REG_NATIVE_FUNC(path_rename, "(i*~i*~)i"),
+-    REG_NATIVE_FUNC(fd_filestat_get, "(i*)i"),
+-    REG_NATIVE_FUNC(fd_filestat_set_times, "(iIIi)i"),
+-    REG_NATIVE_FUNC(fd_filestat_set_size, "(iI)i"),
+-    REG_NATIVE_FUNC(path_filestat_get, "(ii*~*)i"),
+-    REG_NATIVE_FUNC(path_filestat_set_times, "(ii*~IIi)i"),
+     REG_NATIVE_FUNC(path_symlink, "(*~i*~)i"),
+     REG_NATIVE_FUNC(path_unlink_file, "(i*~)i"),
+-    REG_NATIVE_FUNC(path_remove_directory, "(i*~)i"),
+     REG_NATIVE_FUNC(poll_oneoff, "(**i*)i"),
+     REG_NATIVE_FUNC(proc_exit, "(i)"),
+     REG_NATIVE_FUNC(proc_raise, "(i)i"),
+     REG_NATIVE_FUNC(random_get, "(*~)i"),
++    REG_NATIVE_FUNC(sched_yield, "()i"),
+     REG_NATIVE_FUNC(sock_accept, "(ii*)i"),
+     REG_NATIVE_FUNC(sock_addr_local, "(i*)i"),
+     REG_NATIVE_FUNC(sock_addr_remote, "(i*)i"),
+@@ -2433,6 +2435,10 @@ static NativeSymbol native_symbols_libc_wasi[] = {
+     REG_NATIVE_FUNC(sock_close, "(i)i"),
+     REG_NATIVE_FUNC(sock_connect, "(i*)i"),
+     REG_NATIVE_FUNC(sock_get_broadcast, "(i*)i"),
++    REG_NATIVE_FUNC(sock_get_ip_multicast_loop, "(ii*)i"),
++    REG_NATIVE_FUNC(sock_get_ip_multicast_ttl, "(i*)i"),
++    REG_NATIVE_FUNC(sock_get_ip_ttl, "(i*)i"),
++    REG_NATIVE_FUNC(sock_get_ipv6_only, "(i*)i"),
+     REG_NATIVE_FUNC(sock_get_keep_alive, "(i*)i"),
+     REG_NATIVE_FUNC(sock_get_linger, "(i**)i"),
+     REG_NATIVE_FUNC(sock_get_recv_buf_size, "(i*)i"),
+@@ -2446,10 +2452,6 @@ static NativeSymbol native_symbols_libc_wasi[] = {
+     REG_NATIVE_FUNC(sock_get_tcp_keep_intvl, "(i*)i"),
+     REG_NATIVE_FUNC(sock_get_tcp_no_delay, "(i*)i"),
+     REG_NATIVE_FUNC(sock_get_tcp_quick_ack, "(i*)i"),
+-    REG_NATIVE_FUNC(sock_get_ip_multicast_loop, "(ii*)i"),
+-    REG_NATIVE_FUNC(sock_get_ip_multicast_ttl, "(i*)i"),
+-    REG_NATIVE_FUNC(sock_get_ip_ttl, "(i*)i"),
+-    REG_NATIVE_FUNC(sock_get_ipv6_only, "(i*)i"),
+     REG_NATIVE_FUNC(sock_listen, "(ii)i"),
+     REG_NATIVE_FUNC(sock_open, "(iii*)i"),
+     REG_NATIVE_FUNC(sock_recv, "(i*ii**)i"),
+@@ -2457,6 +2459,12 @@ static NativeSymbol native_symbols_libc_wasi[] = {
+     REG_NATIVE_FUNC(sock_send, "(i*ii*)i"),
+     REG_NATIVE_FUNC(sock_send_to, "(i*ii**)i"),
+     REG_NATIVE_FUNC(sock_set_broadcast, "(ii)i"),
++    REG_NATIVE_FUNC(sock_set_ip_add_membership, "(i*i)i"),
++    REG_NATIVE_FUNC(sock_set_ip_drop_membership, "(i*i)i"),
++    REG_NATIVE_FUNC(sock_set_ip_multicast_loop, "(iii)i"),
++    REG_NATIVE_FUNC(sock_set_ip_multicast_ttl, "(ii)i"),
++    REG_NATIVE_FUNC(sock_set_ip_ttl, "(ii)i"),
++    REG_NATIVE_FUNC(sock_set_ipv6_only, "(ii)i"),
+     REG_NATIVE_FUNC(sock_set_keep_alive, "(ii)i"),
+     REG_NATIVE_FUNC(sock_set_linger, "(iii)i"),
+     REG_NATIVE_FUNC(sock_set_recv_buf_size, "(ii)i"),
+@@ -2470,18 +2478,11 @@ static NativeSymbol native_symbols_libc_wasi[] = {
+     REG_NATIVE_FUNC(sock_set_tcp_keep_intvl, "(ii)i"),
+     REG_NATIVE_FUNC(sock_set_tcp_no_delay, "(ii)i"),
+     REG_NATIVE_FUNC(sock_set_tcp_quick_ack, "(ii)i"),
+-    REG_NATIVE_FUNC(sock_set_ip_multicast_loop, "(iii)i"),
+-    REG_NATIVE_FUNC(sock_set_ip_multicast_ttl, "(ii)i"),
+-    REG_NATIVE_FUNC(sock_set_ip_add_membership, "(i*i)i"),
+-    REG_NATIVE_FUNC(sock_set_ip_drop_membership, "(i*i)i"),
+-    REG_NATIVE_FUNC(sock_set_ip_ttl, "(ii)i"),
+-    REG_NATIVE_FUNC(sock_set_ipv6_only, "(ii)i"),
+     REG_NATIVE_FUNC(sock_shutdown, "(ii)i"),
+-    REG_NATIVE_FUNC(sched_yield, "()i"),
+ };
+ 
+ uint32
+-get_libc_wasi_export_apis(NativeSymbol **p_libc_wasi_apis)
++get_libc_wasi_export_apis(const NativeSymbol **p_libc_wasi_apis)
+ {
+     *p_libc_wasi_apis = native_symbols_libc_wasi;
+     return sizeof(native_symbols_libc_wasi) / sizeof(NativeSymbol);
+diff --git a/core/iwasm/libraries/thread-mgr/thread_manager.c b/core/iwasm/libraries/thread-mgr/thread_manager.c
+index 70d42297..a9dd3904 100644
+--- a/core/iwasm/libraries/thread-mgr/thread_manager.c
++++ b/core/iwasm/libraries/thread-mgr/thread_manager.c
+@@ -1347,8 +1347,11 @@ wasm_cluster_set_exception(WASMExecEnv *exec_env, const char *exception)
+ 
+     os_mutex_lock(&cluster->lock);
+ #if WASM_ENABLE_DUMP_CALL_STACK != 0
+-    if (has_exception) {
+-        /* Save the stack frames of the crashed thread into the cluster */
++    if (has_exception && wasm_exec_env_is_current_thread(exec_env)) {
++        /* Only the executing thread may inspect its live stack. External
++           termination can race with frame push/pop even with cluster->lock
++           held. Publish cancellation below without walking that stack; the
++           executing thread can collect it on its exception return path. */
+         WASMModuleInstance *module_inst =
+             (WASMModuleInstance *)get_module_inst(exec_env);
+ 
+diff --git a/core/shared/platform/esp-idf/espidf_memmap.c b/core/shared/platform/esp-idf/espidf_memmap.c
+index 23b23d13..b998a447 100644
+--- a/core/shared/platform/esp-idf/espidf_memmap.c
++++ b/core/shared/platform/esp-idf/espidf_memmap.c
+@@ -5,23 +5,107 @@
+ 
+ #include "platform_api_vmcore.h"
+ #include "platform_api_extension.h"
++#include "esp_heap_caps.h"
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0) \
++    || (WASM_MEM_EXEC_IN_PSRAM != 0) \
++    || (WASM_MEM_INTERNAL_DUAL_BUS_MIRROR != 0)
++#include "esp_log.h"
++#include "esp_memory_utils.h"
++#endif
+ #if (WASM_MEM_DUAL_BUS_MIRROR != 0)
++#include "esp_cache.h"
++#include "esp_err.h"
++#include "esp_ipc.h"
++#include "esp_intr_alloc.h"
+ #include "soc/mmu.h"
+ #include "rom/cache.h"
+ 
+-#define MEM_DUAL_BUS_OFFSET (SOC_IROM_LOW - SOC_IROM_HIGH)
++#define MEM_DUAL_BUS_OFFSET (SOC_IROM_LOW - SOC_DROM_LOW)
+ 
+ #define in_ibus_ext(addr) \
+     (((uint32)addr >= SOC_IROM_LOW) && ((uint32)addr < SOC_IROM_HIGH))
+ 
+ static portMUX_TYPE s_spinlock = portMUX_INITIALIZER_UNLOCKED;
++#if defined(CONFIG_ESP_IPC_ENABLE) \
++    && (CONFIG_FREERTOS_NUMBER_OF_CORES > 1)
++static portMUX_TYPE s_other_core_spinlock = portMUX_INITIALIZER_UNLOCKED;
++static volatile bool s_other_core_parked;
++static volatile bool s_release_other_core;
++
++static void IRAM_ATTR
++park_other_core_for_cache_maintenance(void *arg)
++{
++    (void)arg;
++    portENTER_CRITICAL(&s_other_core_spinlock);
++    esp_intr_noniram_disable();
++    s_other_core_parked = true;
++    __asm__ __volatile__("memw" ::: "memory");
++    while (!s_release_other_core) {
++        __asm__ __volatile__("memw\n\tnop" ::: "memory");
++    }
++    s_other_core_parked = false;
++    __asm__ __volatile__("memw" ::: "memory");
++    esp_intr_noniram_enable();
++    portEXIT_CRITICAL(&s_other_core_spinlock);
++}
++
++static void
++park_other_core(void)
++{
++    s_other_core_parked = false;
++    s_release_other_core = false;
++    __asm__ __volatile__("memw" ::: "memory");
++    const uint32_t other_core = xPortGetCoreID() == 0 ? 1U : 0U;
++    /* Continuing without the peer parked would make the range invalidate
++     * unsafe. IPC is a required part of the dual-core executable-PSRAM
++     * contract, so fail closed instead of silently degrading. */
++    ESP_ERROR_CHECK(
++        esp_ipc_call(other_core, park_other_core_for_cache_maintenance, NULL));
++    while (!s_other_core_parked) {
++        __asm__ __volatile__("memw\n\tnop" ::: "memory");
++    }
++}
++
++static void
++release_other_core(void)
++{
++    s_release_other_core = true;
++    __asm__ __volatile__("memw" ::: "memory");
++    while (s_other_core_parked) {
++        __asm__ __volatile__("memw\n\tnop" ::: "memory");
++    }
++}
++#endif
++
++static void IRAM_ATTR
++begin_cache_exclusive(void)
++{
++#if defined(CONFIG_ESP_IPC_ENABLE) \
++    && (CONFIG_FREERTOS_NUMBER_OF_CORES > 1)
++    park_other_core();
++#endif
++    portENTER_CRITICAL(&s_spinlock);
++    esp_intr_noniram_disable();
++}
++
++static void IRAM_ATTR
++end_cache_exclusive(void)
++{
++    esp_intr_noniram_enable();
++    portEXIT_CRITICAL(&s_spinlock);
++#if defined(CONFIG_ESP_IPC_ENABLE) \
++    && (CONFIG_FREERTOS_NUMBER_OF_CORES > 1)
++    release_other_core();
++#endif
++}
+ #endif
+ 
+ void *
+ os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
+ {
+     if (prot & MMAP_PROT_EXEC) {
+-#if (WASM_MEM_DUAL_BUS_MIRROR != 0)
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0) \
++    || (WASM_MEM_EXEC_IN_PSRAM != 0)
+         uint32_t mem_caps = MALLOC_CAP_SPIRAM;
+ #else
+         uint32_t mem_caps = MALLOC_CAP_EXEC;
+@@ -43,16 +127,32 @@ os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
+         uintptr_t *addr_field = buf_fixed - sizeof(uintptr_t);
+         *addr_field = (uintptr_t)buf_origin;
+ #if (WASM_MEM_DUAL_BUS_MIRROR != 0)
+-        memset(buf_fixed + MEM_DUAL_BUS_OFFSET, 0, size);
+-        return buf_fixed + MEM_DUAL_BUS_OFFSET;
++        void *exec_ptr = buf_fixed + MEM_DUAL_BUS_OFFSET;
++        memset(buf_fixed, 0, size);
++        ESP_LOGI("wamr_memmap",
++                 "AOT executable allocation: exec=%p write=%p size=%u PSRAM=%s",
++                 exec_ptr, buf_fixed, (unsigned)size,
++                 esp_ptr_external_ram(buf_fixed) ? "yes" : "no");
++        return exec_ptr;
+ #else
+         memset(buf_fixed, 0, size);
++#if (WASM_MEM_EXEC_IN_PSRAM != 0)
++        ESP_LOGI("wamr_memmap",
++                 "AOT executable allocation: ptr=%p size=%u PSRAM=%s executable=%s",
++                 buf_fixed, (unsigned)size,
++                 esp_ptr_external_ram(buf_fixed) ? "yes" : "no",
++                 esp_ptr_executable(buf_fixed) ? "yes" : "no");
++#endif
+         return buf_fixed;
+ #endif
+     }
+     else {
+ #if (WASM_MEM_DUAL_BUS_MIRROR != 0)
+         uint32_t mem_caps = MALLOC_CAP_SPIRAM;
++#elif CONFIG_WAMR_LINEAR_MEMORY_IN_PSRAM
++        /* Non-executable mmap backs Wasm linear memory. The host-managed
++         * guest heap is embedded in this same allocation. */
++        uint32_t mem_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+ #else
+         uint32_t mem_caps = MALLOC_CAP_8BIT;
+ #endif
+@@ -81,6 +181,20 @@ os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
+ void *
+ os_mremap(void *old_addr, size_t old_size, size_t new_size)
+ {
++    if (old_addr && new_size > old_size) {
++        /* os_mmap records the heap allocation origin just below the aligned
++         * pointer. When that allocation was reserved larger than the mapped
++         * size (WASM_LINEAR_MEMORY_RESERVE_MAX), grow in place so the base
++         * address stays stable. */
++        uintptr_t *addr_field = (uintptr_t *)old_addr - 1;
++        void *buf_origin = (void *)*addr_field;
++        size_t offset = (size_t)((char *)old_addr - (char *)buf_origin);
++        size_t capacity = heap_caps_get_allocated_size(buf_origin);
++        if (capacity >= offset + new_size) {
++            memset((char *)old_addr + old_size, 0, new_size - old_size);
++            return old_addr;
++        }
++    }
+     return os_mremap_slow(old_addr, old_size, new_size);
+ }
+ 
+@@ -109,36 +223,66 @@ void
+ #if (WASM_MEM_DUAL_BUS_MIRROR != 0)
+     IRAM_ATTR
+ #endif
+-    os_dcache_flush()
++os_dcache_flush()
+ {
+ #if (WASM_MEM_DUAL_BUS_MIRROR != 0)
+-    uint32_t preload;
+     extern void Cache_WriteBack_All(void);
+ 
+-    portENTER_CRITICAL(&s_spinlock);
+-
++    begin_cache_exclusive();
+     Cache_WriteBack_All();
+-    preload = Cache_Disable_ICache();
+-    Cache_Enable_ICache(preload);
+-
+-    portEXIT_CRITICAL(&s_spinlock);
++    end_cache_exclusive();
+ #endif
+ }
+ 
+ void
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0)
++    IRAM_ATTR
++#endif
+ os_icache_flush(void *start, size_t len)
+ {
++    /* AOT text and relocations are written through the data path. This is
++     * required for internal executable D/IRAM as well as executable PSRAM so
++     * that instruction fetch observes the final code bytes. */
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0)
++    /* ESP32-S2/S3 executable PSRAM is written through its D-bus alias and
++     * executed through its I-bus alias. The data writeback and instruction
++     * invalidation must both run inside the same kind of cross-core exclusion:
++     * range invalidation alone does not stop the other CPU from reading PSRAM
++     * concurrently. */
++    const size_t line_size = Cache_Get_ICache_Line_Size();
++    if (line_size == 0U) {
++        return;
++    }
++    const uintptr_t first = (uintptr_t)start & ~(uintptr_t)(line_size - 1U);
++    const uintptr_t last = ((uintptr_t)start + len + line_size - 1U) & ~(uintptr_t)(line_size - 1U);
++    begin_cache_exclusive();
++    (void)esp_cache_msync((void *)first, last - first,
++                          ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_TYPE_INST);
++    end_cache_exclusive();
++#elif defined(BUILD_TARGET_XTENSA)
++    __asm__ __volatile__("memw\n\tisync" ::: "memory");
++    (void)start;
++    (void)len;
++#else
++    __builtin___clear_cache((char *)start, (char *)start + len);
++#endif
+ }
+ 
+-#if (WASM_MEM_DUAL_BUS_MIRROR != 0)
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0) \
++    || (WASM_MEM_INTERNAL_DUAL_BUS_MIRROR != 0)
+ void *
+ os_get_dbus_mirror(void *ibus)
+ {
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0)
+     if (in_ibus_ext(ibus)) {
+         return (void *)((char *)ibus - MEM_DUAL_BUS_OFFSET);
+     }
+-    else {
+-        return ibus;
++#endif
++#if (WASM_MEM_INTERNAL_DUAL_BUS_MIRROR != 0)
++    if (esp_ptr_in_diram_iram(ibus)) {
++        return esp_ptr_diram_iram_to_dram(ibus);
+     }
++#endif
++    return ibus;
+ }
+ #endif
+diff --git a/core/shared/platform/esp-idf/espidf_platform.c b/core/shared/platform/esp-idf/espidf_platform.c
+index a9b3d4df..5e0325d2 100644
+--- a/core/shared/platform/esp-idf/espidf_platform.c
++++ b/core/shared/platform/esp-idf/espidf_platform.c
+@@ -76,13 +76,14 @@ os_time_thread_cputime_us(void)
+ uint8 *
+ os_thread_get_stack_boundary(void)
+ {
+-#if defined(CONFIG_FREERTOS_USE_TRACE_FACILITY)
+-    TaskStatus_t pxTaskStatus;
+-    vTaskGetInfo(xTaskGetCurrentTaskHandle(), &pxTaskStatus, pdTRUE, eInvalid);
+-    return pxTaskStatus.pxStackBase;
+-#else // !defined(CONFIG_FREERTOS_USE_TRACE_FACILITY)
+-    return NULL;
+-#endif
++    /*
++     * Read TCB->pxStack only. The previous vTaskGetInfo(..., pdTRUE,
++     * eInvalid) path walked the whole stack for a high-water mark and
++     * called eTaskGetState(); that dominated Host->Guest
++     * wasm_runtime_call_wasm on ESP32 (hundreds of microseconds).
++     * xTaskGetStackStart() does not need TRACE_FACILITY.
++     */
++    return (uint8 *)xTaskGetStackStart(NULL);
+ }
+ 
+ void
+diff --git a/core/shared/platform/esp-idf/espidf_thread.c b/core/shared/platform/esp-idf/espidf_thread.c
+index 72ffd3f7..bb6e80b7 100644
+--- a/core/shared/platform/esp-idf/espidf_thread.c
++++ b/core/shared/platform/esp-idf/espidf_thread.c
+@@ -10,23 +10,50 @@
+ #include "platform_api_vmcore.h"
+ #include "platform_api_extension.h"
+ 
++#include "esp_pthread.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/task.h"
++
+ typedef struct {
+     thread_start_routine_t start;
+     void *arg;
++    unsigned int stack_size;
+ } thread_wrapper_arg;
+ 
++static _Thread_local unsigned int current_wamr_thread_stack_size;
++
++static void
++log_thread_stack_profile(unsigned int stack_size)
++{
++    size_t minimum_free = (size_t)uxTaskGetStackHighWaterMark2(NULL);
++    size_t maximum_used = stack_size > minimum_free
++                              ? stack_size - minimum_free
++                              : 0;
++    os_printf("WAMR Guest pthread native stack: configured=%u B, "
++              "max-used=%u B, minimum-free=%u B, utilization=%u%%\n",
++              stack_size, (unsigned int)maximum_used,
++              (unsigned int)minimum_free,
++              stack_size > 0
++                  ? (unsigned int)(maximum_used * 100U / stack_size)
++                  : 0);
++}
++
+ static void *
+ os_thread_wrapper(void *arg)
+ {
+     thread_wrapper_arg *targ = arg;
+     thread_start_routine_t start_func = targ->start;
+     void *thread_arg = targ->arg;
++    unsigned int stack_size = targ->stack_size;
+ 
+ #if 0
+     os_printf("THREAD CREATED %jx\n", (uintmax_t)(uintptr_t)pthread_self());
+ #endif
+     BH_FREE(targ);
++    current_wamr_thread_stack_size = stack_size;
+     start_func(thread_arg);
++    log_thread_stack_profile(stack_size);
++    current_wamr_thread_stack_size = 0;
+     return NULL;
+ }
+ 
+@@ -87,6 +114,9 @@ os_thread_create_with_prio(korp_tid *tid, thread_start_routine_t start,
+ {
+     pthread_attr_t tattr;
+     thread_wrapper_arg *targ;
++    esp_pthread_cfg_t parent_cfg;
++    esp_pthread_cfg_t child_cfg;
++    bool parent_cfg_found;
+ 
+     assert(stack_size > 0);
+     assert(tid);
+@@ -109,20 +139,47 @@ os_thread_create_with_prio(korp_tid *tid, thread_start_routine_t start,
+ 
+     targ->start = start;
+     targ->arg = arg;
+-
++    targ->stack_size = stack_size;
++
++    /*
++     * AOT shared-memory atomics compile to Xtensa S32C1I. Guest linear memory
++     * lives in cached PSRAM in this port, so sibling Guest threads must stay on
++     * the same core for the compare-and-swap loop to be reliable. Keep Host
++     * pthreads unrestricted: only WAMR-created children inherit this affinity.
++     */
++    parent_cfg_found = esp_pthread_get_cfg(&parent_cfg) == ESP_OK;
++    child_cfg = parent_cfg_found ? parent_cfg
++                                 : esp_pthread_get_default_config();
+ #ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+-    esp_pthread_cfg_t default_config = esp_pthread_get_default_config();
+-
+-    default_config.stack_alloc_caps = MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM;
+-    ESP_ERROR_CHECK(esp_pthread_set_cfg(&default_config));
++    child_cfg.stack_alloc_caps = MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM;
+ #endif
++    child_cfg.pin_to_core = xPortGetCoreID();
++    child_cfg.inherit_cfg = true;
++    if (esp_pthread_set_cfg(&child_cfg) != ESP_OK) {
++        pthread_attr_destroy(&tattr);
++        os_free(targ);
++        return BHT_ERROR;
++    }
+ 
+     if (pthread_create(tid, &tattr, os_thread_wrapper, targ) != 0) {
++        if (parent_cfg_found)
++            (void)esp_pthread_set_cfg(&parent_cfg);
++        else {
++            esp_pthread_cfg_t default_cfg = esp_pthread_get_default_config();
++            (void)esp_pthread_set_cfg(&default_cfg);
++        }
+         pthread_attr_destroy(&tattr);
+         os_free(targ);
+         return BHT_ERROR;
+     }
+ 
++    if (parent_cfg_found)
++        (void)esp_pthread_set_cfg(&parent_cfg);
++    else {
++        esp_pthread_cfg_t default_cfg = esp_pthread_get_default_config();
++        (void)esp_pthread_set_cfg(&default_cfg);
++    }
++
+     pthread_attr_destroy(&tattr);
+     return BHT_OK;
+ }
+@@ -150,6 +207,10 @@ os_thread_detach(korp_tid tid)
+ void
+ os_thread_exit(void *retval)
+ {
++    if (current_wamr_thread_stack_size > 0) {
++        log_thread_stack_profile(current_wamr_thread_stack_size);
++        current_wamr_thread_stack_size = 0;
++    }
+     pthread_exit(retval);
+ }
+ 
+diff --git a/core/shared/platform/esp-idf/platform_internal.h b/core/shared/platform/esp-idf/platform_internal.h
+index a704bb0f..7cadea37 100644
+--- a/core/shared/platform/esp-idf/platform_internal.h
++++ b/core/shared/platform/esp-idf/platform_internal.h
+@@ -26,6 +26,7 @@
+ #include "esp_timer.h"
+ #include "freertos/FreeRTOS.h"
+ #include "freertos/task.h"
++#include "freertos/idf_additions.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+diff --git a/core/shared/platform/esp-idf/shared_platform.cmake b/core/shared/platform/esp-idf/shared_platform.cmake
+index a9a7f970..06b4f9b0 100644
+--- a/core/shared/platform/esp-idf/shared_platform.cmake
++++ b/core/shared/platform/esp-idf/shared_platform.cmake
+@@ -15,10 +15,30 @@ set (source_all ${source_all} ${PLATFORM_COMMON_LIBC_UTIL_SOURCE})
+ 
+ set (PLATFORM_SHARED_SOURCE ${source_all} ${PLATFORM_COMMON_MATH_SOURCE})
+ 
+-# If enable PSRAM of ESP32-S3, it had better to put AOT into PSRAM, so that
+-# users can use SRAM to for Wi-Fi/BLE and peripheral driver.
+-if(CONFIG_ESP32S3_SPIRAM_SUPPORT)
+-    add_definitions(-DWASM_MEM_DUAL_BUS_MIRROR=1)
+-else()
+-    add_definitions(-DWASM_MEM_DUAL_BUS_MIRROR=0)
++# ESP32-S2/S3 internal executable RAM has separate I-bus and D-bus addresses.
++# WAMR executes through the I-bus alias but must copy and relocate AOT text
++# through the D-bus alias.
++if((CONFIG_IDF_TARGET_ESP32S2 OR CONFIG_IDF_TARGET_ESP32S3)
++   AND NOT CONFIG_WAMR_AOT_CODE_IN_PSRAM)
++    add_definitions(-DWASM_MEM_INTERNAL_DUAL_BUS_MIRROR=1)
++endif()
++
++# Reserve the declared maximum linear memory up front so memory.grow never
++# moves the base address. Hosts that hand guest buffers to DMA rely on it.
++if(CONFIG_WAMR_LINEAR_MEMORY_RESERVE_MAX)
++    add_definitions(-DWASM_LINEAR_MEMORY_RESERVE_MAX=1)
++endif()
++
++# Executable PSRAM is independent from placing guest linear memory in PSRAM.
++# Keep AOT code in internal executable SRAM unless explicitly requested.
++if(CONFIG_WAMR_AOT_CODE_IN_PSRAM)
++    if(CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
++        # ESP32-P4 and ESP32-S31 expose PSRAM in unified executable address
++        # ranges. Do not apply the Xtensa I-bus/D-bus mirror used by S2/S3.
++        add_definitions(-DWASM_MEM_EXEC_IN_PSRAM=1)
++    elseif(CONFIG_IDF_TARGET_ESP32S2 OR CONFIG_IDF_TARGET_ESP32S3)
++        add_definitions(-DWASM_MEM_DUAL_BUS_MIRROR=1)
++    else()
++        message(FATAL_ERROR "WAMR executable PSRAM is not implemented for ${IDF_TARGET}")
++    endif()
+ endif()
+diff --git a/core/shared/platform/include/platform_api_vmcore.h b/core/shared/platform/include/platform_api_vmcore.h
+index 4962b7b4..119c4da7 100644
+--- a/core/shared/platform/include/platform_api_vmcore.h
++++ b/core/shared/platform/include/platform_api_vmcore.h
+@@ -165,7 +165,8 @@ os_mremap_slow(void *old_addr, size_t old_size, size_t new_size)
+ void *
+ os_mremap(void *old_addr, size_t old_size, size_t new_size);
+ 
+-#if (WASM_MEM_DUAL_BUS_MIRROR != 0)
++#if (WASM_MEM_DUAL_BUS_MIRROR != 0) \
++    || (WASM_MEM_INTERNAL_DUAL_BUS_MIRROR != 0)
+ void *
+ os_get_dbus_mirror(void *ibus);
+ #endif
+diff --git a/idf_component.yml b/idf_component.yml
+index db4afc77..d4fe2e09 100644
+--- a/idf_component.yml
++++ b/idf_component.yml
+@@ -14,5 +14,6 @@ targets:
+   - esp32c6
+   - esp32p4
+   - esp32c5
++  - esp32s31
+ examples:
+   - path: product-mini/platforms/esp-idf
