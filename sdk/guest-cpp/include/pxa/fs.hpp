@@ -274,6 +274,7 @@ public:
         return open_impl(*transport_,*requests_,std::move(payload),
             (static_cast<std::uint32_t>(mode)&64)!=0);
     }
+    Task<std::optional<DirectoryEntry>> next() { return file_.next(); }
     Task<RootInfo> info() const {
         if(!file_) return Task<RootInfo>::failed(Error::bad_state);
         return info_impl(*transport_,*requests_,handle());

@@ -32,6 +32,7 @@ struct SurfaceStreamOptions {
     SurfaceFormat format = SurfaceFormat::rgb565;
     std::uint8_t buffers = 2;
     bool direct_scanout = false;
+    bool host_produced = false; // Bind a native producer such as Video before presenting.
 };
 
 struct SurfaceState {

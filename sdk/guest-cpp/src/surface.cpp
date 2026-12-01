@@ -307,12 +307,12 @@ Task<SurfaceStream> SurfaceService::create_stream(this SurfaceService self,
     SurfaceStreamOptions options) {
     const auto format = static_cast<std::uint16_t>(options.format);
     if (!options.width || !options.height || options.buffers < 2 ||
-        (format != 1 && format != 2) || (format == 2 && options.direct_scanout))
+        (format != 1 && format != 2) || (format == 2 && (options.direct_scanout || options.host_produced)))
         co_return std::unexpected(Error::invalid_argument);
     std::array<std::byte, 8> packet{};
     wire::put16(packet.data(), options.width); wire::put16(packet.data() + 2, options.height);
     wire::put16(packet.data() + 4, format); packet[6] = std::byte(options.buffers);
-    packet[7] = std::byte(format == 2 ? 1 : options.direct_scanout ? 2 : 0);
+    packet[7] = std::byte(format == 2 ? 1 : (options.direct_scanout ? 2 : 0) | (options.host_produced ? 128 : 0));
     auto event = co_await Response(self.transport_, self.requests_, 16, 1, packet, true);
     if (!event) co_return std::unexpected(event.error());
     auto body = wire::result_body(event->payload);
