@@ -1,4 +1,5 @@
 #include "pxsys/reference_lvgl.h"
+#include "pxa/lvgl/pxa_lvgl_default_app_icon.h"
 #include "pxsys/reference_ime.h"
 #include "pxsys/lvgl_flags.h"
 #include "pxa/lvgl/pxa_lvgl_back_indicator.h"
@@ -4000,45 +4001,6 @@ static void build_task_switcher(pxsys_reference_lvgl_t* ui) {
 #endif
 }
 
-static void launcher_fallback_draw(lv_event_t* event) {
-    lv_obj_t* icon = lv_event_get_current_target(event);
-    lv_layer_t* layer = lv_event_get_layer(event);
-    lv_area_t area;
-    lv_obj_get_coords(icon, &area);
-    const int32_t size = lv_area_get_width(&area);
-    const int32_t x = (area.x1 + area.x2) / 2;
-    const int32_t y = (area.y1 + area.y2) / 2;
-    const lv_color_t background = lv_obj_get_style_bg_color(icon, 0);
-    const lv_color_t ink = lv_obj_get_style_text_color(icon, 0);
-    lv_draw_rect_dsc_t rect;
-    lv_draw_rect_dsc_init(&rect);
-    rect.bg_color = ink;
-    rect.bg_opa = LV_OPA_COVER;
-    const int32_t half_w = size * 27 / 100;
-    const int32_t half_h = size * 33 / 100;
-    const int32_t inset = LV_MAX(2, size / 10);
-    const int32_t left = x - half_w + inset;
-    const int32_t right = x + half_w - inset;
-    const int32_t header = y - half_h + inset;
-    const int32_t dot = LV_MAX(2, size / 12);
-    const int32_t line = LV_MAX(1, size / 24);
-    const lv_area_t window = {x - half_w, y - half_h, x + half_w, y + half_h};
-    const lv_area_t avatar = {left, header, left + dot, header + dot};
-    const lv_area_t title = {left + dot + line + 1, header + 1, right, header + 1 + line};
-    const lv_area_t card = {left, y - line, right, y + size / 9};
-    const lv_area_t caption = {left, y + size / 6, x + line, y + size / 6 + line};
-    rect.radius = size / 8;
-    lv_draw_rect(layer, &rect, &window);
-    rect.bg_color = background;
-    rect.radius = LV_RADIUS_CIRCLE;
-    lv_draw_rect(layer, &rect, &avatar);
-    lv_draw_rect(layer, &rect, &title);
-    lv_draw_rect(layer, &rect, &caption);
-    rect.bg_color = lv_color_mix(background, ink, LV_OPA_50);
-    rect.radius = dot / 2;
-    lv_draw_rect(layer, &rect, &card);
-}
-
 static void launcher_fill_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* marker,
                                const launcher_item_t* item, int32_t size) {
     if (item->icon.source != NULL) {
@@ -4051,6 +4013,12 @@ static void launcher_fill_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* marker,
     }
     const bool settings = strcmp(item->app_id, "system.settings") == 0;
     const bool files = item->system_app && strcmp(item->app_id, "system.file-manager") == 0;
+    if (!settings && !files) {
+        pxa_lvgl_default_app_icon_create(marker, size,
+            color_token(ui, PXSYS_COLOR_TERTIARY_CONTAINER),
+            color_token(ui, PXSYS_COLOR_ON_TERTIARY_CONTAINER));
+        return;
+    }
     lv_obj_t* icon = lv_obj_create(marker);
     style_plain(icon);
     lv_obj_set_size(icon, size, size);
@@ -4074,15 +4042,10 @@ static void launcher_fill_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* marker,
         lv_obj_center(gear);
         return;
     }
-    if (files) {
-        lv_obj_t* folder = make_label(icon, LV_SYMBOL_DIRECTORY,
-            typography_font(ui, PXSYS_TYPOGRAPHY_TITLE),
-            color_token(ui, PXSYS_COLOR_ON_TERTIARY_CONTAINER));
-        center_symbol(folder, 0xF07B);
-        return;
-    }
-    lv_obj_set_style_text_color(icon, color_token(ui, PXSYS_COLOR_ON_TERTIARY_CONTAINER), 0);
-    lv_obj_add_event_cb(icon, launcher_fallback_draw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_t* folder = make_label(icon, LV_SYMBOL_DIRECTORY,
+        typography_font(ui, PXSYS_TYPOGRAPHY_TITLE),
+        color_token(ui, PXSYS_COLOR_ON_TERTIARY_CONTAINER));
+    center_symbol(folder, 0xF07B);
 }
 
 static void launcher_add_remove_button(pxsys_reference_lvgl_t* ui, launcher_item_t* item) {
@@ -9344,9 +9307,9 @@ static void app_row_clicked(lv_event_t* event) {
 static lv_area_t managed_app_placeholder_area(const pxsys_reference_lvgl_t* ui,
                                                const lv_area_t* row) {
     const int32_t left = row->x1 + ui->managed_row_pad;
-    const int32_t height = ui->managed_title_font->line_height;
-    const int32_t top = row->y1 + ui->managed_row_height / 2 - height / 2;
-    return (lv_area_t){left, top, left + ui->managed_icon_size - 1, top + height - 1};
+    const int32_t size = ui->managed_icon_size;
+    const int32_t top = row->y1 + (ui->managed_row_height - size) / 2;
+    return (lv_area_t){left, top, left + size - 1, top + size - 1};
 }
 
 static void draw_managed_app_row(lv_event_t* event) {
@@ -9371,10 +9334,11 @@ static void draw_managed_app_row(lv_event_t* event) {
     label.font = title_font;
     label.align = LV_TEXT_ALIGN_CENTER;
     if (lv_obj_get_child_count(row) == 0) {
-        label.text = LV_SYMBOL_LIST;
-        label.color = color_token(ui, PXSYS_COLOR_ACCENT);
         const lv_area_t icon = managed_app_placeholder_area(ui, &area);
-        lv_draw_label(layer, &label, &icon);
+        if (lv_area_is_on(&icon, &layer->_clip_area))
+            pxa_lvgl_draw_default_app_icon(layer, &icon,
+                color_token(ui, PXSYS_COLOR_TERTIARY_CONTAINER),
+                color_token(ui, PXSYS_COLOR_ON_TERTIARY_CONTAINER));
     }
     label.text = LV_SYMBOL_RIGHT;
     label.font = LV_FONT_DEFAULT;
@@ -9474,12 +9438,6 @@ static bool load_managed_app_icon(pxsys_reference_lvgl_t* ui, size_t index) {
 #if LV_USE_SNAPSHOT
             rasterize_downscaled_icon(slot->image, &slot->icon);
 #endif
-            /* The image invalidates its own bounds. Clear the placeholder even
-             * if its font is taller than the image, without redrawing the row. */
-            lv_area_t row_area;
-            lv_obj_get_coords(row, &row_area);
-            const lv_area_t placeholder = managed_app_placeholder_area(ui, &row_area);
-            lv_obj_invalidate_area(row, &placeholder);
         }
     }
     if (slot->image == NULL) {
