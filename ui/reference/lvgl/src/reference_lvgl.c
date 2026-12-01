@@ -93,9 +93,9 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("bt.stopping", "Turning off…"),
     RESOURCE_ENTRY("bt.le", "Scan for BLE devices"),
     RESOURCE_ENTRY("bt.classic", "Scan for Classic devices"),
-    RESOURCE_ENTRY("bt.stop", "Stop scan"),
+    RESOURCE_ENTRY("bt.stop", "Scanning… Tap to stop"),
     RESOURCE_ENTRY("bt.scanning", "Scanning…"),
-    RESOURCE_ENTRY("bt.empty", "No devices found"),
+    RESOURCE_ENTRY("bt.results", "Found"),
     RESOURCE_ENTRY("bt.failed", "Bluetooth operation failed"),
     RESOURCE_ENTRY("bt.busy", "Bluetooth is busy"),
     RESOURCE_ENTRY("bt.nomem", "Could not allocate memory"),
@@ -297,9 +297,9 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("bt.stopping", "正在关闭…"),
     RESOURCE_ENTRY("bt.le", "扫描低功耗蓝牙设备"),
     RESOURCE_ENTRY("bt.classic", "扫描经典蓝牙设备"),
-    RESOURCE_ENTRY("bt.stop", "停止扫描"),
+    RESOURCE_ENTRY("bt.stop", "正在扫描，点击停止"),
     RESOURCE_ENTRY("bt.scanning", "正在扫描…"),
-    RESOURCE_ENTRY("bt.empty", "未发现设备"),
+    RESOURCE_ENTRY("bt.results", "设备数"),
     RESOURCE_ENTRY("bt.failed", "蓝牙操作失败"),
     RESOURCE_ENTRY("bt.busy", "蓝牙正忙"),
     RESOURCE_ENTRY("bt.nomem", "内存不足"),
@@ -8805,12 +8805,11 @@ typedef struct bluetooth_page {
     pxsys_bt_snapshot_t snapshot;
     pxsys_bt_device_t devices[PXSYS_BT_DEVICE_MAX];
     uint32_t owned_session;
-    uint8_t attempted_scan;
+    uint8_t scan_transport;
     lv_timer_t* timer;
     lv_obj_t* power;
     lv_obj_t* le;
     lv_obj_t* classic;
-    lv_obj_t* stop;
     lv_obj_t* message;
     lv_obj_t* results;
 } bluetooth_page_t;
@@ -8838,17 +8837,40 @@ static const char* bluetooth_error(pxsys_reference_lvgl_t* ui, pxsys_status_t er
     return translated(ui, "bt.failed", "Bluetooth operation failed");
 }
 
+static void bluetooth_scan_button(pxsys_reference_lvgl_t* ui, lv_obj_t* button,
+                                  uint8_t transport, const char* text) {
+    const bluetooth_page_t* page = ui->bt_page;
+    const pxsys_bt_snapshot_t* state = &page->snapshot;
+    const bool own = page->owned_session && page->scan_transport == transport;
+    char summary[96];
+    if (own && state->scanning)
+        text = translated(ui, "bt.stop", "Scanning… Tap to stop");
+    else if (own && state->last_error == PXSYS_STATUS_OK) {
+        snprintf(summary, sizeof(summary), "%s · %s %u", text,
+                 translated(ui, "bt.results", "Found"), (unsigned)state->count);
+        text = summary;
+    }
+    bluetooth_set_label(lv_obj_get_child(button, 0), text);
+    lv_obj_set_state(button, LV_STATE_DISABLED, state->scanning && !own);
+    lv_obj_set_hidden(button, state->power != PXSYS_BT_ON || !(state->capabilities & transport));
+}
+
 static void bluetooth_refresh(pxsys_reference_lvgl_t* ui) {
     bluetooth_page_t* page = ui->bt_page;
     const uint32_t previous = page->snapshot.generation;
-    ui->bluetooth->read(ui->bluetooth->context, previous, &page->snapshot,
-                        page->devices, PXSYS_BT_DEVICE_MAX);
+    const pxsys_bt_provider_t* provider = ui->bluetooth;
+    if (page->owned_session && provider->read_session &&
+        provider->read_session(provider->context, page->owned_session, previous, &page->snapshot,
+                               0, page->devices, PXSYS_BT_DEVICE_MAX) != PXSYS_STATUS_OK)
+        page->owned_session = 0;
+    if (!page->owned_session || !provider->read_session)
+        provider->read(provider->context, previous, &page->snapshot, page->devices, PXSYS_BT_DEVICE_MAX);
     const pxsys_bt_snapshot_t* state = &page->snapshot;
     if (previous && state->generation == previous) return;
     if (state->session && page->owned_session != state->session) page->owned_session = 0;
     const bool on = state->power == PXSYS_BT_ON;
     const bool off = state->power == PXSYS_BT_OFF;
-    if (off) page->attempted_scan = 0;
+    if (off) page->owned_session = 0;
     const char* power_text;
     switch (state->power) {
     case PXSYS_BT_ON: power_text = translated(ui, "bt.disable", "Turn off Bluetooth"); break;
@@ -8858,18 +8880,13 @@ static void bluetooth_refresh(pxsys_reference_lvgl_t* ui) {
     }
     bluetooth_set_label(lv_obj_get_child(page->power, 0), power_text);
     lv_obj_set_state(page->power, LV_STATE_DISABLED, !on && !off);
-    lv_obj_set_hidden(page->le, !on || !(state->capabilities & PXSYS_BT_LE));
-    lv_obj_set_hidden(page->classic, !on || !(state->capabilities & PXSYS_BT_CLASSIC));
-    lv_obj_set_state(page->le, LV_STATE_DISABLED, state->scanning);
-    lv_obj_set_state(page->classic, LV_STATE_DISABLED, state->scanning);
-    lv_obj_set_hidden(page->stop, !state->scanning || !page->owned_session);
+    bluetooth_scan_button(ui, page->le, PXSYS_BT_LE, translated(ui, "bt.le", "Scan for BLE devices"));
+    bluetooth_scan_button(ui, page->classic, PXSYS_BT_CLASSIC, translated(ui, "bt.classic", "Scan for Classic devices"));
     const char* status = "";
     if (state->last_error != PXSYS_STATUS_OK)
         status = bluetooth_error(ui, state->last_error);
-    else if (state->scanning)
+    else if (state->scanning && !page->owned_session)
         status = translated(ui, "bt.scanning", "Scanning…");
-    else if (on && page->attempted_scan && !state->count)
-        status = translated(ui, "bt.empty", "No devices found");
     bluetooth_set_label(page->message, status);
     lv_obj_set_hidden(page->message, !*status);
     const unsigned count = on ? LV_MIN(state->count, PXSYS_BT_DEVICE_MAX) : 0;
@@ -8910,15 +8927,19 @@ static void bluetooth_action(lv_event_t* event) {
     if (button == page->power) {
         status = pxsys_system_status_service_set_toggle(pxsys_standard_system_status(ui->system),
             PXSYS_TOGGLE_BLUETOOTH, page->snapshot.power == PXSYS_BT_OFF);
-    } else if (button == page->stop) {
+    } else if (page->snapshot.scanning) {
+        if (!page->owned_session ||
+            button != (page->scan_transport == PXSYS_BT_LE ? page->le : page->classic))
+            return;
         ui->bluetooth->scan_stop(ui->bluetooth->context, page->owned_session);
+        page->owned_session = 0;
     } else {
         uint32_t session = 0;
-        status = ui->bluetooth->scan_start(ui->bluetooth->context,
-            button == page->classic ? PXSYS_BT_CLASSIC : PXSYS_BT_LE, &session);
+        const uint8_t transport = button == page->classic ? PXSYS_BT_CLASSIC : PXSYS_BT_LE;
+        status = ui->bluetooth->scan_start(ui->bluetooth->context, transport, &session);
         if (status == PXSYS_STATUS_OK) {
             page->owned_session = session;
-            page->attempted_scan = 1;
+            page->scan_transport = transport;
         }
     }
     if (status != PXSYS_STATUS_OK && status != PXSYS_STATUS_PENDING)
@@ -8947,12 +8968,9 @@ static void build_bluetooth_page(pxsys_reference_lvgl_t* ui,
     page->snapshot.generation = 0; /* New widgets need the current devices. */
     page->power = make_page_button(ui, ui->content, "", PXA_LVGL_ACTION_PRIMARY, bluetooth_action, ui);
     navigation_tag_focus(page->power, "bt.power");
-    page->le = make_page_button(ui, ui->content, translated(ui, "bt.le", "Scan for BLE devices"),
+    page->le = make_page_button(ui, ui->content, "",
         PXA_LVGL_ACTION_SECONDARY, bluetooth_action, ui);
-    page->classic = make_page_button(ui, ui->content,
-        translated(ui, "bt.classic", "Scan for Classic devices"),
-        PXA_LVGL_ACTION_SECONDARY, bluetooth_action, ui);
-    page->stop = make_page_button(ui, ui->content, translated(ui, "bt.stop", "Stop scan"),
+    page->classic = make_page_button(ui, ui->content, "",
         PXA_LVGL_ACTION_SECONDARY, bluetooth_action, ui);
     page->message = make_label(ui->content, "", typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
                                color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
