@@ -122,6 +122,27 @@ The outer ordered records may also carry the Host-authenticated caller
 publisher root, App ID and component ID. Native delivery carries the same
 principal beside the same encoded Intent; applications never supply it.
 
+### Opening files
+
+An installable UI application can declare `file_handlers` in `package.json`, for
+example `["video/mp4", "video/x-msvideo"]`. The packager writes the declarations
+to signed optional manifest record 22. The supported MIME types are
+`video/mp4`, `video/x-msvideo`, `audio/mpeg`, `audio/wav`, `image/jpeg`,
+`image/png`, `text/plain` and `application/pdf`.
+
+File Manager matches enabled applications by type when the user opens a file.
+A saved full publisher/app identity is checked against the current catalog
+before use. The file's Open with menu can open once, remember a different
+application or clear the default. A single matching app opens directly.
+
+Guest applications include `pxa_file_view.h` and call `pxa_file_view_parse()`
+from the event callback. Successful events carry the display name and one
+read-only file handle. Close it with `pxa_fs_close()`. The Host resolves the
+selected volume and streams the original file through the scoped FS service.
+It grants access to the selected file for the receiving component and leaves
+the containing directory private. Older Hosts can skip the optional manifest
+record and start the application normally.
+
 ## 5. Cross-application communication
 
 The system offers four communication forms:

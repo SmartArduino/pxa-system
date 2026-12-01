@@ -770,6 +770,22 @@ static pxa_status_t publish_scoped(pxa_fs_resource_slot_t *slot,
     return status;
 }
 
+pxa_status_t pxa_fs_publish_view_file(pxa_fs_service_t *s, pxa_component_t c,
+    void *resource, pxa_handle64_t *handle) {
+    if (!service_valid(s) || !s->roots || !resource || !handle)
+        return PXA_STATUS_INVALID_ARGUMENT;
+    *handle = 0;
+    pxa_fs_resource_slot_t *slot = allocate_resource(s);
+    if (!slot) {
+        s->roots->files.close(s->roots->files.context, resource, PXA_FS_KIND_REGULAR);
+        return PXA_STATUS_RESOURCE_LIMIT;
+    }
+    slot->kind = PXA_FS_KIND_REGULAR;
+    slot->backend = &s->roots->files;
+    slot->backend_resource = resource;
+    return publish_scoped(slot, c, 0, handle);
+}
+
 static pxa_status_t directory_permission(pxa_fs_service_t *s, pxa_component_t c,
     uint64_t handle, pxa_authority_t *authority, uint32_t *rights) {
     const pxa_bytes_t name = {(const uint8_t *)"fs.user-directory",17};

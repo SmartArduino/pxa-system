@@ -16,6 +16,20 @@ extern "C" {
 #define PXSYS_INTENT_FLAG_SINGLE_TOP UINT32_C(2)
 #define PXSYS_INTENT_FLAG_CLEAR_TOP UINT32_C(4)
 #define PXSYS_INTENT_FLAG_EXPECT_RESULT UINT32_C(8)
+/* Trusted system UI only. Arguments carry one selected logical file path. */
+#define PXSYS_INTENT_FLAG_OPEN_FILE UINT32_C(16)
+#define PXSYS_INTENT_ACTION_VIEW "system.intent.view"
+
+/* Stable bits for signed optional manifest record 22. */
+#define PXSYS_FILE_VIEW_MP4 (UINT32_C(1) << 0)
+#define PXSYS_FILE_VIEW_AVI (UINT32_C(1) << 1)
+#define PXSYS_FILE_VIEW_MP3 (UINT32_C(1) << 2)
+#define PXSYS_FILE_VIEW_WAV (UINT32_C(1) << 3)
+#define PXSYS_FILE_VIEW_JPEG (UINT32_C(1) << 4)
+#define PXSYS_FILE_VIEW_PNG (UINT32_C(1) << 5)
+#define PXSYS_FILE_VIEW_TEXT (UINT32_C(1) << 6)
+#define PXSYS_FILE_VIEW_PDF (UINT32_C(1) << 7)
+
 
 typedef struct {
     uint32_t struct_size;

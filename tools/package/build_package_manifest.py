@@ -673,6 +673,18 @@ def main(argv):
         except ValueError as error:
             raise PackageError(str(error)) from error
 
+    if "file_handlers" in metadata:
+        formats = ("video/mp4", "video/x-msvideo", "audio/mpeg", "audio/wav",
+                   "image/jpeg", "image/png", "text/plain", "application/pdf")
+        handlers = metadata["file_handlers"]
+        require(not data_only and isinstance(handlers, list) and handlers and
+                all(isinstance(item, str) and item in formats for item in handlers) and
+                len(set(handlers)) == len(handlers),
+                "file_handlers must declare distinct supported MIME types")
+        require(any(component["kind"] == "ui" for component in raw_components),
+                "file_handlers requires a UI component")
+        top.append((0x8016, struct.pack("<I", sum(1 << formats.index(item) for item in handlers))))
+
     body = records(top)
     manifest_minor = 8 if resource_format else 7
     manifest = b"PXAM" + struct.pack("<HHI", 0, manifest_minor, len(body)) + body

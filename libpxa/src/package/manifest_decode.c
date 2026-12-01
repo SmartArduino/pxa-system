@@ -849,6 +849,12 @@ pxa_status_t pxa_manifest_decode_record(
             return PXA_STATUS_INVALID_ARGUMENT;
         }
         manifest->localization_count++;
+    } else if (record->tag == 22 && record->optional) {
+        if (record->payload.size != 4 || manifest->file_view_types != 0)
+            return PXA_STATUS_INVALID_ARGUMENT;
+        manifest->file_view_types = pxa_read_u32(record->payload.data);
+        if (manifest->file_view_types == 0)
+            return PXA_STATUS_INVALID_ARGUMENT;
     } else if (!record->optional) {
         return PXA_STATUS_UNSUPPORTED;
     }
@@ -876,7 +882,8 @@ pxa_status_t pxa_manifest_decode_finish(
     else if(!(singleton_seen&(UINT32_C(1)<<12)))return PXA_STATUS_INVALID_ARGUMENT;
     if(manifest->package_kind==PXA_PACKAGE_KIND_RESOURCES) {
         if(manifest->component_count || manifest->artifact_count || manifest->service_count ||
-            manifest->permission_count || manifest->ipc_endpoint_count || manifest->resource_manifest_sha256)
+            manifest->permission_count || manifest->ipc_endpoint_count ||
+            manifest->resource_manifest_sha256 || manifest->file_view_types)
             return PXA_STATUS_INVALID_ARGUMENT;
     } else if(manifest->package_kind!=PXA_PACKAGE_KIND_APPLICATION || !manifest->component_count)
         return PXA_STATUS_INVALID_ARGUMENT;

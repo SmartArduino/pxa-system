@@ -231,6 +231,10 @@ pxa_status_t pxa_fs_access_complete(pxa_fs_service_t *service,
     pxa_component_t component, pxa_request_token_t token,
     pxa_status_t status, const uint8_t grant_id[16]);
 void pxa_fs_service_poll(pxa_fs_service_t *service);
+/* Host owner only. Takes ownership of a regular file opened by the configured
+ * scoped backend and binds the read-only capability to one component. */
+pxa_status_t pxa_fs_publish_view_file(pxa_fs_service_t *, pxa_component_t,
+    void *resource, pxa_handle64_t *handle);
 /* Executor must accept exactly-once only on OK. Backend gates must be
  * recursive and shared by owner-thread FS calls and executor jobs. Jobs never
  * call Runtime APIs or retain Guest memory. Enable before registration. */

@@ -267,6 +267,16 @@ typedef struct {
 typedef size_t (*pxsys_reference_lvgl_file_list_fn)(
     void* context, const char* path, pxsys_reference_file_entry_t* entries,
     size_t capacity);
+typedef struct {
+    uint8_t publisher_root[PXSYS_PUBLISHER_ROOT_BYTES];
+    char app_id[65];
+} pxsys_reference_file_handler_key_t;
+
+typedef bool (*pxsys_reference_lvgl_file_default_load_fn)(void*, uint32_t,
+    pxsys_reference_file_handler_key_t*);
+typedef bool (*pxsys_reference_lvgl_file_default_save_fn)(void*, uint32_t,
+    const pxsys_reference_file_handler_key_t*); /* NULL clears the default. */
+
 typedef bool (*pxsys_reference_lvgl_file_action_fn)(
     void* context, const char* path, const char* destination,
     pxsys_reference_file_action_t action);
@@ -466,6 +476,9 @@ typedef struct {
      * sampled every step logical pixels in the viewport, or NULL. */
     lv_draw_buf_t* (*capture_task_preview)(void* context,
         const pxsys_rect_t* viewport, uint32_t step);
+    /* Per-type file preferences, consulted only on a file-open action. */
+    pxsys_reference_lvgl_file_default_load_fn file_default_load;
+    pxsys_reference_lvgl_file_default_save_fn file_default_save;
 } pxsys_reference_lvgl_config_t;
 
 typedef struct pxsys_reference_lvgl pxsys_reference_lvgl_t;

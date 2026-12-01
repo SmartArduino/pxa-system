@@ -107,6 +107,11 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("files.modified", "Modified"),
     RESOURCE_ENTRY("files.rename", "Rename"),
     RESOURCE_ENTRY("files.copy", "Copy"),
+    RESOURCE_ENTRY("files.open_with", "Open with"),
+    RESOURCE_ENTRY("files.always", "Always use the selected app"),
+    RESOURCE_ENTRY("files.clear_default", "Clear default"),
+    RESOURCE_ENTRY("files.open_failed", "Could not open this file"),
+    RESOURCE_ENTRY("files.default_failed", "Could not save the default"),
     RESOURCE_ENTRY("files.move", "Move"),
     RESOURCE_ENTRY("files.paste", "Paste here"),
     RESOURCE_ENTRY("files.delete", "Delete"),
@@ -292,6 +297,11 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("files.modified", "修改时间"),
     RESOURCE_ENTRY("files.rename", "重命名"),
     RESOURCE_ENTRY("files.copy", "复制"),
+    RESOURCE_ENTRY("files.open_with", "打开方式"),
+    RESOURCE_ENTRY("files.always", "始终使用所选应用"),
+    RESOURCE_ENTRY("files.clear_default", "清除默认应用"),
+    RESOURCE_ENTRY("files.open_failed", "无法打开此文件"),
+    RESOURCE_ENTRY("files.default_failed", "无法保存默认应用"),
     RESOURCE_ENTRY("files.move", "移动"),
     RESOURCE_ENTRY("files.paste", "粘贴到此处"),
     RESOURCE_ENTRY("files.delete", "删除"),
@@ -819,6 +829,8 @@ struct pxsys_reference_lvgl {
     pxsys_reference_lvgl_app_action_fn app_action;
     void* file_manager_context;
     pxsys_reference_lvgl_file_list_fn file_list;
+    pxsys_reference_lvgl_file_default_load_fn file_default_load;
+    pxsys_reference_lvgl_file_default_save_fn file_default_save;
     pxsys_reference_lvgl_file_action_fn file_action;
     bool (*file_install)(void *context, const char *path);
     pxsys_reference_lvgl_file_size_fn file_size;
@@ -9296,6 +9308,197 @@ static void file_size_poll(lv_timer_t* timer) {
     lv_timer_pause(timer);
 }
 
+typedef struct {
+    const char* mime;
+    uint32_t mask;
+} file_view_type_t;
+
+static const file_view_type_t* get_file_view_type(const char* name) {
+    static const struct {
+        const char* extension;
+        file_view_type_t type;
+    } types[] = {
+        {"mp4", {"video/mp4", PXSYS_FILE_VIEW_MP4}},
+        {"avi", {"video/x-msvideo", PXSYS_FILE_VIEW_AVI}},
+        {"mp3", {"audio/mpeg", PXSYS_FILE_VIEW_MP3}},
+        {"wav", {"audio/wav", PXSYS_FILE_VIEW_WAV}},
+        {"jpg", {"image/jpeg", PXSYS_FILE_VIEW_JPEG}},
+        {"jpeg", {"image/jpeg", PXSYS_FILE_VIEW_JPEG}},
+        {"png", {"image/png", PXSYS_FILE_VIEW_PNG}},
+        {"txt", {"text/plain", PXSYS_FILE_VIEW_TEXT}},
+        {"pdf", {"application/pdf", PXSYS_FILE_VIEW_PDF}},
+    };
+    const char* suffix = strrchr(name, '.');
+    if (!suffix || !suffix[1]) return NULL;
+    ++suffix;
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+        const char* a = suffix;
+        const char* b = types[i].extension;
+        while (*a && *b) {
+            const char value = *a >= 'A' && *a <= 'Z' ? (char)(*a + ('a' - 'A')) : *a;
+            if (value != *b) break;
+            ++a;
+            ++b;
+        }
+        if (!*a && !*b) return &types[i].type;
+    }
+    return NULL;
+}
+
+static bool file_view_candidate(const pxsys_app_descriptor_t* app, uint32_t type) {
+    return app && (app->file_view_types & type) && (app->flags & PXSYS_APP_FLAG_ENABLED) &&
+        app->identity.app_id.size < sizeof(((pxsys_reference_file_handler_key_t*)0)->app_id);
+}
+
+static const pxsys_app_descriptor_t* file_view_find(pxsys_reference_lvgl_t* ui,
+    uint32_t type, const pxsys_reference_file_handler_key_t* key) {
+    const size_t bytes = strnlen(key->app_id, sizeof(key->app_id));
+    if (bytes == 0 || bytes == sizeof(key->app_id)) return NULL;
+    pxsys_app_identity_t identity = {.app_id = pxsys_string(key->app_id, bytes)};
+    memcpy(identity.publisher_root, key->publisher_root, sizeof(identity.publisher_root));
+    const pxsys_app_descriptor_t* app = pxsys_app_registry_find(
+        pxsys_standard_system_apps(ui->system), &identity);
+    return file_view_candidate(app, type) ? app : NULL;
+}
+
+static bool file_view_launch(pxsys_reference_lvgl_t* ui, const pxsys_app_descriptor_t* app,
+    const file_view_type_t* type, const char* path) {
+    const pxsys_intent_t intent = {
+        .struct_size = sizeof(intent),
+        .target = &app->identity,
+        .action = pxsys_string_from_cstr(PXSYS_INTENT_ACTION_VIEW),
+        .mime_type = pxsys_string_from_cstr(type->mime),
+        .flags = PXSYS_INTENT_FLAG_OPEN_FILE,
+        .arguments = {(const uint8_t*)path, strlen(path)},
+    };
+    pxsys_instance_ref_t instance;
+    ++ui->rebuild_suspended;
+    const pxsys_status_t status = pxsys_task_manager_start(
+        pxsys_standard_system_tasks(ui->system), &intent, &instance);
+    rebuild_resume(ui);
+    if (status == PXSYS_STATUS_OK || status == PXSYS_STATUS_PENDING) return true;
+    file_message(ui, translated(ui, "files.open_failed", "Could not open this file"),
+                 PXSYS_TOAST_WARNING);
+    return false;
+}
+
+typedef struct {
+    pxsys_reference_lvgl_t* ui;
+    lv_obj_t* always;
+    pxsys_reference_file_handler_key_t key;
+} file_open_choice_t;
+
+static void file_open_choice_deleted(lv_event_t* event) {
+    lv_free(lv_event_get_user_data(event));
+}
+
+static void file_open_choice_clicked(lv_event_t* event) {
+    const file_open_choice_t* choice = lv_event_get_user_data(event);
+    pxsys_reference_lvgl_t* ui = choice->ui;
+    const file_view_type_t* type = get_file_view_type(ui->file_selected.name);
+    if (!type) return;
+    const pxsys_reference_file_handler_key_t key = choice->key;
+    const bool save = choice->always && lv_obj_has_state(choice->always, LV_STATE_CHECKED);
+    const pxsys_app_descriptor_t* app = file_view_find(ui, type->mask, &key);
+    page_close_dialogs(ui);
+    if (!app) {
+        file_message(ui, translated(ui, "files.unsupported", "No app can open this file"),
+                     PXSYS_TOAST_WARNING);
+        return;
+    }
+    if (file_view_launch(ui, app, type, ui->file_selected.path) && save &&
+        !ui->file_default_save(ui->file_manager_context, type->mask, &key))
+        file_message(ui, translated(ui, "files.default_failed", "Could not save the default"),
+                     PXSYS_TOAST_WARNING);
+}
+
+static void file_clear_default_clicked(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    const file_view_type_t* type = get_file_view_type(ui->file_selected.name);
+    page_close_dialogs(ui);
+    if (type && !ui->file_default_save(ui->file_manager_context, type->mask, NULL))
+        file_message(ui, translated(ui, "files.default_failed", "Could not save the default"),
+                     PXSYS_TOAST_WARNING);
+}
+
+static void open_file(pxsys_reference_lvgl_t* ui, const pxsys_reference_file_entry_t* entry,
+                      bool choose) {
+    const file_view_type_t* type = get_file_view_type(entry->name);
+    if (!type) goto unsupported;
+    pxsys_reference_file_handler_key_t key = {0};
+    const bool has_default = ui->file_default_load &&
+        ui->file_default_load(ui->file_manager_context, type->mask, &key);
+    const pxsys_app_descriptor_t* app = has_default ? file_view_find(ui, type->mask, &key) : NULL;
+    if (!choose && app) {
+        (void)file_view_launch(ui, app, type, entry->path);
+        return;
+    }
+
+    pxsys_app_registry_t* registry = pxsys_standard_system_apps(ui->system);
+    size_t cursor = 0;
+    const pxsys_app_descriptor_t* first = NULL;
+    while ((app = pxsys_app_registry_next(registry, &cursor)) != NULL) {
+        if (!file_view_candidate(app, type->mask)) continue;
+        if (first || choose) break;
+        first = app;
+    }
+    if (!app) {
+        if (first) {
+            (void)file_view_launch(ui, first, type, entry->path);
+            return;
+        }
+        goto unsupported;
+    }
+    pxsys_reference_layout_t layout;
+    if (pxsys_reference_layout_compute(&ui->display, &layout) != PXSYS_STATUS_OK) return;
+    if (entry != &ui->file_selected) ui->file_selected = *entry;
+    page_close_dialogs(ui);
+    lv_obj_t* panel;
+    ui->app_dialog = make_page_dialog(ui, &layout, &panel);
+    lv_obj_add_event_cb(ui->app_dialog, page_dialog_scrim_clicked, LV_EVENT_CLICKED, ui);
+    make_label(panel, translated(ui, "files.open_with", "Open with"),
+        typography_font(ui, PXSYS_TYPOGRAPHY_TITLE), color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
+    lv_obj_t* always = NULL;
+    if (ui->file_default_save) {
+        always = lv_checkbox_create(panel);
+        lv_checkbox_set_text(always, translated(ui, "files.always", "Always use the selected app"));
+        lv_obj_set_width(always, LV_PCT(100));
+        lv_obj_set_style_text_font(always, typography_font(ui, PXSYS_TYPOGRAPHY_BODY), 0);
+        lv_obj_set_style_text_color(always, color_token(ui, PXSYS_COLOR_TEXT_PRIMARY), 0);
+    }
+    cursor = 0;
+    while ((app = pxsys_app_registry_next(registry, &cursor)) != NULL) {
+        if (!file_view_candidate(app, type->mask)) continue;
+        file_open_choice_t* choice = lv_malloc(sizeof(*choice));
+        if (!choice) break;
+        *choice = (file_open_choice_t){.ui = ui, .always = always};
+        memcpy(choice->key.publisher_root, app->identity.publisher_root,
+               sizeof(choice->key.publisher_root));
+        memcpy(choice->key.app_id, app->identity.app_id.data, app->identity.app_id.size);
+        const pxsys_string_t name = localized_app_name(ui, app);
+        lv_obj_t* row = make_page_button(ui, panel, borrowed_text(ui, name),
+            PXA_LVGL_ACTION_SECONDARY, file_open_choice_clicked, choice);
+        lv_obj_set_width(row, LV_PCT(100));
+        lv_obj_add_event_cb(row, file_open_choice_deleted, LV_EVENT_DELETE, choice);
+    }
+    if (has_default && ui->file_default_save) {
+        lv_obj_t* clear = make_page_button(ui, panel,
+            translated(ui, "files.clear_default", "Clear default"),
+            PXA_LVGL_ACTION_SECONDARY, file_clear_default_clicked, ui);
+        lv_obj_set_width(clear, LV_PCT(100));
+    }
+    return;
+
+unsupported:
+    file_message(ui, translated(ui, "files.unsupported", "No app can open this file"),
+                 PXSYS_TOAST_WARNING);
+}
+
+static void file_open_with_clicked(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    open_file(ui, &ui->file_selected, true);
+}
+
 static void file_property_action(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
     lv_obj_t* button = lv_event_get_current_target(event);
@@ -9402,6 +9605,11 @@ static void show_file_properties(pxsys_reference_lvgl_t* ui,
             lv_obj_set_width(label, LV_PCT(100));
         }
     }
+    if (!entry->is_directory && get_file_view_type(entry->name)) {
+        lv_obj_t* open = make_page_button(ui, panel, translated(ui, "files.open_with", "Open with"),
+            PXA_LVGL_ACTION_SECONDARY, file_open_with_clicked, ui);
+        lv_obj_set_width(open, LV_PCT(100));
+    }
     if (ui->file_action != NULL && !entry->is_mount) {
         static const struct { pxsys_reference_file_action_t action; const char* key;
                               const char* fallback; } actions[] = {
@@ -9445,8 +9653,6 @@ static void file_entry_clicked(lv_event_t* event) {
         rebuild(ui);
         return;
     }
-    snprintf(ui->pending_path, sizeof(ui->pending_path), "%s", entry->path);
-    ui->pending_kind = 1;
     const char* extension = strrchr(entry->name, '.');
     if (extension != NULL && strcmp(extension, ".pxa") == 0 &&
         (ui->file_install != NULL || ui->file_action != NULL)) {
@@ -9457,15 +9663,15 @@ static void file_entry_clicked(lv_event_t* event) {
             return;
         }
         char prompt[PXSYS_REFERENCE_FILE_NAME_MAX + 80];
+        snprintf(ui->pending_path, sizeof(ui->pending_path), "%s", entry->path);
+        ui->pending_kind = 1;
         ui->pending_action = PXSYS_REFERENCE_FILE_ACTION_INSTALL;
         snprintf(prompt, sizeof(prompt), "%s\n%s",
                  translated(ui, "files.install.confirm", "Install this app?"),
                  entry->name);
         show_page_confirm(ui, prompt);
     } else {
-        file_message(ui, translated(ui, "files.unsupported",
-                                    "No app can open this file"),
-                     PXSYS_TOAST_WARNING);
+        open_file(ui, entry, false);
     }
 }
 
@@ -11119,6 +11325,10 @@ pxsys_status_t pxsys_reference_lvgl_create(
     }
     ui->file_manager_context = config->file_manager_context;
     ui->file_list = config->file_list;
+    if (config->struct_size >= sizeof(*config)) {
+        ui->file_default_load = config->file_default_load;
+        ui->file_default_save = config->file_default_save;
+    }
     ui->file_action = config->file_action;
     ui->file_install = config->file_install;
     ui->file_size = config->file_size;
@@ -11137,7 +11347,7 @@ pxsys_status_t pxsys_reference_lvgl_create(
     if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, capture_task_preview))
         ui->interrupt_launch_animation = config->interrupt_launch_animation;
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
-    if (config->struct_size >= sizeof(*config))
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, file_default_load))
         ui->capture_task_preview = config->capture_task_preview;
 #endif
     ui->system_overlay_context = config->system_overlay_context;

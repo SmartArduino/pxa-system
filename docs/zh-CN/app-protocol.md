@@ -25,6 +25,20 @@ Intent 描述 action、目标、URI、MIME、flags 和 bounded extras。解析�
 身份、filter、角色和产品策略选择目标。Back、Home、角色启动和跨 runtime 导航
 进入同一个 Task/Intent 通道；wire record 使用明确 magic、版本和长度。
 
+### 使用应用打开文件
+
+可安装的界面应用在 `package.json` 中使用 `file_handlers` 声明文件类型，例如
+`["video/mp4", "video/x-msvideo"]`。打包工具把声明写入签名覆盖的可选记录 22。
+支持 `video/mp4`、`video/x-msvideo`、`audio/mpeg`、`audio/wav`、`image/jpeg`、
+`image/png`、`text/plain` 和 `application/pdf`。
+
+文件管理在用户打开文件时匹配已启用的应用，并按完整的发布者和应用身份校验默认项。
+只有一个匹配应用时直接打开。长按文件进入「打开方式」，可选本次使用、设为默认或清除默认。
+
+Guest 在事件回调中通过 `pxa_file_view.h` 的 `pxa_file_view_parse()` 接收文件名和
+只读句柄，用完调用 `pxa_fs_close()`。Host 从选中的存储卷直接读取原文件，并将句柄绑定到
+接收组件。授权范围是用户选中的单个文件。旧版 Host 可跳过这项可选声明并正常启动应用。
+
 ## 5. 跨应用通信
 
 RPC、topic event 和 service endpoint 都由 Host 注入 caller principal。Guest

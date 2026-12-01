@@ -199,6 +199,7 @@ typedef struct pxa_package_manifest {
      * its container compression and physical storage location. */
     uint8_t package_kind;
     const uint8_t *resource_manifest_sha256;
+    uint32_t file_view_types; /* Optional signed VIEW capabilities. */
 } pxa_package_manifest_t;
 
 typedef struct {

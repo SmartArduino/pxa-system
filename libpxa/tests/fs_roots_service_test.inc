@@ -266,5 +266,13 @@ static void test_fs_scoped_service(void) {
     assert(!pxa_component_begin_event(test.runtime,c));
     assert(pxa_runtime_control(test.runtime,c,command,writer.size)==PXA_STATUS_UNSUPPORTED);
     assert(!pxa_component_finish_event(test.runtime,c,0));
+    /* A file picked by the system is readable without a directory grant. */
+    roots.struct_size=sizeof(roots);
+    const unsigned closes_before_view=state.closes;
+    assert(!pxa_fs_publish_view_file(fs,c,&state.file,&file));
+    assert(dispatch_io64(test.runtime,c,file,PXA_FS_IO_READ,&byte,1)==1 && byte==42);
+    assert(dispatch_io64(test.runtime,c,file,PXA_FS_IO_WRITE,&byte,1)==PXA_STATUS_DENIED);
+    assert(!pxa_handle_close64(test.runtime,c,file));
+    assert(state.closes==closes_before_view+1);
     (void)view;destroy_runtime(&test);free(fw);free(pw);
 }

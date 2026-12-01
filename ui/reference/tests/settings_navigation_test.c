@@ -1,6 +1,7 @@
 /* Real LVGL trees and task callbacks: bookmarks must outlive only the tree. */
 #undef NDEBUG
 #include "../lvgl/src/reference_lvgl.c"
+#include "pxsys/intent_wire.h"
 #include <assert.h>
 
 #define TEST_ITEMS 18u
@@ -570,6 +571,154 @@ static void check_storage_mount(fixture_t* f) {
     ui->file_list = files;
 }
 
+
+typedef struct {
+    pxsys_reference_file_handler_key_t key;
+    unsigned loads, saves;
+} file_preferences_t;
+
+typedef struct {
+    unsigned calls, deliveries;
+    char path[48], mime[24];
+} test_viewer_t;
+
+static bool test_file_default_load(void* context, uint32_t type,
+                                   pxsys_reference_file_handler_key_t* key) {
+    file_preferences_t* preferences = context;
+    ++preferences->loads;
+    if (type != PXSYS_FILE_VIEW_MP4 || !preferences->key.app_id[0]) return false;
+    *key = preferences->key;
+    return true;
+}
+
+static bool test_file_default_save(void* context, uint32_t type,
+                                   const pxsys_reference_file_handler_key_t* key) {
+    file_preferences_t* preferences = context;
+    assert(type == PXSYS_FILE_VIEW_MP4);
+    ++preferences->saves;
+    preferences->key = key ? *key : (pxsys_reference_file_handler_key_t){0};
+    return true;
+}
+
+static pxsys_status_t test_view_event(void* context, void* instance, const pxsys_message_t* event) {
+    (void)instance;
+    test_viewer_t* viewer = context;
+    pxsys_intent_t intent;
+    pxsys_app_identity_t target;
+    assert(pxsys_intent_wire_decode(event->payload.data, event->payload.size, &intent, &target)
+           == PXSYS_STATUS_OK);
+    assert(intent.flags == PXSYS_INTENT_FLAG_OPEN_FILE && event->caller == NULL);
+    assert(intent.action.size == sizeof(PXSYS_INTENT_ACTION_VIEW) - 1 &&
+           !memcmp(intent.action.data, PXSYS_INTENT_ACTION_VIEW, intent.action.size));
+    assert(intent.arguments.size < sizeof(viewer->path) && intent.mime_type.size < sizeof(viewer->mime));
+    snprintf(viewer->path, sizeof(viewer->path), "%.*s", (int)intent.arguments.size,
+             (const char*)intent.arguments.data);
+    snprintf(viewer->mime, sizeof(viewer->mime), "%.*s", (int)intent.mime_type.size, intent.mime_type.data);
+    ++viewer->calls;
+    if (event->operation == PXSYS_INTENT_OPERATION_DELIVER) ++viewer->deliveries;
+    return PXSYS_STATUS_OK;
+}
+
+static pxsys_status_t test_view_visibility(void* context, void* instance) {
+    (void)context; (void)instance;
+    return PXSYS_STATUS_OK;
+}
+
+static pxsys_back_result_t test_view_back(void* context, void* instance) {
+    (void)context; (void)instance;
+    return PXSYS_BACK_UNHANDLED;
+}
+
+static void test_view_destroy(void* context, void* instance) {
+    (void)context; (void)instance;
+}
+
+static pxsys_app_identity_t add_test_viewer(fixture_t* f, const char* name, uint32_t types,
+                                            test_viewer_t* viewer) {
+    pxsys_app_descriptor_t descriptor = {
+        .struct_size = sizeof(descriptor),
+        .identity = {.publisher_root = {0x42}, .app_id = pxsys_string_from_cstr(name)},
+        .display_name = pxsys_string_from_cstr(name),
+        .version = pxsys_string_from_cstr("1.0"),
+        .runtime_id = pxsys_string_from_cstr(PXSYS_NATIVE_RUNTIME_ID),
+        .flags = PXSYS_APP_FLAG_ENABLED | PXSYS_APP_FLAG_SINGLE_INSTANCE,
+        .file_view_types = types,
+    };
+    const pxsys_native_app_t native = {
+        .struct_size = sizeof(native), .identity = descriptor.identity,
+        .context = viewer, .create = app_create, .start = test_view_event,
+        .foreground = test_view_visibility, .background = test_view_visibility,
+        .event = test_view_event, .back = test_view_back,
+        .stop = app_stop, .destroy = test_view_destroy,
+    };
+    assert(pxsys_app_registry_register(pxsys_standard_system_apps(f->system), &descriptor) == PXSYS_STATUS_OK);
+    assert(pxsys_native_runtime_register_app(pxsys_standard_system_native_runtime(f->system), &native)
+           == PXSYS_STATUS_OK);
+    return descriptor.identity;
+}
+
+static size_t test_view_files(void* context, const char* path,
+                              pxsys_reference_file_entry_t* out, size_t capacity) {
+    (void)context;
+    if (*path || capacity < 2) return 0;
+    out[0] = (pxsys_reference_file_entry_t){.name = "a.MP4", .path = "/a.MP4"};
+    out[1] = (pxsys_reference_file_entry_t){.name = "b.avi", .path = "/b.avi"};
+    return 2;
+}
+
+static void check_file_view(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    file_preferences_t preferences = {0};
+    test_viewer_t player = {0}, alternate = {0};
+    const pxsys_app_identity_t player_id = add_test_viewer(
+        f, "test.player", PXSYS_FILE_VIEW_MP4 | PXSYS_FILE_VIEW_AVI, &player);
+    const pxsys_app_identity_t alternate_id = add_test_viewer(
+        f, "test.alternate", PXSYS_FILE_VIEW_MP4, &alternate);
+    ui->file_manager_context = &preferences;
+    ui->file_list = test_view_files;
+    ui->file_default_load = test_file_default_load;
+    ui->file_default_save = test_file_default_save;
+    assert(open_role(ui, PXSYS_ROLE_FILE_MANAGER) == PXSYS_STATUS_OK);
+    assert(ui->file_entry_count == 2 && preferences.loads == 0);
+
+    open_file(ui, &ui->file_entries[0], false);
+    lv_obj_t* candidate = control(ui->app_dialog, file_open_choice_clicked, NULL);
+    assert(candidate && preferences.loads == 1);
+    lv_obj_t* checkbox = lv_obj_get_child(lv_obj_get_parent(candidate), 1);
+    assert(lv_obj_has_class(checkbox, &lv_checkbox_class));
+    lv_obj_add_state(checkbox, LV_STATE_CHECKED);
+    click(candidate);
+    assert(player.calls + alternate.calls == 1 && preferences.saves == 1);
+    test_viewer_t* selected = player.calls ? &player : &alternate;
+    assert(!strcmp(selected->path, "/a.MP4") && !strcmp(selected->mime, "video/mp4"));
+
+    assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
+    assert(open_role(ui, PXSYS_ROLE_FILE_MANAGER) == PXSYS_STATUS_OK);
+    open_file(ui, &ui->file_entries[0], false);
+    assert(selected->calls == 2 && selected->deliveries == 1);
+    assert(preferences.saves == 1 && ui->app_dialog == NULL);
+    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
+    open_file(ui, &ui->file_entries[0], true);
+    click(control(ui->app_dialog, file_clear_default_clicked, NULL));
+    assert(!preferences.key.app_id[0] && preferences.saves == 2);
+    const unsigned player_calls = player.calls;
+    open_file(ui, &ui->file_entries[1], false);
+    assert(player.calls == player_calls + 1 && !strcmp(player.path, "/b.avi"));
+    assert(!strcmp(player.mime, "video/x-msvideo"));
+    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
+    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
+    assert(pxsys_native_runtime_unregister_app(pxsys_standard_system_native_runtime(f->system), &player_id)
+           == PXSYS_STATUS_OK);
+    assert(pxsys_native_runtime_unregister_app(pxsys_standard_system_native_runtime(f->system), &alternate_id)
+           == PXSYS_STATUS_OK);
+    assert(pxsys_app_registry_unregister(pxsys_standard_system_apps(f->system), &player_id) == PXSYS_STATUS_OK);
+    assert(pxsys_app_registry_unregister(pxsys_standard_system_apps(f->system), &alternate_id) == PXSYS_STATUS_OK);
+    ui->file_manager_context = NULL;
+    ui->file_list = files;
+    ui->file_default_load = NULL;
+    ui->file_default_save = NULL;
+}
+
 static void check_dynamic_apps(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     assert(open_role(ui, PXSYS_ROLE_APP_MANAGER) == PXSYS_STATUS_OK);
@@ -803,6 +952,7 @@ int main(void) {
             check_connected_wifi(&f);
             check_files_and_cache(&f);
             if (i == 0) check_storage_mount(&f);
+            if (i == 0 && mode == 0) check_file_view(&f);
             check_dynamic_apps(&f);
             if (i == 0 && mode == 0) check_large_app_list(&f);
             check_app_identity_display(&f);
