@@ -15,6 +15,7 @@ typedef struct {
     unsigned order[TEST_APP_ITEMS];
     size_t app_count;
     unsigned app_list_calls;
+    unsigned settings_bt_toggles;
     unsigned retired_trees;
     unsigned loaded_icons;
     unsigned released_icons;
@@ -241,6 +242,15 @@ static int32_t scroll_to(fixture_t* f, lv_obj_t* focused, int32_t y) {
     lv_obj_scroll_to_y(f->ui->content, y, LV_ANIM_OFF);
     return lv_obj_get_scroll_y(f->ui->content);
 }
+static pxsys_status_t record_settings_bt_toggle(void* context, pxsys_toggle_control_t control,
+                                                 uint8_t enabled) {
+    fixture_t* f = context;
+    (void)enabled;
+    if (control != PXSYS_TOGGLE_BLUETOOTH) return PXSYS_STATUS_UNSUPPORTED;
+    ++f->settings_bt_toggles;
+    return PXSYS_STATUS_OK;
+}
+
 static void create(fixture_t* f, lv_display_t* display, bool animations, lv_indev_type_t type) {
     memset(f, 0, sizeof(*f));
     f->app_count = TEST_ITEMS;
@@ -258,6 +268,8 @@ static void create(fixture_t* f, lv_display_t* display, bool animations, lv_inde
     pxsys_standard_system_config_init(&system_config);
     system_config.allocator.allocate = allocate;
     system_config.allocator.release = release;
+    system_config.control_context = f;
+    system_config.set_toggle = record_settings_bt_toggle;
     pxsys_display_profile_init(&system_config.initial_display,
         lv_display_get_horizontal_resolution(display), lv_display_get_vertical_resolution(display));
     system_config.initial_system_status.wifi_supported = 1;
@@ -515,7 +527,20 @@ static void check_bluetooth(fixture_t* f) {
     pxsys_system_status_snapshot_t supported = original;
     supported.bluetooth_supported = 1;
     system_status_changed(ui, &supported);
-    assert(!fixture.reads && !ui->bt_page);
+    assert(!ui->bt_page);
+    assert(ui->settings_bluetooth_switch != NULL);
+    assert(!lv_obj_has_state(ui->settings_bluetooth_switch, LV_STATE_CHECKED));
+    const unsigned toggle_changes = f->settings_bt_toggles;
+    fixture.state.power = PXSYS_BT_STARTING;
+    lv_obj_add_state(ui->settings_bluetooth_switch, LV_STATE_CHECKED);
+    lv_obj_send_event(ui->settings_bluetooth_switch, LV_EVENT_VALUE_CHANGED, NULL);
+    assert(f->settings_bt_toggles == toggle_changes + 1);
+    assert(ui->active_page == REFERENCE_PAGE_SETTINGS && !ui->bt_page);
+    assert(lv_obj_has_state(ui->settings_bluetooth_switch, LV_STATE_DISABLED));
+    fixture.state.power = PXSYS_BT_OFF;
+    settle(ui);
+    assert(!lv_obj_has_state(ui->settings_bluetooth_switch, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(ui->settings_bluetooth_switch, LV_STATE_CHECKED));
     click(control(ui->content, open_bluetooth_settings, NULL));
     bluetooth_page_t* page = ui->bt_page;
     assert(page && lv_obj_is_hidden(page->le));

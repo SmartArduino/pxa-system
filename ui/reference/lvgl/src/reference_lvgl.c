@@ -717,6 +717,10 @@ struct pxsys_reference_lvgl {
     lv_obj_t* notification_date;
     lv_obj_t* notification_volume;
     lv_obj_t* notification_brightness;
+#if REFERENCE_BT_SETTINGS
+    lv_obj_t* settings_bluetooth_switch;
+    bool settings_bluetooth_watch;
+#endif
     lv_obj_t* settings_volume;
     lv_obj_t* settings_brightness;
     lv_obj_t* task_switcher;
@@ -4882,6 +4886,22 @@ static int add_settings_role(pxsys_reference_lvgl_t* ui,
     return 1;
 }
 
+#if PXSYS_REFERENCE_UI_WIFI || PXSYS_REFERENCE_UI_CELLULAR || REFERENCE_BT_SETTINGS
+static lv_obj_t* make_settings_switch(pxsys_reference_lvgl_t* ui, lv_obj_t* row) {
+    lv_obj_t* toggle = lv_switch_create(row);
+    lv_obj_set_size(toggle, ui_px(ui, 42), ui_px(ui, 24));
+    lv_obj_align(toggle, LV_ALIGN_RIGHT_MID, -10, 0);
+    lv_obj_set_style_bg_color(toggle, color_token(ui, PXSYS_COLOR_BORDER),
+                              LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toggle, color_token(ui, PXSYS_COLOR_ACCENT),
+                              LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(toggle,
+                              color_token(ui, PXSYS_COLOR_ON_ACCENT),
+                              LV_PART_KNOB);
+    return toggle;
+}
+#endif
+
 #if PXSYS_REFERENCE_UI_WIFI || PXSYS_REFERENCE_UI_CELLULAR
 #if PXSYS_REFERENCE_UI_WIFI
 static const char* wifi_control_title(pxsys_reference_lvgl_t* ui,
@@ -4947,16 +4967,7 @@ static void make_network_setting(pxsys_reference_lvgl_t* ui,
         network == PXSYS_NETWORK_WIFI ? LV_SYMBOL_WIFI : NULL,
         PXSYS_COLOR_ACCENT, title, state, clicked, clicked_context);
     navigation_tag_focus(row, network == PXSYS_NETWORK_WIFI ? "settings.wifi" : "settings.mobile");
-    toggle = lv_switch_create(row);
-    lv_obj_set_size(toggle, ui_px(ui, 42), ui_px(ui, 24));
-    lv_obj_align(toggle, LV_ALIGN_RIGHT_MID, -10, 0);
-    lv_obj_set_style_bg_color(toggle, color_token(ui, PXSYS_COLOR_BORDER),
-                              LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toggle, color_token(ui, PXSYS_COLOR_ACCENT),
-                              LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(toggle,
-                              color_token(ui, PXSYS_COLOR_ON_ACCENT),
-                              LV_PART_KNOB);
+    toggle = make_settings_switch(ui, row);
     if (radio_enabled(ui, network))
         lv_obj_add_state(toggle, LV_STATE_CHECKED);
     control->ui = ui;
@@ -5465,6 +5476,26 @@ static void make_settings_columns(pxsys_reference_lvgl_t* ui,
 }
 
 #if REFERENCE_BT_SETTINGS
+static void settings_bluetooth_refresh(pxsys_reference_lvgl_t* ui) {
+    if (!ui->settings_bluetooth_switch) return;
+    pxsys_bt_snapshot_t snapshot;
+    ui->bluetooth->read(ui->bluetooth->context, 0, &snapshot, NULL, 0);
+    const bool changing = snapshot.power == PXSYS_BT_STARTING || snapshot.power == PXSYS_BT_STOPPING;
+    const bool enabled = snapshot.power == PXSYS_BT_ON || snapshot.power == PXSYS_BT_STARTING;
+    lv_obj_set_state(ui->settings_bluetooth_switch, LV_STATE_CHECKED, enabled);
+    lv_obj_set_state(ui->settings_bluetooth_switch, LV_STATE_DISABLED, changing);
+    ui->settings_bluetooth_watch = changing;
+}
+
+static void settings_bluetooth_switch_changed(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    lv_obj_t* toggle = lv_event_get_current_target(event);
+    const bool enabled = lv_obj_has_state(toggle, LV_STATE_CHECKED);
+    (void)pxsys_system_status_service_set_toggle(pxsys_standard_system_status(ui->system),
+                                                PXSYS_TOGGLE_BLUETOOTH, enabled);
+    settings_bluetooth_refresh(ui);
+}
+
 static void open_bluetooth_settings(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
     ui->active_page = REFERENCE_PAGE_BLUETOOTH;
@@ -5527,7 +5558,10 @@ static void build_settings(pxsys_reference_lvgl_t* ui,
             row = make_settings_row(ui, layout, section, LV_SYMBOL_BLUETOOTH, PXSYS_COLOR_ACCENT,
                 translated(ui, "control.bluetooth", "Bluetooth"), NULL, open_bluetooth_settings, ui);
             navigation_tag_focus(row, PXSYS_ROLE_BLUETOOTH_SETTINGS);
-            add_settings_chevron(ui, row);
+            ui->settings_bluetooth_switch = make_settings_switch(ui, row);
+            lv_obj_add_event_cb(ui->settings_bluetooth_switch, settings_bluetooth_switch_changed,
+                                LV_EVENT_VALUE_CHANGED, ui);
+            settings_bluetooth_refresh(ui);
         } else
 #endif
         (void)add_settings_role(
@@ -10575,6 +10609,10 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
     }
     ui->file_edit_input = NULL;
     ui->file_edit_error = NULL;
+#if REFERENCE_BT_SETTINGS
+    ui->settings_bluetooth_switch = NULL;
+    ui->settings_bluetooth_watch = false;
+#endif
     ui->settings_volume = NULL;
     ui->settings_brightness = NULL;
     if (ui->wifi_password_input != NULL) {
@@ -11441,6 +11479,11 @@ static void notification_refresh_values(pxsys_reference_lvgl_t* ui) {
 static void status_refresh_poll(lv_timer_t* timer) {
     pxsys_reference_lvgl_t* ui = lv_timer_get_user_data(timer);
     if (!ui_valid(ui)) return;
+#if REFERENCE_BT_SETTINGS
+    if (ui->settings_bluetooth_watch && ui->settings_bluetooth_switch &&
+        !status_interaction_active(ui))
+        settings_bluetooth_refresh(ui);
+#endif
     if (!ui->status_refresh_pending) {
         /* Pay the initial layout and font-metrics cost once, on idle Home. */
         if (!ui->notification_shade_initialized && ui->content_active &&
@@ -11523,6 +11566,10 @@ static void system_status_changed(
         CONTROL_CHANGED(cellular_connected) || CONTROL_CHANGED(cellular_signal_level))
         ui->status_bar_rebuild_pending = 1;
     if (CONTROL_CHANGED(bluetooth_supported)) ui->status_settings_pending |= REFERENCE_SETTINGS_STATUS_NETWORK;
+#if REFERENCE_BT_SETTINGS
+    if (CONTROL_CHANGED(bluetooth_enabled) && ui->settings_bluetooth_switch)
+        ui->settings_bluetooth_watch = true;
+#endif
 #undef CONTROL_CHANGED
     ui->system_status = *status;
     ui->status_refresh_pending = 1;
