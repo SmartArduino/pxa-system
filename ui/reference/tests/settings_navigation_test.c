@@ -1125,6 +1125,26 @@ static bool has_label(lv_obj_t* root, const char* text) {
         if (has_label(lv_obj_get_child(root, (int32_t)i), text)) return true;
     return false;
 }
+static void check_landscape_shade(lv_display_t* display) {
+    fixture_t fixture;
+    lv_display_set_resolution(display, 854, 480);
+    create(&fixture, display, false, LV_INDEV_TYPE_POINTER);
+    pxsys_reference_lvgl_t* ui = fixture.ui;
+    ui->display.density_dpi = 240;
+    build_notification_shade(ui, 256);
+    lv_obj_update_layout(ui->notification_shade);
+    lv_obj_t* wifi = lv_obj_get_child(ui->notification_content, 0);
+    assert(wifi && ui->notification_volume && ui->notification_brightness);
+    lv_area_t network, volume, brightness;
+    lv_obj_get_coords(wifi, &network);
+    lv_obj_get_coords(ui->notification_volume, &volume);
+    lv_obj_get_coords(ui->notification_brightness, &brightness);
+    assert(network.x1 == volume.x1 && network.y2 < volume.y1);
+    assert(volume.y1 == brightness.y1 && volume.y2 == brightness.y2);
+    assert(volume.x2 < brightness.x1 && network.x2 - brightness.x2 <= 1);
+    destroy(&fixture);
+}
+
 static void check_connected_wifi(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     pxsys_system_status_service_t* service = pxsys_standard_system_status(f->system);
@@ -1402,6 +1422,7 @@ int main(void) {
             destroy(&f);
         }
     }
+    check_landscape_shade(display);
     lv_deinit();
     puts("Settings navigation: child back, task lifecycle, scroll, controller focus, folders and bounded cache passed");
     return 0;

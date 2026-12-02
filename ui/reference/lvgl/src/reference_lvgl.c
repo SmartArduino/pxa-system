@@ -6569,12 +6569,10 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     int32_t tile_width;
     int32_t tile_height;
     int32_t slider_y;
-    int32_t slider_x;
     int32_t slider_width;
     int32_t slider_height;
     int32_t level_index = 0;
     int32_t level_count;
-    int split_controls;
     int slider_columns;
     int32_t quick_y;
     int32_t quick_size;
@@ -6755,9 +6753,9 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     network_count = wifi_visible + cellular_visible;
     level_count = ui->system_status.volume_supported +
                   ui->system_status.brightness_supported;
-    split_controls = content_width >= ui_px(ui, 420) && network_count && level_count;
-    tile_width = (split_controls || network_count > 1)
-        ? (content_width - gap) / 2 : content_width;
+    /* Give network controls and levels their own rows. A lone Wi-Fi
+     * tile should span the same width as the two levels beneath it. */
+    tile_width = network_count > 1 ? (content_width - gap) / 2 : content_width;
 #if PXSYS_REFERENCE_UI_WIFI
     if (wifi_visible) {
         char ssid[PXSYS_REFERENCE_WIFI_SSID_MAX] = {0};
@@ -6783,8 +6781,7 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
         ui->network_controls[1].network = PXSYS_NETWORK_CELLULAR;
         make_control_tile(
             ui, body,
-            content_x + (split_controls ? 0 : network_index * (tile_width + gap)),
-            split_controls ? network_index * (tile_height + gap) : 0,
+            content_x + network_index * (tile_width + gap), 0,
             tile_width, tile_height, NULL,
             translated(ui, "control.mobile", "Mobile"),
             radio_connected(ui, PXSYS_NETWORK_CELLULAR)
@@ -6796,15 +6793,14 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
             control_network_clicked, &ui->network_controls[1]);
     }
 
-    slider_y = !split_controls && network_count ? tile_height + gap : 0;
+    slider_y = network_count ? tile_height + gap : 0;
     const int32_t min_slider_width = ui_px(ui, 42) + text_width("100%", date_font) + 2;
-    slider_columns = !split_controls && level_count == 2 && content_width >= 2 * min_slider_width + gap ? 2 : 1;
-    slider_x = content_x + (split_controls ? tile_width + gap : 0);
-    slider_width = split_controls || slider_columns > 1
+    slider_columns = level_count == 2 && content_width >= 2 * min_slider_width + gap ? 2 : 1;
+    slider_width = slider_columns > 1
         ? (content_width - gap) / 2 : content_width;
-    slider_height = split_controls ? tile_height : ui_px(ui, 46);
+    slider_height = ui_px(ui, 46);
     if (ui->system_status.volume_supported) {
-        ui->notification_volume = make_control_slider(ui, body, slider_x,
+        ui->notification_volume = make_control_slider(ui, body, content_x,
                             slider_y, slider_width, slider_height,
                             translated(ui, "control.volume", "Volume"),
                             ui->system_status.volume_percent,
@@ -6814,7 +6810,7 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     }
     if (ui->system_status.brightness_supported) {
         ui->notification_brightness = make_control_slider(ui, body,
-                            slider_x + (level_index % slider_columns) * (slider_width + gap),
+                            content_x + (level_index % slider_columns) * (slider_width + gap),
                             slider_y + (level_index / slider_columns) * (slider_height + gap),
                             slider_width, slider_height,
                             translated(ui, "control.brightness", "Brightness"),
@@ -6825,8 +6821,6 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
 
     quick_y = slider_y + ((level_count + slider_columns - 1) / slider_columns) *
                          (slider_height + gap);
-    if (split_controls)
-        quick_y = LV_MAX(quick_y, network_count * (tile_height + gap));
     quick_size = ui_px(ui, 44);
     quick_count = 1 + ui->system_status.bluetooth_supported +
                   ui->system_status.do_not_disturb_supported +
