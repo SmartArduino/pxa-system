@@ -226,22 +226,22 @@ static pxa_status_t verify_key(const uint8_t *spki, size_t spki_size,
         }
     }
     if (result == 0) {
-        failure_stage = "ECDSA verification";
-        if (psa_crypto_init() != PSA_SUCCESS) {
-            result = -1;
-        } else {
+        failure_stage = "PSA crypto initialization";
+        result = psa_crypto_init();
+        if (result == PSA_SUCCESS) {
             psa_set_key_type(&attributes,
                              PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
             psa_set_key_bits(&attributes, 256);
             psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_HASH);
             psa_set_key_algorithm(&attributes,
                                   PSA_ALG_ECDSA(PSA_ALG_SHA_256));
-            if (psa_import_key(&attributes, public_key, public_key_size,
-                               &key_id) != PSA_SUCCESS ||
-                psa_verify_hash(key_id, PSA_ALG_ECDSA(PSA_ALG_SHA_256),
-                                message_hash, sizeof(message_hash),
-                                signature.data, signature.size) != PSA_SUCCESS) {
-                result = -1;
+            failure_stage = "PSA P-256 key import";
+            result = psa_import_key(&attributes, public_key, public_key_size, &key_id);
+            if (result == PSA_SUCCESS) {
+                failure_stage = "PSA ECDSA verification";
+                result = psa_verify_hash(key_id, PSA_ALG_ECDSA(PSA_ALG_SHA_256),
+                                         message_hash, sizeof(message_hash),
+                                         signature.data, signature.size);
             }
         }
     }

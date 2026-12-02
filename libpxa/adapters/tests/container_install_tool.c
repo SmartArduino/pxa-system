@@ -136,10 +136,25 @@ int main(int argc, char **argv) {
                 ?(!strcmp(deny_size,"inflate")?sizeof(tinfl_decompressor):(size_t)strtoul(deny_size,NULL,10)):0;
 #endif
             size_t amount;
-            while(status==PXA_STATUS_OK && (amount=fread(buffer,1,chunk,input)))
+            int corrupt_prefix=getenv("PXA_TEST_STREAM_CORRUPT_PREFIX")!=NULL;
+            while(status==PXA_STATUS_OK && (amount=fread(buffer,1,chunk,input))) {
                 status=pxa_posix_container_stream_feed(stream,buffer,amount);
+                if(corrupt_prefix && status==PXA_STATUS_OK) {
+                    char path[640];
+                    snprintf(path,sizeof(path),"%s/.pxa-stream-index",staged);
+                    FILE *prefix=fopen(path,"r+b");
+                    if(!prefix)abort();
+                    /* Corrupt bytes on disk after the first buffer is hashed. */
+                    int first=fgetc(prefix);
+                    if(first==EOF || fseek(prefix,0,SEEK_SET) ||
+                        fputc(first^1,prefix)==EOF || fclose(prefix))abort();
+                    corrupt_prefix=0;
+                }
+            }
             if(ferror(input))status=PXA_STATUS_IO_ERROR;
             if(status==PXA_STATUS_OK)status=pxa_posix_container_stream_finish(stream);
+            const char *failure=pxa_posix_container_stream_failure(stream);
+            if(failure)fprintf(stderr,"stream failure: %s\n",failure);
             pxa_posix_container_stream_close(stream);free(buffer);fclose(input);
 #ifdef PXA_TEST_WRAP_ALLOC
             denied_allocation_size=0;

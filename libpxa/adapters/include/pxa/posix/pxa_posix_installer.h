@@ -165,6 +165,8 @@ pxa_status_t pxa_posix_container_stream_begin(pxa_posix_installer_t *,
 pxa_status_t pxa_posix_container_stream_feed(pxa_posix_container_stream_t *,
     const uint8_t *, size_t);
 pxa_status_t pxa_posix_container_stream_finish(pxa_posix_container_stream_t *);
+/* Stable diagnostic token for a failed feed or finish. */
+const char *pxa_posix_container_stream_failure(const pxa_posix_container_stream_t *);
 void pxa_posix_container_stream_close(pxa_posix_container_stream_t *);
 
 /* Advisory bounded manifest size for a directory or `.pxa` source. The

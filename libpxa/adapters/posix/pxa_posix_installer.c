@@ -1245,6 +1245,13 @@ static pxa_status_t verify_indexed_payload(pxa_posix_installer_t *installer, int
         ? PXA_STATUS_OK:PXA_STATUS_DENIED;
 }
 
+static pxa_status_t read_container_prefix_at(int file, uint64_t at,
+                                              uint8_t *buffer, size_t size,
+                                              int streaming) {
+    pxa_status_t status = read_exact_at(file, at, buffer, size);
+    return streaming && status != PXA_STATUS_OK ? PXA_STATUS_IO_ERROR : status;
+}
+
 static pxa_status_t verify_opened_container(
     pxa_posix_installer_t *installer, int source_fd,
     uint8_t **manifest_bytes_io,
@@ -1252,7 +1259,7 @@ static pxa_status_t verify_opened_container(
     uint8_t publisher_key_id_out[PXA_PACKAGE_DIGEST_BYTES],
     char app_id_out[PXA_POSIX_INSTALLER_MAX_APP_ID + 1],
     size_t *app_id_size_out, pxa_container_header_t *header_out,
-    int verify_payload) {
+    int verify_payload, const char **failure) {
 #if PXA_ENABLE_LEGACY_CONTAINER
     static const uint8_t domain[] = "PXA-PACKAGE-CONTAINER-DIGEST\0";
 #endif
@@ -1279,29 +1286,32 @@ static pxa_status_t verify_opened_container(
 #endif
     size_t index;
     pxa_status_t status;
+    const int streaming = verify_payload == 2;
 
     memset(&stream, 0, sizeof(stream));
     if (manifest_bytes_io == NULL || manifest_capacity_io == NULL ||
         manifest_size_out == NULL ||
         publisher_key_id_out == NULL || app_id_out == NULL ||
-        app_id_size_out == NULL || header_out == NULL ||
-        fstat(source_fd, &before) != 0 || !S_ISREG(before.st_mode) ||
-        !stat_single_link(&before) || before.st_size < 0) {
+        app_id_size_out == NULL || header_out == NULL) {
         return PXA_STATUS_DENIED;
     }
+    if (fstat(source_fd, &before) != 0)
+        return streaming ? PXA_STATUS_IO_ERROR : PXA_STATUS_DENIED;
+    if (!S_ISREG(before.st_mode) || !stat_single_link(&before) || before.st_size < 0)
+        return PXA_STATUS_DENIED;
     *manifest_size_out = 0;
     *app_id_size_out = 0;
-    status = read_exact_at(source_fd, 0, header_bytes, sizeof(header_bytes));
+    status = read_container_prefix_at(source_fd, 0, header_bytes, sizeof(header_bytes), streaming);
     if (status != PXA_STATUS_OK) return status;
     status = pxa_container_header_parse(
         (pxa_bytes_t){header_bytes, sizeof(header_bytes)},
-        verify_payload==2?pxa_read_u64(header_bytes+48):(uint64_t)before.st_size, &header);
+        streaming?pxa_read_u64(header_bytes+48):(uint64_t)before.st_size, &header);
     if (status != PXA_STATUS_OK ||
         header.file_count > installer->limits.max_files ||
         header.manifest_size == 0) {
         return PXA_STATUS_DENIED;
     }
-    if(verify_payload==2 && (header.format_minor!=2 ||
+    if(streaming && (header.format_minor!=2 ||
         (uint64_t)before.st_size!=header.payload_offset))return PXA_STATUS_DENIED;
     manifest_bytes = *manifest_bytes_io;
     if (*manifest_capacity_io < header.manifest_size) {
@@ -1312,16 +1322,14 @@ static pxa_status_t verify_opened_container(
         *manifest_bytes_io = resized;
         *manifest_capacity_io = header.manifest_size;
     }
-    status = read_exact_at(source_fd, header.manifest_offset, manifest_bytes,
-                           header.manifest_size);
+    status = read_container_prefix_at(source_fd, header.manifest_offset, manifest_bytes,
+                                      header.manifest_size, streaming);
     if (status != PXA_STATUS_OK) return status;
-    status = read_exact_at(source_fd, header.package_signature_offset,
-                           package_signature_bytes,
-                           sizeof(package_signature_bytes));
+    status = read_container_prefix_at(source_fd, header.package_signature_offset,
+                                      package_signature_bytes, sizeof(package_signature_bytes), streaming);
     if (status != PXA_STATUS_OK) return status;
-    status = read_exact_at(source_fd, header.container_signature_offset,
-                           container_signature_bytes,
-                           sizeof(container_signature_bytes));
+    status = read_container_prefix_at(source_fd, header.container_signature_offset,
+                                      container_signature_bytes, sizeof(container_signature_bytes), streaming);
     if (status != PXA_STATUS_OK) return status;
     status = ensure_manifest_workspace(
         installer, (pxa_bytes_t){manifest_bytes, header.manifest_size});
@@ -1347,7 +1355,10 @@ static pxa_status_t verify_opened_container(
     if (status != PXA_STATUS_OK) return status;
     status = verify_manifest_signature(installer, manifest, &package_signature,
                                        &lineage);
-    if (status != PXA_STATUS_OK) return status;
+    if (status != PXA_STATUS_OK) {
+        if (failure) *failure = "stream_manifest_signature_failed";
+        return status;
+    }
     status = pxa_container_signature_parse(
         (pxa_bytes_t){container_signature_bytes,
                       sizeof(container_signature_bytes)},
@@ -1386,7 +1397,7 @@ static pxa_status_t verify_opened_container(
         for(uint64_t at=0;at<header.index_size;) {
             size_t amount=header.index_size-at;
             if(amount>installer->io_buffer_size)amount=installer->io_buffer_size;
-            status=read_exact_at(source_fd,header.index_offset+at,installer->io_buffer,amount);
+            status=read_container_prefix_at(source_fd,header.index_offset+at,installer->io_buffer,amount,streaming);
             if(status==PXA_STATUS_OK)status=pxa_openssl_sha256_stream_update(&stream,installer->io_buffer,amount);
             if(status!=PXA_STATUS_OK)goto digest_done;
             at+=amount;
@@ -1513,13 +1524,17 @@ verify_container_signature:
         (pxa_bytes_t){digest, sizeof(digest)},
         (pxa_bytes_t){container_signature.signature,
                       PXA_PACKAGE_SIGNATURE_BYTES});
-    if (status != PXA_STATUS_OK) return status;
+    if (status != PXA_STATUS_OK) {
+        if (failure) *failure = "stream_index_signature_failed";
+        return status;
+    }
     if(header.format_minor==2 && verify_payload==1) {
         status=verify_indexed_payload(installer,source_fd,&header,manifest);
         if(status!=PXA_STATUS_OK)return status;
     }
 authenticated_manifest:
-    if (fstat(source_fd, &after) != 0 || !stat_same(&before, &after))
+    if (fstat(source_fd, &after) != 0) return streaming ? PXA_STATUS_IO_ERROR : PXA_STATUS_DENIED;
+    if (!stat_same(&before, &after))
         return PXA_STATUS_DENIED;
     memcpy(publisher_key_id_out, lineage.root_key_id,
            PXA_PACKAGE_DIGEST_BYTES);
@@ -2234,6 +2249,7 @@ static pxa_status_t write_all(int file, const uint8_t *bytes, size_t size) {
 }
 
 #define STREAM_PREFIX_NAME ".pxa-stream-index"
+#define STREAM_PREFIX_WRITE_BYTES 2048u
 enum { STREAM_HEADER, STREAM_PREFIX, STREAM_FILE, STREAM_CHUNK, STREAM_DATA, STREAM_DONE };
 enum { STREAM_OWNS_BLOCK = 1, STREAM_OWNS_DECODED = 2, STREAM_OWNS_INFLATE = 4 };
 struct pxa_posix_container_stream {
@@ -2242,7 +2258,7 @@ struct pxa_posix_container_stream {
     pxa_package_manifest_t *manifest;
     uint8_t *manifest_bytes, *block, *decoded;
     tinfl_decompressor *inflate;
-    size_t manifest_capacity, have, need;
+    size_t manifest_capacity, have, need, prefix_buffered;
     size_t index_cached, index_cursor;
     size_t index_capacity;
     unsigned owned_buffers;
@@ -2251,6 +2267,7 @@ struct pxa_posix_container_stream {
     uint16_t file;
     int state, root, prefix, target, finished;
     char *directory;
+    const char *failure;
     pxa_status_t status;
     pxa_openssl_sha256_stream_t hash;
 };
@@ -2320,13 +2337,55 @@ static pxa_status_t stream_file_done(pxa_posix_container_stream_t *s) {
     return PXA_STATUS_OK;
 }
 
-static pxa_status_t stream_prefix_done(pxa_posix_container_stream_t *s) {
-    uint8_t publisher[32],signature[108];char app[65];size_t app_size,manifest_size;
+static pxa_status_t stream_flush_prefix(pxa_posix_container_stream_t *s) {
+    const uint8_t *bytes = s->installer->io_buffer;
+    pxa_status_t status = pxa_openssl_sha256_stream_update(&s->hash, bytes, s->prefix_buffered);
+    if (status != PXA_STATUS_OK) return status;
+    if (write_all(s->prefix, bytes, s->prefix_buffered) != PXA_STATUS_OK)
+        return PXA_STATUS_IO_ERROR;
+    s->prefix_buffered = 0;
+    return PXA_STATUS_OK;
+}
+
+static pxa_status_t stream_check_prefix_readback(pxa_posix_container_stream_t *s) {
+    uint8_t received[32], readback[32];
+    pxa_status_t status = pxa_openssl_sha256_stream_finish(&s->hash, received);
+    if (status != PXA_STATUS_OK) return status;
     /* LittleFS fstat reads the committed directory entry, not the writer's
      * cached file length. Publish the private prefix's size before verification. */
-    if(fsync(s->prefix))return PXA_STATUS_IO_ERROR;
-    pxa_status_t status=verify_opened_container(s->installer,s->prefix,
-        &s->manifest_bytes,&s->manifest_capacity,&manifest_size,publisher,app,&app_size,&s->header,2);
+    struct stat info;
+    if (fsync(s->prefix) || fstat(s->prefix, &info)) return PXA_STATUS_IO_ERROR;
+    if (info.st_size < 0 || (uint64_t)info.st_size != s->header.payload_offset) {
+        s->failure = "stream_prefix_readback_mismatch";
+        return PXA_STATUS_IO_ERROR;
+    }
+    status = pxa_openssl_sha256_stream_begin(&s->hash);
+    if (status != PXA_STATUS_OK) return status;
+    for (uint64_t at = 0; at < s->header.payload_offset;) {
+        uint64_t left = s->header.payload_offset - at;
+        size_t amount = left < STREAM_PREFIX_WRITE_BYTES ? (size_t)left : STREAM_PREFIX_WRITE_BYTES;
+        uint8_t *buffer = s->installer->io_buffer;
+        if (read_exact_at(s->prefix, at, buffer, amount) != PXA_STATUS_OK)
+            return PXA_STATUS_IO_ERROR;
+        status = pxa_openssl_sha256_stream_update(&s->hash, buffer, amount);
+        if (status != PXA_STATUS_OK) return status;
+        at += amount;
+        installer_yield();
+    }
+    status = pxa_openssl_sha256_stream_finish(&s->hash, readback);
+    if (status == PXA_STATUS_OK && memcmp(received, readback, sizeof(received))) {
+        s->failure = "stream_prefix_readback_mismatch";
+        return PXA_STATUS_IO_ERROR;
+    }
+    return status;
+}
+
+static pxa_status_t stream_prefix_done(pxa_posix_container_stream_t *s) {
+    uint8_t publisher[32],signature[108];char app[65];size_t app_size,manifest_size;
+    pxa_status_t status = stream_check_prefix_readback(s);
+    if (status != PXA_STATUS_OK) return status;
+    status=verify_opened_container(s->installer,s->prefix,
+        &s->manifest_bytes,&s->manifest_capacity,&manifest_size,publisher,app,&app_size,&s->header,2,&s->failure);
     if(status!=PXA_STATUS_OK)return status;
     /* Reserve every decoder buffer before accepting payload, so allocation
      * failures cannot first occur halfway through a large package. */
@@ -2336,8 +2395,11 @@ static pxa_status_t stream_prefix_done(pxa_posix_container_stream_t *s) {
         (pxa_bytes_t){s->manifest_bytes,manifest_size},&s->installer->scratch_limits,&s->manifest);
     if(status!=PXA_STATUS_OK)return status;
     status=read_exact_at(s->prefix,s->header.package_signature_offset,signature,sizeof(signature));
-    if(status==PXA_STATUS_OK)status=write_file_excl(s->root,"manifest.pxm",s->manifest_bytes,manifest_size);
+    if(status!=PXA_STATUS_OK)return PXA_STATUS_IO_ERROR;
+    status=write_file_excl(s->root,"manifest.pxm",s->manifest_bytes,manifest_size);
     if(status==PXA_STATUS_OK)status=write_file_excl(s->root,"signature.pxs",signature,sizeof(signature));
+    if(status==PXA_STATUS_INTERNAL)return PXA_STATUS_IO_ERROR;
+    if(status!=PXA_STATUS_OK)return status;
     s->have=0;s->need=16;s->state=s->manifest->file_count?STREAM_FILE:STREAM_DONE;
     return status;
 }
@@ -2349,7 +2411,10 @@ static pxa_status_t stream_record(pxa_posix_container_stream_t *s) {
             s->header.file_count>s->installer->limits.max_files ||
             s->header.manifest_size>1024u*1024u || s->header.index_size>16u*1024u*1024u)
             return PXA_STATUS_DENIED;
-        status=write_all(s->prefix,s->block,64);
+        status=pxa_openssl_sha256_stream_begin(&s->hash);
+        if(status!=PXA_STATUS_OK)return status;
+        memcpy(s->installer->io_buffer,s->block,PXA_CONTAINER_HEADER_BYTES);
+        s->prefix_buffered=PXA_CONTAINER_HEADER_BYTES;
         s->have=0;s->state=STREAM_PREFIX;
         return status;
     }
@@ -2362,7 +2427,8 @@ static pxa_status_t stream_record(pxa_posix_container_stream_t *s) {
         s->encoded_size=pxa_read_u64(s->block+8);s->file_encoded=s->file_decoded=0;
         s->payload_position+=16;
         pxa_status_t status=open_output_excl(s->root,file->path,&s->target);
-        if(status==PXA_STATUS_OK)status=pxa_openssl_sha256_stream_begin(&s->hash);
+        if(status!=PXA_STATUS_OK)return status;
+        status=pxa_openssl_sha256_stream_begin(&s->hash);
         if(status!=PXA_STATUS_OK)return status;
         s->have=0;s->need=4;s->state=STREAM_CHUNK;
         return chunks?PXA_STATUS_OK:stream_file_done(s);
@@ -2390,14 +2456,15 @@ static pxa_status_t stream_record(pxa_posix_container_stream_t *s) {
             if(amount>left)amount=(size_t)left;
             status=read_exact_at(s->prefix,s->header.index_offset+s->entry*48,
                 s->installer->io_buffer,amount);
-            if(status!=PXA_STATUS_OK)return status;
+            if(status!=PXA_STATUS_OK)return PXA_STATUS_IO_ERROR;
             s->index_cached=amount;s->index_cursor=0;
         }
         const uint8_t *index=s->installer->io_buffer+s->index_cursor;
         if(pxa_read_u64(index)!=s->payload_position || pxa_read_u32(index+8)!=s->need || pxa_read_u32(index+12))
             return PXA_STATUS_DENIED;
         status=sha256_once(s->block,s->need,digest);
-        if(status!=PXA_STATUS_OK || memcmp(index+16,digest,32))return PXA_STATUS_DENIED;
+        if(status!=PXA_STATUS_OK)return status;
+        if(memcmp(index+16,digest,32))return PXA_STATUS_DENIED;
         uint16_t stored=pxa_read_u16(s->block),raw=pxa_read_u16(s->block+2);
         const uint8_t *decoded=s->block+4;
         if(stored!=raw) {
@@ -2414,7 +2481,8 @@ static pxa_status_t stream_record(pxa_posix_container_stream_t *s) {
             decoded=s->decoded;
         }
         status=pxa_openssl_sha256_stream_update(&s->hash,decoded,raw);
-        if(status==PXA_STATUS_OK)status=write_all(s->target,decoded,raw);
+        if(status==PXA_STATUS_OK && write_all(s->target,decoded,raw)!=PXA_STATUS_OK)
+            status=PXA_STATUS_IO_ERROR;
         if(status!=PXA_STATUS_OK)return status;
         s->payload_position+=s->need;s->file_encoded+=s->need;s->file_decoded+=raw;
         s->index_cursor+=48;
@@ -2452,12 +2520,19 @@ pxa_status_t pxa_posix_container_stream_feed(pxa_posix_container_stream_t *s,con
     if(s->status!=PXA_STATUS_OK)return s->status;
     if(s->finished)return PXA_STATUS_BAD_STATE;
     while(size && s->status==PXA_STATUS_OK) {
+        s->failure=NULL;
         if(s->state==STREAM_DONE) {s->status=PXA_STATUS_DENIED;break;}
         if(s->state==STREAM_PREFIX) {
             uint64_t left=s->header.payload_offset-s->received;
             size_t amount=left<size?(size_t)left:size;
-            s->status=write_all(s->prefix,data,amount);
+            /* Use fixed offsets and sizes regardless of transport framing. */
+            size_t room=STREAM_PREFIX_WRITE_BYTES-s->prefix_buffered;
+            if(amount>room)amount=room;
+            memcpy(s->installer->io_buffer+s->prefix_buffered,data,amount);
+            s->prefix_buffered+=amount;
             s->received+=amount;data+=amount;size-=amount;
+            if(s->prefix_buffered==STREAM_PREFIX_WRITE_BYTES || s->received==s->header.payload_offset)
+                s->status=stream_flush_prefix(s);
             if(s->status==PXA_STATUS_OK && s->received==s->header.payload_offset)
                 s->status=stream_prefix_done(s);
         } else {
@@ -2469,7 +2544,7 @@ pxa_status_t pxa_posix_container_stream_feed(pxa_posix_container_stream_t *s,con
         if(s->state!=STREAM_HEADER && s->received>s->header.container_size)s->status=PXA_STATUS_DENIED;
     }
     if(s->status!=PXA_STATUS_OK)
-        PXA_POSIX_INSTALLER_LOG_FAILURE("stream",s->state<=STREAM_PREFIX?"authenticate-index":"decode-file",s->status);
+        PXA_POSIX_INSTALLER_LOG_FAILURE("stream",pxa_posix_container_stream_failure(s),s->status);
     return s->status;
 }
 
@@ -2477,15 +2552,27 @@ pxa_status_t pxa_posix_container_stream_finish(pxa_posix_container_stream_t *s) 
     if(!s)return PXA_STATUS_INVALID_ARGUMENT;
     if(s->status!=PXA_STATUS_OK)return s->status;
     if(s->finished)return PXA_STATUS_OK;
+    s->failure=NULL;
     if(s->state!=STREAM_DONE || s->received!=s->header.container_size ||
-        s->payload_position!=s->header.payload_size || s->entry!=s->header.index_size/48)
+        s->payload_position!=s->header.payload_size || s->entry!=s->header.index_size/48) {
+        s->failure="stream_incomplete";
         return s->status=PXA_STATUS_DENIED;
+    }
     if(close(s->prefix)) {s->prefix=-1;return s->status=PXA_STATUS_IO_ERROR;}
     s->prefix=-1;
     if(unlinkat(s->root,STREAM_PREFIX_NAME,0))return s->status=PXA_STATUS_IO_ERROR;
     s->status=sync_tree(s->root);
     if(s->status==PXA_STATUS_OK)s->finished=1;
     return s->status;
+}
+
+const char *pxa_posix_container_stream_failure(const pxa_posix_container_stream_t *s) {
+    if(!s || s->status==PXA_STATUS_OK)return NULL;
+    if(s->status==PXA_STATUS_RESOURCE_LIMIT)return "insufficient_memory";
+    if(s->status==PXA_STATUS_INTERNAL)return "stream_verification_unavailable";
+    if(s->failure)return s->failure;
+    if(s->status==PXA_STATUS_IO_ERROR)return "stream_storage_failed";
+    return s->state<=STREAM_PREFIX?"stream_invalid_prefix":"stream_payload_verification_failed";
 }
 
 void pxa_posix_container_stream_close(pxa_posix_container_stream_t *s) {
@@ -3385,7 +3472,7 @@ static pxa_status_t install_source(
         status = verify_opened_container(
             installer, source_fd, &source_manifest, &source_manifest_capacity,
             &source_manifest_size, source_key_id, source_app_id,
-            &source_app_id_size, &container_header, 1);
+            &source_app_id_size, &container_header, 1, NULL);
     } else {
         status = verify_opened_directory(
             installer, source_fd, 0, source_key_id, source_app_id,
@@ -3430,7 +3517,7 @@ static pxa_status_t install_source(
                 installer, source_fd, &source_manifest,
                 &source_manifest_capacity, &source_manifest_size,
                 source_key_id, source_app_id, &source_app_id_size,
-                &container_header, 1);
+                &container_header, 1, NULL);
         } else {
             status = verify_source_contents(installer, source_fd,
                                             source_key_id, source_app_id,
@@ -3481,7 +3568,7 @@ static pxa_status_t install_source(
                         installer, source_fd, &source_manifest,
                         &source_manifest_capacity, &source_manifest_size,
                         source_key_id, source_app_id, &source_app_id_size,
-                        &container_header, 1);
+                        &container_header, 1, NULL);
                 } else {
                     status = verify_source_contents(
                         installer, source_fd, source_key_id, source_app_id,
@@ -3851,7 +3938,7 @@ static pxa_status_t read_source(
         status = verify_opened_container(
             installer, source_fd, &manifest_bytes, &manifest_capacity,
             &manifest_size,
-            publisher_key_id, app_id, &app_id_size, &container_header, verify_payload);
+            publisher_key_id, app_id, &app_id_size, &container_header, verify_payload, NULL);
         if (status == PXA_STATUS_OK) {
             status = fill_result_encoded(installer, manifest_bytes,
                                          manifest_size, source_dir, result);

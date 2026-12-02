@@ -152,7 +152,7 @@ def main() -> None:
                         assert before == after
                 del os.environ["PXA_TEST_STREAM_DENY_ALLOC"]
                 del os.environ["PXA_TEST_STREAM_FRAGMENT"]
-            for fragment in (1, 63, 108, 2048, 32773):
+            for fragment in (1, 63, 108, 1024, 2048, 3840, 32773):
                 os.environ["PXA_TEST_STREAM_FRAGMENT"] = str(fragment)
                 storage = root / f"fragment-{case}-{fragment}"; storage.mkdir()
                 run(verifier, old_public, storage, streamable)
@@ -172,6 +172,7 @@ def main() -> None:
             prefix = 64 + struct.unpack_from("<I", raw, 16)[0] + 216
             payload = prefix + struct.unpack_from("<I", raw, 56)[0]
             malformed = {
+                "manifest-signature": raw[:prefix-109] + bytes([raw[prefix-109] ^ 1]) + raw[prefix-108:],
                 "index": raw[:prefix + 16] + bytes([raw[prefix + 16] ^ 1]) + raw[prefix + 17:],
                 "block": raw[:-1] + bytes([raw[-1] ^ 1]),
                 "record": raw[:payload] + b"\xff" + raw[payload + 1:],
@@ -209,11 +210,28 @@ def main() -> None:
             for name, value in malformed.items():
                 broken = root / f"{name}-{case}.pxa"; broken.write_bytes(value)
                 storage = root / f"bad-{name}-{case}"; storage.mkdir()
-                run(verifier, old_public, storage, broken, ok=False)
+                result = run(verifier, old_public, storage, broken, ok=False)
+                expected_failure = {
+                    "manifest-signature": b"stream_manifest_signature_failed",
+                    "index": b"stream_index_signature_failed",
+                    "block": b"stream_payload_verification_failed",
+                    "truncated": b"stream_incomplete",
+                }.get(name)
+                if expected_failure:
+                    assert expected_failure in result.stderr, result.stderr
                 assert not (storage / "stream-3").exists(), name
+            if chunk == 4096 and codec == "deflate":
+                os.environ["PXA_TEST_STREAM_FRAGMENT"] = "2048"
+                os.environ["PXA_TEST_STREAM_CORRUPT_PREFIX"] = "1"
+                storage = root / "prefix-readback"; storage.mkdir()
+                result = run(verifier, old_public, storage, streamable, ok=False)
+                assert b"stream_prefix_readback_mismatch" in result.stderr, result.stderr
+                assert not (storage / "stream-3").exists()
+                del os.environ["PXA_TEST_STREAM_CORRUPT_PREFIX"]
             os.environ["PXA_TEST_STREAM_WRITE_LIMIT"] = "4096"
             storage = root / f"disk-write-error-{case}"; storage.mkdir()
-            run(verifier, old_public, storage, streamable, ok=False)
+            result = run(verifier, old_public, storage, streamable, ok=False)
+            assert b"stream_storage_failed" in result.stderr, result.stderr
             assert not (storage / "stream-3").exists()
             del os.environ["PXA_TEST_STREAM_WRITE_LIMIT"]
             del os.environ["PXA_TEST_STREAM_FRAGMENT"]
