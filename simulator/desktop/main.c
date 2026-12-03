@@ -2220,6 +2220,9 @@ static int run_simulator(const simulator_options_t* options) {
     pump.screenshot = options->screenshot;
     runtime_fixture.pump_context = &pump;
     runtime_fixture.pump = pump_pxadb_control;
+    runtime_fixture.dialog_fonts = (pxa_lvgl_dialog_fonts_t){
+        .body = simulator_ui_fonts.body, .label = simulator_ui_fonts.label,
+        .caption = simulator_ui_fonts.caption, .title = simulator_ui_fonts.title};
     icon_resolver.installed_packages_root = options->installed_packages_root;
     catalog.system = system;
     catalog.installed_packages_root = options->installed_packages_root;

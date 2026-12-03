@@ -229,8 +229,8 @@ static lv_obj_t* header_back(pxsys_reference_lvgl_t* ui) {
     lv_obj_t* button = control(navigation_page_root(ui), back_clicked, NULL);
     assert(button != NULL && lv_obj_is_clickable(button));
     assert(lv_obj_get_parent(button) == lv_obj_get_parent(ui->title));
-    assert(lv_obj_get_child_count(button) == 1);
-    assert(lv_obj_has_class(lv_obj_get_child(button, 0), &lv_line_class));
+    assert(lv_obj_get_child_count(button) == 0);
+    assert(control(button, pxa_lvgl_page_header_draw_back, NULL) == button);
     return button;
 }
 static int32_t scroll_to(fixture_t* f, lv_obj_t* focused, int32_t y) {

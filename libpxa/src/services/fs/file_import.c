@@ -6,14 +6,18 @@
 static pxa_bytes_t bytes(const char *s) {return (pxa_bytes_t){(const uint8_t *)s,strlen(s)};}
 static unsigned lower(unsigned c) {return c>='A'&&c<='Z'?c+'a'-'A':c;}
 int pxa_file_import_matches(const char *name,const char *extensions) {
-    if(!name || !extensions)return 0;
+    return name && pxa_file_import_matches_name(bytes(name),extensions);
+}
+int pxa_file_import_matches_name(pxa_bytes_t name,const char *extensions) {
+    if(!name.data || !extensions)return 0;
     if(!*extensions)return 1;
-    const char *dot=strrchr(name,'.');if(!dot || !dot[1])return 0;
-    ++dot;
+    size_t start=name.size;
+    while(start && name.data[start-1]!='.') --start;
+    if(!start || start==name.size) return 0;
     for(const char *s=extensions;*s;) {
         size_t n=strcspn(s,",");
-        if(strlen(dot)==n) {
-            size_t i=0;while(i<n && lower((unsigned char)dot[i])==lower((unsigned char)s[i]))++i;
+        if(name.size-start==n) {
+            size_t i=0;while(i<n && lower(name.data[start+i])==lower((unsigned char)s[i]))++i;
             if(i==n)return 1;
         }
         s+=n;if(*s)++s;

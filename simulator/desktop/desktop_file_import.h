@@ -29,15 +29,16 @@ static void desktop_media_import_theme(desktop_media_root_t *r,const pxa_lvgl_ui
     pxa_lvgl_dialog_style_t *s=&r->picker_config.style;
 #define IMPORT_COLOR(field,role) s->field=lv_color_hex(t->rgba[PXA_UI_THEME_##role]>>8)
     IMPORT_COLOR(surface,SURFACE);IMPORT_COLOR(container,SURFACE_CONTAINER);
-    IMPORT_COLOR(panel,SURFACE_CONTAINER_HIGH);IMPORT_COLOR(text,TEXT);IMPORT_COLOR(muted,MUTED);
+    IMPORT_COLOR(panel,SURFACE_CONTAINER_LOW);IMPORT_COLOR(text,TEXT);IMPORT_COLOR(muted,MUTED);
     IMPORT_COLOR(outline,OUTLINE_VARIANT);IMPORT_COLOR(primary,PRIMARY);IMPORT_COLOR(on_primary,ON_PRIMARY);
     IMPORT_COLOR(primary_container,PRIMARY_CONTAINER);IMPORT_COLOR(on_primary_container,ON_PRIMARY_CONTAINER);
     IMPORT_COLOR(error_container,ERROR_CONTAINER);IMPORT_COLOR(on_error_container,ON_ERROR_CONTAINER);
 #undef IMPORT_COLOR
-    s->spacing=system_theme?system_theme->base_spacing_px:4;
-    s->radius=system_theme?system_theme->base_radius_px:4;s->label_font=t->label_font;
-    r->picker_config.title_font=t->title_font;r->picker_config.caption_font=t->caption_font;
-    r->picker_config.body_font=t->body_font;r->picker_config.chinese=!strncmp(locale,"zh",2);
+    if (system_theme) {
+        s->spacing=system_theme->base_spacing_px;
+        s->radius=system_theme->base_radius_px;
+    }
+    r->picker_config.chinese=!strncmp(locale,"zh",2);
 }
 static pxa_status_t desktop_import_emit(void *context,size_t index,uint8_t kind,pxa_bytes_t name) {
     pxa_file_picker_entry_t *rows=context;

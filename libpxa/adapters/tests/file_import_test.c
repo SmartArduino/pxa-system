@@ -79,6 +79,9 @@ int main(void) {
     assert(!pxa_import_destination_open(&f.destination,destination,&config.destination));f.original=config.destination;
     /* Wrap only write, retaining the real backend context on other operations. */
     assert(pxa_file_import_matches("中文测试.GBA","gb,gbc,gba"));
+    const uint8_t counted[]={'x','.','G','B','C'};
+    assert(pxa_file_import_matches_name((pxa_bytes_t){counted,4},"gb"));
+    assert(!pxa_file_import_matches_name((pxa_bytes_t){counted,4},"gbc"));
     assert(!pxa_file_import_matches("test.gba.zip","gba"));assert(pxa_file_import_matches("anything",""));
     put(root,"中文测试.GBA",32u*1024u*1024u);put(root,"small.gba",9000);
     snprintf(target,sizeof(target),"%s/small.gba",root);snprintf(link,sizeof(link),"%s/link.gba",root);assert(!symlink(target,link));

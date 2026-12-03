@@ -3,6 +3,10 @@
 
 #include "lvgl.h"
 
+typedef struct {
+    const lv_font_t *body, *label, *caption, *title;
+} pxa_lvgl_dialog_fonts_t;
+
 /* Native shell and host overlays use the same presentation rules. Colors and
  * metrics come from their current theme; this header owns no fonts or objects. */
 typedef struct {

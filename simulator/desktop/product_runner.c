@@ -103,6 +103,7 @@
 
 typedef struct {
     const pxa_bluetooth_backend_t *bluetooth;
+    const pxa_lvgl_dialog_fonts_t *dialog_fonts;
     const char *ime_package;
     const char *package_path;
     const char *publisher_key;
@@ -4153,6 +4154,13 @@ static int run_product_simulator(const options_t *input,
     host.ui_backend = ui_backend;
     host.ui_adapter = lvgl_ui;
     sync_host_theme(&host, lvgl_ui, &lvgl_config.theme);
+    const pxa_lvgl_dialog_fonts_t *fonts = options.dialog_fonts;
+    pxa_lvgl_file_picker_config_t *picker = &media_root.picker_config;
+    picker->body_font = fonts && fonts->body ? fonts->body : lvgl_config.theme.body_font;
+    picker->title_font = fonts && fonts->title ? fonts->title : lvgl_config.theme.title_font;
+    picker->caption_font = fonts && fonts->caption ? fonts->caption : lvgl_config.theme.caption_font;
+    picker->style.label_font = fonts && fonts->label ? fonts->label : lvgl_config.theme.label_font;
+    picker->style.spacing = picker->style.radius = product_font_pixels(4, font_density, UINT32_C(65536));
     desktop_media_import_theme(&media_root,&lvgl_config.theme,host.host_theme,host.locale);
     stage = "surface service";
     surface_config.struct_size = sizeof(surface_config);
@@ -4909,11 +4917,13 @@ int pxsys_product_simulator_run_embedded(const char *package_path,
                                          const pxsys_display_profile_t *host_display,
                                          const pxsys_insets_t *host_bar_insets,
                                          const pxsys_theme_snapshot_t *host_theme,
+                                         const pxa_lvgl_dialog_fonts_t *dialog_fonts,
                                          const char *ime_package,
                                          const pxa_bluetooth_backend_t *bluetooth) {
     const options_t options = {
         .package_path = package_path,
         .ime_package = ime_package,
+        .dialog_fonts = dialog_fonts,
         .bluetooth = bluetooth,
         .publisher_key = publisher_key,
         .state_root = state_root,

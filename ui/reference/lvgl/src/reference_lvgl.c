@@ -2,6 +2,9 @@
 #include "pxa/lvgl/pxa_lvgl_default_app_icon.h"
 #include "pxsys/reference_ime.h"
 #include "pxsys/lvgl_flags.h"
+#include "pxa/lvgl/pxa_lvgl_file_icon.h"
+#include "pxa/lvgl/pxa_lvgl_page_header.h"
+#include "pxa/lvgl/pxa_lvgl_symbol.h"
 #include "pxa/lvgl/pxa_lvgl_back_indicator.h"
 #include "pxa/lvgl/pxa_lvgl_dialog_style.h"
 #include "reference_launcher_gear.h"
@@ -4690,8 +4693,8 @@ static lv_obj_t* make_settings_header_button(pxsys_reference_lvgl_t* ui,
     lv_obj_set_style_pad_all(button, 0, 0);
     const lv_color_t foreground = color_token(ui, PXSYS_COLOR_TEXT_PRIMARY);
     if (codepoint == 0xF053) {
-        lv_obj_t* chevron = pxa_lvgl_back_chevron_create(button);
-        lv_obj_set_style_line_color(chevron, foreground, 0);
+        lv_obj_set_style_text_color(button, foreground, 0);
+        lv_obj_add_event_cb(button, pxa_lvgl_page_header_draw_back, LV_EVENT_DRAW_MAIN, NULL);
     } else {
         lv_obj_t* label = make_label(button, symbol, typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
                                     foreground);
@@ -4753,6 +4756,14 @@ static void make_cellular_glyph(lv_obj_t* parent, int32_t x, int32_t y,
     }
 }
 
+static void draw_file_row_icon(lv_event_t* event) {
+    lv_obj_t* icon = lv_event_get_current_target(event);
+    lv_area_t box;
+    lv_obj_get_coords(icon, &box);
+    pxa_lvgl_draw_file_icon(lv_event_get_layer(event), &box,
+                            lv_event_get_user_data(event) != NULL, lv_obj_get_style_text_color(icon, 0));
+}
+
 static lv_obj_t* make_settings_row(pxsys_reference_lvgl_t* ui,
                                    const pxsys_reference_layout_t* layout,
                                    lv_obj_t* section, const char* symbol,
@@ -4812,7 +4823,15 @@ static lv_obj_t* make_settings_row(pxsys_reference_lvgl_t* ui,
         pxsys_lvgl_add_flags(row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(row, clicked, LV_EVENT_CLICKED, user_data);
     }
-    if (symbol != NULL) {
+    if (ui->active_page == REFERENCE_PAGE_FILE_MANAGER && symbol &&
+        (!strcmp(symbol, LV_SYMBOL_DIRECTORY) || !strcmp(symbol, LV_SYMBOL_FILE))) {
+        icon_background = lv_obj_create(row);
+        style_plain(icon_background);
+        pxsys_lvgl_remove_flags(icon_background, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_text_color(icon_background, color_token(ui, icon_color), 0);
+        lv_obj_add_event_cb(icon_background, draw_file_row_icon, LV_EVENT_DRAW_MAIN,
+                            !strcmp(symbol, LV_SYMBOL_DIRECTORY) ? ui : NULL);
+    } else if (symbol != NULL) {
         const lv_font_t* font = title_font ? title_font : LV_FONT_DEFAULT;
         icon_background = make_label(row, symbol, font, color_token(ui, icon_color));
         center_settings_symbol(icon_background, symbol, icon_size);
@@ -4856,13 +4875,28 @@ static lv_obj_t* make_settings_row(pxsys_reference_lvgl_t* ui,
     return row;
 }
 
-static void add_settings_chevron(pxsys_reference_lvgl_t* ui, lv_obj_t* row) {
-    lv_obj_t* chevron = make_label(
-        row, LV_SYMBOL_RIGHT, NULL,
-        color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
+static void draw_settings_indicator(lv_event_t* event) {
+    lv_obj_t* object = lv_event_get_current_target(event);
+    lv_area_t box;
+    lv_obj_get_coords(object, &box);
+    const pxa_lvgl_symbol_t symbol = lv_event_get_user_data(event) ? PXA_LVGL_SYMBOL_CHECK : PXA_LVGL_SYMBOL_RIGHT;
+    pxa_lvgl_draw_symbol(lv_event_get_layer(event), &box, (lv_area_get_width(&box)*3+2)/4,
+                         symbol, lv_obj_get_style_text_color(object, 0));
+}
+
+static lv_obj_t* make_settings_indicator(pxsys_reference_lvgl_t* ui, lv_obj_t* row, bool check) {
+    lv_obj_t* object = lv_obj_create(row);
+    lv_obj_remove_style_all(object);
+    pxsys_lvgl_remove_flags(object, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     const int32_t size = ui_px(ui, 16);
-    lv_obj_set_size(chevron, size, size);
-    center_settings_symbol(chevron, LV_SYMBOL_RIGHT, size);
+    lv_obj_set_size(object, size, size);
+    lv_obj_set_style_text_color(object, color_token(ui, check ? PXSYS_COLOR_ACCENT : PXSYS_COLOR_TEXT_SECONDARY), 0);
+    lv_obj_add_event_cb(object, draw_settings_indicator, LV_EVENT_DRAW_MAIN, check ? ui : NULL);
+    return object;
+}
+
+static void add_settings_chevron(pxsys_reference_lvgl_t* ui, lv_obj_t* row) {
+    make_settings_indicator(ui, row, false);
 }
 
 static int add_settings_role(pxsys_reference_lvgl_t* ui,
@@ -5047,8 +5081,7 @@ static void input_method_emit(void *context, const char *identity, pxsys_string_
         PXSYS_COLOR_ACCENT,borrowed_text(list->ui,name),NULL,input_method_selected,data);
     if (!row) { lv_free(data); return; }
     if (selected)
-        make_label(row, LV_SYMBOL_OK, NULL,
-                   color_token(list->ui, PXSYS_COLOR_ACCENT));
+        make_settings_indicator(list->ui, row, true);
     lv_obj_add_event_cb(row,input_method_row_deleted,LV_EVENT_DELETE,data);
 }
 static lv_obj_t *selection_dialog(pxsys_reference_lvgl_t *ui,const char *title,pxsys_reference_layout_t *output) {
@@ -5127,7 +5160,6 @@ static void language_clicked(lv_event_t *event) {
     pxsys_reference_layout_t layout;
     lv_obj_t *list=selection_dialog(ui,translated(ui,"language.title","Language"),&layout);
     if (!list) return;
-    lv_obj_t *action;
     size_t index;
     for (index = 0; index < ui->language_count; ++index) {
         const pxsys_reference_language_t* language = &ui->languages[index];
@@ -5143,11 +5175,7 @@ static void language_clicked(lv_event_t *event) {
         lv_obj_set_style_bg_opa(row, selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         lv_obj_set_style_radius(row, ui_px(ui, 12), 0);
         lv_obj_set_style_border_width(row, 0, 0);
-        if (selected) {
-            action = make_label(row, LV_SYMBOL_OK, NULL,
-                                color_token(ui, PXSYS_COLOR_ACCENT));
-            lv_obj_set_style_min_width(action, 14, 0);
-        }
+        if (selected) make_settings_indicator(ui, row, true);
     }
 }
 
@@ -5720,12 +5748,7 @@ static void build_appearance_page(pxsys_reference_lvgl_t* ui,
         lv_obj_set_user_data(row, (void*)(uintptr_t)
                              (index ? PXSYS_COLOR_SCHEME_DARK :
                                       PXSYS_COLOR_SCHEME_LIGHT));
-        if (dark == index) {
-            lv_obj_t* check = make_label(
-                row, LV_SYMBOL_OK, typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
-                color_token(ui, PXSYS_COLOR_ACCENT));
-            lv_obj_set_style_min_width(check, ui_px(ui, 16), 0);
-        }
+        if (dark == index) make_settings_indicator(ui, row, true);
     }
     lv_obj_t* heading = make_label(
         ui->content, translated(ui, "settings.appearance.colors", "Color palette"),
@@ -5788,9 +5811,7 @@ static void build_appearance_page(pxsys_reference_lvgl_t* ui,
         lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_align(caption, LV_ALIGN_BOTTOM_MID, 0, -ui_px(ui, 7));
         if (selected_card) {
-            lv_obj_t* check = make_label(card, LV_SYMBOL_OK,
-                                         typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
-                                         color_token(ui, PXSYS_COLOR_ACCENT));
+            lv_obj_t* check = make_settings_indicator(ui, card, true);
             lv_obj_align(check, LV_ALIGN_BOTTOM_RIGHT, -ui_px(ui, 9), -ui_px(ui, 8));
         }
     }
@@ -8239,10 +8260,8 @@ static void show_idle_timeout_choices(pxsys_reference_lvgl_t* ui,
             color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
         lv_obj_align(label, LV_ALIGN_LEFT_MID, 12, 0);
         if (options[index] == current) {
-            lv_obj_t* check = make_label(
-                row, LV_SYMBOL_OK, NULL,
-                color_token(ui, PXSYS_COLOR_ACCENT));
-            lv_obj_align(check, LV_ALIGN_RIGHT_MID, -12, 0);
+            lv_obj_t* check = make_settings_indicator(ui, row, true);
+            lv_obj_align(check, LV_ALIGN_RIGHT_MID, -ui_px(ui, 12), 0);
         }
     }
 }
@@ -9651,13 +9670,11 @@ static void draw_managed_app_row(lv_event_t* event) {
                 color_token(ui, PXSYS_COLOR_TERTIARY_CONTAINER),
                 color_token(ui, PXSYS_COLOR_ON_TERTIARY_CONTAINER));
     }
-    label.text = LV_SYMBOL_RIGHT;
-    label.font = LV_FONT_DEFAULT;
-    label.color = secondary;
-    const int32_t chevron_top = center - label.font->line_height / 2;
+    const int32_t chevron_top = center - chevron_width / 2;
     const lv_area_t chevron = {area.x2 - pad - chevron_width + 1, chevron_top,
-                               area.x2 - pad, chevron_top + label.font->line_height - 1};
-    lv_draw_label(layer, &label, &chevron);
+                               area.x2 - pad, chevron_top + chevron_width - 1};
+    if (lv_area_is_on(&chevron, &layer->_clip_area))
+        pxa_lvgl_draw_symbol(layer, &chevron, (chevron_width*3+2)/4, PXA_LVGL_SYMBOL_RIGHT, secondary);
 
     const int32_t text_top = center -
         (title_font->line_height + ui->managed_text_gap + detail_font->line_height) / 2;

@@ -56,6 +56,9 @@ static void test(unsigned multiple) {
     press(p,PXA_UI_CONTROLLER_DOWN);press(p,PXA_UI_CONTROLLER_A); /* two.gbc */
     choices=pxa_lvgl_file_picker_selection(p,&count);
     assert(count==(multiple?2u:1u));
+    assert(lv_obj_has_state(lv_obj_get_parent(find_text(lv_layer_top(),"one.gb")),LV_STATE_CHECKED)==!!multiple);
+    lv_obj_t *second=lv_obj_get_parent(find_text(lv_layer_top(),"two.gbc"));
+    assert(lv_obj_get_child_count(second)==1 && lv_obj_has_state(second,LV_STATE_CHECKED));
     if(!multiple)assert(!strcmp(choices[0].path,"two.gbc"));
     press(p,PXA_UI_CONTROLLER_DOWN);press(p,PXA_UI_CONTROLLER_A); /* folder */
     press(p,PXA_UI_CONTROLLER_A); /* three.gb */
@@ -100,19 +103,55 @@ static void test_paging(void) {
     pxa_lvgl_file_picker_back(p);assert(pxa_lvgl_file_picker_state(p)==2);
     pxa_lvgl_file_picker_destroy(p);
 }
-static void test_geometry(lv_display_t *display,int width,int height,unsigned chinese,unsigned light,int unit) {
+#if LV_USE_SNAPSHOT
+/* The row snapshot includes focus padding on some displays. Compare the ink
+ * with its actual painted checkbox, independently of that extra padding. */
+static void assert_check_centered(lv_obj_t *row) {
+    lv_draw_buf_t *image=lv_snapshot_take(row,LV_COLOR_FORMAT_RGB888);
+    assert(image);
+    const int w=image->header.w,h=image->header.h;
+    lv_area_t box={w,h,-1,-1},ink=box;
+    for(int y=0;y<h;++y) {
+        const lv_color_t *pixels=(const lv_color_t *)(image->data+y*image->header.stride);
+        for(int x=0;x<w;++x) {
+            const lv_color_t c=pixels[x];
+            lv_area_t *bounds;
+            if(c.green==255 && c.red==0 && c.blue==0) bounds=&box;
+            else if(c.red>180 && c.blue>180 && c.green<75) bounds=&ink;
+            else continue;
+            bounds->x1=LV_MIN(bounds->x1,x);bounds->x2=LV_MAX(bounds->x2,x);
+            bounds->y1=LV_MIN(bounds->y1,y);bounds->y2=LV_MAX(bounds->y2,y);
+        }
+    }
+    lv_draw_buf_destroy(image);
+    assert(ink.x2>ink.x1 && ink.y2>ink.y1);
+    assert(ink.x1>box.x1 && ink.x2<box.x2 && ink.y1>box.y1 && ink.y2<box.y2);
+    assert(abs((ink.x1-box.x1)-(box.x2-ink.x2))<=2);
+    assert(abs((ink.y1-box.y1)-(box.y2-ink.y2))<=2);
+}
+#endif
+static void test_geometry(lv_display_t *display,int width,int height,unsigned chinese,unsigned light,int dpi,int unit) {
+    lv_display_set_dpi(display,dpi);
     lv_display_set_resolution(display,width,height);
     pxa_lvgl_file_picker_config_t c={.browse=browse,.app_name="Test emulator",.purpose="Select game files",.extensions="gb,gbc",
         .body_font=&lv_font_montserrat_16,.title_font=&lv_font_montserrat_20,.caption_font=&lv_font_montserrat_14,.chinese=chinese};
     c.style.spacing=c.style.radius=unit;c.style.label_font=&lv_font_montserrat_14;
+    if (dpi >= 240) {
+        c.body_font = dpi >= 300 ? &lv_font_montserrat_24 : &lv_font_montserrat_20;
+        c.title_font = dpi >= 300 ? &lv_font_montserrat_28 : &lv_font_montserrat_24;
+        c.caption_font = &lv_font_montserrat_16;
+        c.style.label_font = dpi >= 300 ? &lv_font_montserrat_20 : &lv_font_montserrat_16;
+    }
     c.style.panel=lv_color_hex(light?0xf5f5f5:0x202830);c.style.text=lv_color_hex(light?0x202830:0xf5f5f5);
-    c.style.primary=lv_color_hex(0x087f5b);c.style.outline=lv_color_hex(0x667788);
+    c.style.primary=lv_color_hex(0x00ff00);c.style.on_primary=lv_color_hex(0xff00ff);c.style.outline=lv_color_hex(0x667788);
     pxa_lvgl_file_picker_t *p=pxa_lvgl_file_picker_create(&c);assert(p);
     lv_obj_t *title=find_text(lv_layer_top(),chinese?"导入文件":"Import files");assert(title);
     lv_obj_t *panel=lv_obj_get_parent(lv_obj_get_parent(title));lv_obj_update_layout(panel);
     lv_area_t bounds;lv_obj_get_coords(panel,&bounds);
-    assert(bounds.x1>0 && bounds.y1>0 && bounds.x2<width-1 && bounds.y2<height-1);
-    assert(lv_obj_get_style_radius(panel,0)==unit*4);
+    const bool fullscreen=width<=120*unit && height<=120*unit;
+    if(fullscreen) assert(bounds.x1==0 && bounds.y1==0 && bounds.x2==width-1 && bounds.y2==height-1);
+    else assert(bounds.x1>0 && bounds.y1>0 && bounds.x2<width-1 && bounds.y2<height-1);
+    assert(lv_obj_get_style_radius(panel,0)==(fullscreen?0:unit*4));
     assert(lv_obj_get_style_border_width(panel,0)==0);
     assert(lv_color_eq(lv_obj_get_style_bg_color(panel,0),c.style.panel));
     assert(lv_obj_get_style_text_font(title,0)==c.title_font);
@@ -122,9 +161,21 @@ static void test_geometry(lv_display_t *display,int width,int height,unsigned ch
     assert(lv_obj_get_height(button)>=c.style.label_font->line_height+unit*4);
     assert(lv_obj_get_style_text_font(action,0)==c.style.label_font);
     assert(lv_obj_has_state(button,LV_STATE_DISABLED));
+    lv_obj_t *volume=find_text(panel,"Storage");
+    assert(volume);
+    lv_obj_t *row=lv_obj_get_parent(volume);
+    assert(lv_obj_get_height(row)>=c.body_font->line_height+unit*3);
+    const int32_t leading=lv_obj_get_style_pad_left(row,0)-unit*4;
+    const int32_t trailing=lv_obj_get_style_pad_right(row,0)-unit*4;
+    assert(leading>=unit*7 && leading<=unit*8);
+    assert(trailing>=unit*4 && trailing<=unit*5);
+    assert(lv_obj_get_width(volume)>trailing);
     press(p,PXA_UI_CONTROLLER_A);press(p,PXA_UI_CONTROLLER_A);
     assert(!lv_obj_has_state(button,LV_STATE_DISABLED));
     assert(lv_color_eq(lv_obj_get_style_bg_color(button,0),c.style.primary));
+#if LV_USE_SNAPSHOT
+    assert_check_centered(lv_obj_get_parent(find_text(panel,"one.gb")));
+#endif
     pxa_lvgl_file_picker_destroy(p);
 }
 static unsigned directory_available=1;
@@ -178,7 +229,9 @@ static void test_directory_geometry(lv_display_t *display,int width,int height,i
     lv_obj_t *panel=lv_obj_get_parent(lv_obj_get_parent(title));lv_obj_update_layout(panel);
     lv_obj_t *action=find_text(panel,chinese?"选择此文件夹":"Select folder");assert(action);
     lv_area_t bounds,button;lv_obj_get_coords(panel,&bounds);lv_obj_get_coords(lv_obj_get_parent(action),&button);
-    assert(bounds.x1>0 && bounds.y1>0 && bounds.x2<width-1 && bounds.y2<height-1);
+    if(width<=480 && height<=480)
+        assert(bounds.x1==0 && bounds.y1==0 && bounds.x2==width-1 && bounds.y2==height-1);
+    else assert(bounds.x1>0 && bounds.y1>0 && bounds.x2<width-1 && bounds.y2<height-1);
     assert(button.x1>bounds.x1 && button.x2<bounds.x2 && button.y2<bounds.y2);
     pxa_lvgl_file_picker_destroy(p);
 }
@@ -194,11 +247,12 @@ int main(void) {
     pxa_lvgl_file_picker_back(picker);assert(pxa_lvgl_file_picker_state(picker)==2);
     assert(notifications==5);pxa_lvgl_file_picker_destroy(picker);
     test_paging();
-    test_geometry(display,320,240,1,0,4);test_geometry(display,240,320,0,1,4);
-    test_geometry(display,480,320,0,1,4);test_geometry(display,800,480,1,0,6);
+    test_geometry(display,320,240,1,0,160,4);test_geometry(display,240,320,0,1,160,4);
+    test_geometry(display,480,320,0,1,160,4);test_geometry(display,800,480,1,0,305,6);
+    test_geometry(display,480,480,1,0,305,6);test_geometry(display,480,480,0,1,240,5);
     test_directory();
     test_directory_geometry(display,320,240,1);test_directory_geometry(display,240,320,0);
     test_directory_geometry(display,480,320,0);test_directory_geometry(display,800,480,1);
     lv_display_delete(display);lv_deinit();
-    puts("PASS: single/multi/directory, empty/root folders, grant recheck, parent navigation, page/focus, errors, Back, theme/fonts and four display geometries");
+    puts("PASS: single/multi/directory, empty/root folders, grant recheck, parent navigation, page/focus, errors, Back, theme/fonts, compact/large geometry and 160/240/305 DPI");
 }

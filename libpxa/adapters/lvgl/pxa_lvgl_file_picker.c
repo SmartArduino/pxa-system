@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include "pxa/lvgl/pxa_lvgl_file_picker.h"
+#include "pxa/lvgl/pxa_lvgl_file_icon.h"
+#include "pxa/lvgl/pxa_lvgl_symbol.h"
 #include "pxa/ui.h"
+#include "src/misc/lv_area_private.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +14,8 @@ struct pxa_lvgl_file_picker {
     lv_obj_t *mask,*panel,*list,*path_label,*folder_label,*status,*use,*up,*cancel,*current_name,*progress;
     char *volume_name;
     lv_group_t *group;
+    lv_obj_t *single_checked_row;
+    lv_style_t row_style, active_style, focus_style;
     pxa_file_picker_entry_t entries[PXA_FILE_PICKER_PAGE];
     pxa_file_choice_t *choices;
     picker_location_t *history;
@@ -21,7 +26,7 @@ struct pxa_lvgl_file_picker {
     size_t progress_done;
     unsigned state;
     uint8_t directory_ready;
-    int32_t unit,row_height,action_height;
+    int32_t unit,row_height,action_height,icon_size,indicator_size;
     char path[PXA_FS_SCOPED_MAX_PATH_BYTES+1];
     char extensions[PXA_FS_IMPORT_FILTER_MAX+1];
     char purpose[PXA_FS_IMPORT_PURPOSE_MAX+1];
@@ -37,6 +42,7 @@ static void refresh_overlay(pxa_lvgl_file_picker_t *p) {
     if(p->config.overlay)p->config.overlay(p->mask,0);
 }
 static void notice(pxa_lvgl_file_picker_t *p,const char *text) {
+    lv_obj_set_hidden(p->status,false);
     lv_label_set_text(p->status,text);refresh_overlay(p);
 }
 static void cancel(lv_event_t *e) {
@@ -84,11 +90,13 @@ static lv_obj_t *button(pxa_lvgl_file_picker_t *p,lv_obj_t *parent,const char *t
 }
 static void selected_text(pxa_lvgl_file_picker_t *p) {
     lv_obj_t *text=lv_obj_get_child(p->use,0);
+    lv_obj_set_hidden(p->status,!p->purpose[0]);
+    if(strcmp(lv_label_get_text(p->status),p->purpose)) lv_label_set_text(p->status,p->purpose);
     if(p->config.mode==PXA_FILE_PICKER_DIRECTORY) {
         lv_label_set_text(text,tr(p,"选择此文件夹","Select folder"));
         if(p->directory_ready)lv_obj_remove_state(p->use,LV_STATE_DISABLED);
         else lv_obj_add_state(p->use,LV_STATE_DISABLED);
-        lv_label_set_text(p->status,p->purpose);return;
+        return;
     }
     if(p->count) {
         lv_label_set_text_fmt(text,tr(p,"导入 (%u)","Import (%u)"),(unsigned)p->count);
@@ -96,7 +104,6 @@ static void selected_text(pxa_lvgl_file_picker_t *p) {
     } else {
         lv_label_set_text(text,tr(p,"导入","Import"));lv_obj_add_state(p->use,LV_STATE_DISABLED);
     }
-    lv_label_set_text(p->status,p->purpose);
 }
 static int full_path(pxa_lvgl_file_picker_t *p,const char *name,char *out,size_t capacity) {
     int n=snprintf(out,capacity,"%s%s%s",p->path,p->path[0]?"/":"",name);
@@ -118,18 +125,9 @@ static int remember(pxa_lvgl_file_picker_t *p,size_t row) {
     p->history[p->depth++]=(picker_location_t){p->skip,row,lv_obj_get_scroll_y(p->list)};
     return 1;
 }
-static void mark_row(pxa_lvgl_file_picker_t *p,lv_obj_t *row,int checked) {
-    const pxa_lvgl_dialog_style_t *s=&p->config.style;
-    lv_obj_t *mark=lv_obj_get_child(row,2);
-    if(checked)lv_obj_add_state(row,LV_STATE_CHECKED);else lv_obj_remove_state(row,LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(mark,checked?s->primary:s->surface,0);
-    lv_obj_set_style_border_color(mark,checked?s->primary:s->outline,0);
-    lv_obj_set_style_text_color(mark,s->on_primary,0);
-    lv_label_set_text(lv_obj_get_child(mark,0),checked?LV_SYMBOL_OK:"");
-}
 static void open_entry(lv_event_t *e) {
     pxa_lvgl_file_picker_t *p=lv_event_get_user_data(e);
-    lv_obj_t *row=lv_event_get_target_obj(e);size_t index=(size_t)lv_obj_get_index(row);
+    lv_obj_t *row=lv_event_get_current_target(e);size_t index=(size_t)(uintptr_t)lv_obj_get_user_data(row);
     char path[sizeof(p->path)];
     if(p->state || index>=p->entry_count)return;
     pxa_file_picker_entry_t *entry=&p->entries[index];
@@ -146,7 +144,8 @@ static void open_entry(lv_event_t *e) {
     }
     if(p->config.mode==PXA_FILE_PICKER_DIRECTORY)return;
     size_t i=selection_index(p,path);
-    if(i<p->count) {free(p->choices[i].path);p->choices[i]=p->choices[--p->count];}
+    const bool selecting=i==p->count;
+    if(!selecting) {free(p->choices[i].path);p->choices[i]=p->choices[--p->count];}
     else {
         if(p->count==p->capacity) {
             size_t capacity=p->capacity?p->capacity*2:8;
@@ -161,9 +160,12 @@ static void open_entry(lv_event_t *e) {
         if(!p->config.multiple && p->count) {free(p->choices[0].path);p->count=0;}
         p->choices[p->count++]=(pxa_file_choice_t){p->epoch,copy};
     }
-    for(i=0;i<p->entry_count;++i)if(p->entries[i].kind==PXA_FS_KIND_REGULAR &&
-        full_path(p,p->entries[i].name,path,sizeof(path)))
-        mark_row(p,lv_obj_get_child(p->list,(int32_t)i),selection_index(p,path)<p->count);
+    if(!p->config.multiple) {
+        if(p->single_checked_row && p->single_checked_row!=row)
+            lv_obj_remove_state(p->single_checked_row,LV_STATE_CHECKED);
+        p->single_checked_row=selecting?row:NULL;
+    }
+    lv_obj_set_state(row,LV_STATE_CHECKED,selecting);
     selected_text(p);refresh_overlay(p);
 }
 static void next_page(lv_event_t *e) {
@@ -191,7 +193,7 @@ static void confirm(lv_event_t *e) {
         changed(p);return;
     }
     if(p->state || !p->count)return;
-    p->state=1;lv_obj_clean(p->list);
+    p->state=1;p->single_checked_row=NULL;lv_obj_clean(p->list);
     p->current_name=label(p->list,p->config.body_font);lv_obj_set_width(p->current_name,LV_PCT(100));
     lv_label_set_long_mode(p->current_name,LV_LABEL_LONG_WRAP);lv_obj_set_height(p->current_name,LV_SIZE_CONTENT);
     p->progress=lv_bar_create(p->list);lv_obj_remove_style_all(p->progress);
@@ -204,41 +206,101 @@ static void confirm(lv_event_t *e) {
     lv_obj_add_state(p->use,LV_STATE_DISABLED);lv_obj_add_state(p->up,LV_STATE_DISABLED);
     if(p->group)lv_group_focus_obj(p->cancel);
     lv_label_set_text(p->folder_label,tr(p,"正在导入","Importing files"));
+    lv_obj_set_hidden(p->path_label,false);
     lv_label_set_text(p->path_label,tr(p,"取消会保留已完成的文件","Cancel keeps completed files"));
-    pxa_lvgl_file_picker_progress(p,0,p->count,0);refresh_overlay(p);changed(p);
+    lv_obj_set_hidden(p->status,false);
+    p->progress_done=SIZE_MAX;
+    pxa_lvgl_file_picker_progress(p,0,p->count,0);changed(p);
 }
-static void row(pxa_lvgl_file_picker_t *p,size_t index) {
-    const pxa_lvgl_dialog_style_t *s=&p->config.style;pxa_file_picker_entry_t *entry=&p->entries[index];
-    int folder=entry->kind==PXA_FS_KIND_DIRECTORY;
-    lv_obj_t *r=button(p,p->list,"",open_entry);lv_obj_clean(r);
-    lv_obj_set_width(r,LV_PCT(100));lv_obj_set_height(r,p->row_height);
-    lv_obj_set_flex_flow(r,LV_FLEX_FLOW_ROW);lv_obj_set_flex_align(r,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_hor(r,p->unit*2,0);lv_obj_set_style_pad_column(r,p->unit*2,0);
-    lv_obj_set_style_bg_color(r,s->surface,0);lv_obj_set_style_bg_opa(r,LV_OPA_COVER,0);
-    lv_obj_set_style_border_opa(r,LV_OPA_TRANSP,0);
-    lv_obj_set_style_border_opa(r,LV_OPA_COVER,LV_STATE_FOCUSED);
-    lv_obj_set_style_bg_color(r,s->primary_container,LV_STATE_CHECKED);
-    lv_obj_set_style_bg_opa(r,LV_OPA_COVER,LV_STATE_CHECKED);
-    lv_obj_set_style_text_color(r,s->on_primary_container,LV_STATE_CHECKED);
-    lv_obj_set_style_text_align(r,LV_TEXT_ALIGN_LEFT,0);
-    lv_obj_t *icon=label(r,LV_FONT_DEFAULT);lv_obj_set_width(icon,(LV_FONT_DEFAULT)->line_height);
-    lv_label_set_text(icon,folder?LV_SYMBOL_DIRECTORY:LV_SYMBOL_FILE);
-    lv_obj_t *name=label(r,p->config.body_font);lv_obj_set_width(name,0);lv_obj_set_flex_grow(name,1);
-    lv_label_set_text(name,entry->name);
-    if(folder) {
-        lv_obj_t *chevron=label(r,LV_FONT_DEFAULT);lv_label_set_text(chevron,LV_SYMBOL_RIGHT);
-        lv_obj_set_style_text_color(chevron,s->muted,0);
-    } else {
-        lv_obj_t *mark=lv_obj_create(r);lv_obj_remove_style_all(mark);lv_obj_set_scrollable(mark,false);
-        lv_obj_set_clickable(mark,false);
-        lv_obj_set_size(mark,(LV_FONT_DEFAULT)->line_height+2,(LV_FONT_DEFAULT)->line_height+2);
-        lv_obj_set_style_radius(mark,p->config.multiple?s->radius:LV_RADIUS_CIRCLE,0);
-        lv_obj_set_style_border_width(mark,1,0);lv_obj_set_style_bg_opa(mark,LV_OPA_COVER,0);
-        lv_obj_t *tick=label(mark,LV_FONT_DEFAULT);lv_label_set_text(tick,"");lv_obj_center(tick);
-        char path[sizeof(p->path)];
-        mark_row(p,r,full_path(p,entry->name,path,sizeof(path)) && selection_index(p,path)<p->count);
+static void init_row_styles(pxa_lvgl_file_picker_t *p) {
+    const pxa_lvgl_dialog_style_t *s=&p->config.style;
+    lv_style_init(&p->row_style);
+    lv_style_set_width(&p->row_style,LV_PCT(100));
+    lv_style_set_height(&p->row_style,p->row_height);
+    lv_style_set_pad_left(&p->row_style,p->unit*4+p->icon_size);
+    lv_style_set_pad_right(&p->row_style,p->unit*4+p->indicator_size);
+    lv_style_set_text_color(&p->row_style,s->text);
+    lv_style_set_radius(&p->row_style,s->radius*2);
+    lv_style_init(&p->active_style);
+    lv_style_set_bg_opa(&p->active_style,LV_OPA_COVER);
+    lv_style_set_bg_color(&p->active_style,s->primary_container);
+    lv_style_set_text_color(&p->active_style,s->on_primary_container);
+    lv_style_init(&p->focus_style);
+    lv_style_set_outline_width(&p->focus_style,2);
+    lv_style_set_outline_pad(&p->focus_style,-2);
+    lv_style_set_outline_color(&p->focus_style,s->primary);
+}
+
+static void draw_entry(lv_event_t *event) {
+    pxa_lvgl_file_picker_t *p=lv_event_get_user_data(event);
+    lv_obj_t *row=lv_event_get_current_target(event);
+    const size_t index=(size_t)(uintptr_t)lv_obj_get_user_data(row);
+    const pxa_lvgl_dialog_style_t *s=&p->config.style;
+    const bool directory=p->entries[index].kind==PXA_FS_KIND_DIRECTORY;
+    const bool checked=lv_obj_has_state(row,LV_STATE_CHECKED);
+    lv_layer_t *layer=lv_event_get_layer(event);
+    lv_area_t area;
+    lv_obj_get_coords(row,&area);
+    const int32_t center=(area.y1+area.y2+1)/2;
+    const int32_t left=area.x1+p->unit*2;
+    const int32_t top=center-p->icon_size/2;
+    const lv_area_t icon={left,top,left+p->icon_size-1,top+p->icon_size-1};
+    if(lv_area_is_on(&icon,&layer->_clip_area))
+        pxa_lvgl_draw_file_icon(layer,&icon,directory,checked?s->on_primary_container:s->primary);
+    if(index>0) {
+        const lv_area_t rule={icon.x2+1+p->unit*2,area.y1,area.x2-p->unit*2,area.y1};
+        if(lv_area_is_on(&rule,&layer->_clip_area)) {
+            lv_draw_fill_dsc_t fill;
+            lv_draw_fill_dsc_init(&fill);
+            fill.color=lv_color_mix(s->outline,s->surface,LV_OPA_60);
+            lv_draw_fill(layer,&fill,&rule);
+        }
     }
-    if(p->group)lv_group_add_obj(p->group,r);
+    const int32_t size=p->indicator_size;
+    const int32_t end=area.x2-p->unit*2;
+    const lv_area_t marker={end-size+1,center-size/2,end,center-size/2+size-1};
+    if(!lv_area_is_on(&marker,&layer->_clip_area)) return;
+    if(!directory) {
+        lv_draw_rect_dsc_t box;
+        lv_draw_rect_dsc_init(&box);
+        box.radius=p->config.multiple?s->radius:LV_RADIUS_CIRCLE;
+        box.border_width=checked?0:LV_MAX(1,(p->unit+2)/4);
+        box.border_color=s->muted;
+        box.bg_opa=checked?LV_OPA_COVER:LV_OPA_TRANSP;
+        box.bg_color=s->primary;
+        lv_draw_rect(layer,&box,&marker);
+        if(!checked) return;
+    }
+    pxa_lvgl_draw_symbol(layer,&marker,(size*3+2)/4,
+        directory?PXA_LVGL_SYMBOL_RIGHT:PXA_LVGL_SYMBOL_CHECK,directory?s->muted:s->on_primary);
+}
+
+static void row(pxa_lvgl_file_picker_t *p,size_t index) {
+    const pxa_file_picker_entry_t *entry=&p->entries[index];
+    lv_obj_t *r=lv_button_create(p->list);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_scrollable(r,false);
+    lv_obj_add_style(r,&p->row_style,0);
+    lv_obj_add_style(r,&p->active_style,LV_STATE_PRESSED);
+    lv_obj_add_style(r,&p->active_style,LV_STATE_CHECKED);
+    lv_obj_add_style(r,&p->focus_style,LV_STATE_FOCUS_KEY);
+    lv_obj_add_style(r,&p->focus_style,LV_STATE_EDITED);
+    lv_obj_set_user_data(r,(void*)(uintptr_t)index);
+    lv_obj_add_event_cb(r,draw_entry,LV_EVENT_DRAW_MAIN,p);
+    lv_obj_add_event_cb(r,open_entry,LV_EVENT_CLICKED,p);
+    lv_obj_add_event_cb(r,key,LV_EVENT_KEY,p);
+    lv_obj_t *name=label(r,p->config.body_font);
+    lv_obj_set_width(name,LV_PCT(100));
+    lv_label_set_text(name,entry->name);
+    lv_obj_align(name,LV_ALIGN_LEFT_MID,0,0);
+    if(p->count && entry->kind==PXA_FS_KIND_REGULAR) {
+        char path[sizeof(p->path)];
+        if(full_path(p,entry->name,path,sizeof(path)) && selection_index(p,path)<p->count) {
+            lv_obj_add_state(r,LV_STATE_CHECKED);
+            if(!p->config.multiple) p->single_checked_row=r;
+        }
+    }
+    if(p->group) lv_group_add_obj(p->group,r);
 }
 static void empty(pxa_lvgl_file_picker_t *p,const char *message) {
     lv_obj_t *text=label(p->list,p->config.body_font);lv_obj_set_width(text,LV_PCT(100));
@@ -247,6 +309,7 @@ static void empty(pxa_lvgl_file_picker_t *p,const char *message) {
 }
 static void render(pxa_lvgl_file_picker_t *p,const picker_location_t *restore) {
     uint8_t more=0;
+    p->single_checked_row=NULL;
     if(p->group)lv_group_remove_all_objs(p->group);
     lv_obj_clean(p->list);
     for(size_t i=0;i<p->entry_count;++i) {free(p->entries[i].name);p->entries[i].name=NULL;}
@@ -254,9 +317,10 @@ static void render(pxa_lvgl_file_picker_t *p,const picker_location_t *restore) {
     const char *leaf=strrchr(p->path,'/');
     lv_label_set_text(p->folder_label,!p->epoch?tr(p,"选择存储设备","Choose storage"):
         p->path[0]?(leaf?leaf+1:p->path):p->volume_name);
-    lv_label_set_text_fmt(p->path_label,"%s%s%s",p->epoch?p->volume_name:tr(p,"选择文件所在的位置","Choose where your files are"),
-        p->epoch && p->path[0]?" / ":"",p->path);
+    lv_obj_set_hidden(p->path_label,!p->path[0]);
+    if(p->path[0]) lv_label_set_text_fmt(p->path_label,"%s / %s",p->volume_name,p->path);
     lv_label_set_text(lv_obj_get_child(p->up,0),p->epoch && !p->path[0]?tr(p,"存储设备","Storage"):tr(p,"上一级","Up"));
+    lv_obj_set_hidden(p->up,!p->epoch);
     if(p->epoch)lv_obj_remove_state(p->up,LV_STATE_DISABLED);else lv_obj_add_state(p->up,LV_STATE_DISABLED);
     if(p->group)lv_group_add_obj(p->group,p->up);
     pxa_status_t status=p->config.browse(p->config.context,p->epoch,p->path,p->extensions,p->skip,
@@ -269,7 +333,10 @@ static void render(pxa_lvgl_file_picker_t *p,const picker_location_t *restore) {
             p->directory_ready=!p->config.check_directory ||
                 p->config.check_directory(p->config.context,p->epoch,p->path)==PXA_STATUS_OK;
             selected_text(p);
-            if(!p->directory_ready)lv_label_set_text(p->status,tr(p,"此位置不可授权，请选择其他文件夹","This location cannot be shared. Choose another folder."));
+            if(!p->directory_ready) {
+                lv_obj_set_hidden(p->status,false);
+                lv_label_set_text(p->status,tr(p,"此位置不可授权，请选择其他文件夹","This location cannot be shared. Choose another folder."));
+            }
         }
         if(!p->entry_count) {
             const char *message=!p->epoch?tr(p,"没有可用的存储设备","No storage available."):
@@ -320,17 +387,28 @@ pxa_lvgl_file_picker_t *pxa_lvgl_file_picker_create(const pxa_lvgl_file_picker_c
     p->config.style.spacing=p->unit;
     const int32_t w=lv_display_get_horizontal_resolution(NULL),h=lv_display_get_vertical_resolution(NULL);
     const int compact=h<80*p->unit;
+    const bool fullscreen=w<=120*p->unit && h<=120*p->unit;
     const int32_t margin=p->unit*(compact?2:3),padding=p->unit*(compact?2:3),gap=p->unit*(compact?1:2);
     p->action_height=p->config.style.label_font->line_height+p->unit*(compact?4:5);
-    p->row_height=p->config.body_font->line_height+p->unit*(compact?3:4);
+    /* The shell's four-pixel spacing unit gives a 30 px leading icon
+     * and an 18 px trailing control at the base density. */
+    p->icon_size=(p->unit*15+1)/2;
+    p->indicator_size=(p->unit*9+1)/2;
+    p->row_height=LV_MAX(p->icon_size,p->config.body_font->line_height)+p->unit*(compact?3:4);
+    init_row_styles(p);
     if(!c->overlay)p->group=lv_group_create();
     p->mask=lv_obj_create(lv_layer_top());lv_obj_remove_style_all(p->mask);
     lv_obj_set_size(p->mask,LV_PCT(100),LV_PCT(100));lv_obj_set_scrollable(p->mask,false);
-    lv_obj_set_style_bg_color(p->mask,lv_color_black(),0);lv_obj_set_style_bg_opa(p->mask,LV_OPA_60,0);
+    lv_obj_set_style_bg_color(p->mask,fullscreen?c->style.panel:lv_color_black(),0);
+    lv_obj_set_style_bg_opa(p->mask,fullscreen?LV_OPA_COVER:LV_OPA_60,0);
     lv_obj_set_click_focusable(p->mask,false);lv_obj_set_clickable(p->mask,true);
     p->panel=box(p->mask,LV_FLEX_FLOW_COLUMN,gap);pxa_lvgl_dialog_panel_style(p->panel,&p->config.style);
-    const int32_t width=w-2*margin,height=h-2*margin;
+    const int32_t width=fullscreen?w:w-2*margin,height=fullscreen?h:h-2*margin;
     lv_obj_set_size(p->panel,width>120*p->unit?120*p->unit:width,height>140*p->unit?140*p->unit:height);
+    if(fullscreen) {
+        lv_obj_set_style_radius(p->panel,0,0);
+        lv_obj_set_style_bg_opa(p->panel,LV_OPA_TRANSP,0);
+    }
     lv_obj_center(p->panel);lv_obj_set_style_pad_all(p->panel,padding,0);lv_obj_set_style_pad_row(p->panel,gap,0);
     lv_obj_set_style_text_font(p->panel,p->config.body_font,0);
     lv_obj_t *header=box(p->panel,LV_FLEX_FLOW_ROW,p->unit*2);
@@ -341,6 +419,11 @@ pxa_lvgl_file_picker_t *pxa_lvgl_file_picker_create(const pxa_lvgl_file_picker_c
     lv_obj_set_style_text_align(app,LV_TEXT_ALIGN_RIGHT,0);lv_obj_set_style_text_color(app,c->style.muted,0);
     lv_label_set_text(app,c->app_name?c->app_name:"");
     p->status=label(p->panel,p->config.caption_font);lv_obj_set_width(p->status,LV_PCT(100));
+    if(h>=16*p->config.caption_font->line_height) {
+        lv_label_set_long_mode(p->status,LV_LABEL_LONG_WRAP);
+        lv_obj_set_height(p->status,LV_SIZE_CONTENT);
+        lv_obj_set_style_max_height(p->status,2*p->config.caption_font->line_height,0);
+    }
     lv_obj_set_style_text_color(p->status,c->style.muted,0);
     lv_obj_t *navigation=box(p->panel,LV_FLEX_FLOW_ROW,p->unit*2);
     lv_obj_set_flex_align(navigation,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
@@ -350,12 +433,12 @@ pxa_lvgl_file_picker_t *pxa_lvgl_file_picker_create(const pxa_lvgl_file_picker_c
     p->folder_label=label(location,p->config.body_font);lv_obj_set_width(p->folder_label,LV_PCT(100));
     p->path_label=label(location,p->config.caption_font);lv_obj_set_width(p->path_label,LV_PCT(100));
     lv_obj_set_style_text_color(p->path_label,c->style.muted,0);
-    p->list=box(p->panel,LV_FLEX_FLOW_COLUMN,p->unit);lv_obj_set_height(p->list,0);lv_obj_set_flex_grow(p->list,1);
+    p->list=box(p->panel,LV_FLEX_FLOW_COLUMN,0);lv_obj_set_height(p->list,0);lv_obj_set_flex_grow(p->list,1);
     lv_obj_set_scrollable(p->list,true);lv_obj_set_scroll_dir(p->list,LV_DIR_VER);
     lv_obj_set_scrollbar_mode(p->list,LV_SCROLLBAR_MODE_AUTO);
     lv_obj_set_style_pad_all(p->list,p->unit,0);lv_obj_set_style_radius(p->list,c->style.radius*2,0);
-    lv_obj_set_style_border_width(p->list,1,0);lv_obj_set_style_border_color(p->list,c->style.outline,0);
-    lv_obj_set_style_bg_color(p->list,c->style.container,0);lv_obj_set_style_bg_opa(p->list,LV_OPA_COVER,0);
+    lv_obj_set_style_border_width(p->list,0,0);
+    lv_obj_set_style_bg_color(p->list,c->style.surface,0);lv_obj_set_style_bg_opa(p->list,LV_OPA_COVER,0);
     lv_obj_set_style_width(p->list,p->unit>2?p->unit/2:1,LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_color(p->list,c->style.outline,LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_opa(p->list,LV_OPA_60,LV_PART_SCROLLBAR);
@@ -367,13 +450,17 @@ pxa_lvgl_file_picker_t *pxa_lvgl_file_picker_create(const pxa_lvgl_file_picker_c
     pxa_lvgl_dialog_action_style(p->use,&p->config.style,PXA_LVGL_ACTION_PRIMARY);
     lv_obj_set_width(p->cancel,0);lv_obj_set_flex_grow(p->cancel,1);
     lv_obj_set_width(p->use,0);lv_obj_set_flex_grow(p->use,2);
+    p->config.overlay=NULL;
+    render(p,NULL);
+    p->config.overlay=c->overlay;
     if(c->overlay)c->overlay(p->mask,1);
-    render(p,NULL);return p;
+    return p;
 }
 void pxa_lvgl_file_picker_destroy(pxa_lvgl_file_picker_t *p) {
     if(!p)return;
     if(p->config.overlay)p->config.overlay(p->mask,-1);
     lv_obj_delete(p->mask);if(p->group)lv_group_delete(p->group);
+    lv_style_reset(&p->row_style);lv_style_reset(&p->active_style);lv_style_reset(&p->focus_style);
     for(size_t i=0;i<p->entry_count;++i)free(p->entries[i].name);
     for(size_t i=0;i<p->count;++i)free(p->choices[i].path);
     free(p->history);free(p->volume_name);free(p->choices);free(p);
@@ -384,17 +471,19 @@ const pxa_file_choice_t *pxa_lvgl_file_picker_selection(const pxa_lvgl_file_pick
 }
 void pxa_lvgl_file_picker_progress(pxa_lvgl_file_picker_t *p,size_t done,size_t total,uint64_t bytes) {
     if(!p || p->state!=1 || p->config.mode!=PXA_FILE_PICKER_IMPORT)return;
-    if(done<p->count) {const char *name=strrchr(p->choices[done].path,'/');
-        lv_label_set_text(p->current_name,name?name+1:p->choices[done].path);}
+    const uint32_t now=lv_tick_get();
+    const bool next_file=done!=p->progress_done;
+    if(!next_file && lv_tick_elaps(p->progress_at)<100) return;
+    p->progress_at=now;
+    p->progress_done=done;
+    if(next_file && done<p->count) {
+        const char *name=strrchr(p->choices[done].path,'/');
+        lv_label_set_text(p->current_name,name?name+1:p->choices[done].path);
+    }
     lv_label_set_text_fmt(p->status,tr(p,"已完成 %u/%u · %llu KiB","Copied %u/%u · %llu KiB"),
         (unsigned)done,(unsigned)total,(unsigned long long)(bytes/1024));
     lv_bar_set_value(p->progress,total?(int32_t)((uint64_t)done*1000/total):0,LV_ANIM_OFF);
-    /* Native Surface compositing needs a fresh overlay, but not a full-panel
-     * snapshot on every 16 KiB copy quantum. */
-    uint32_t now=lv_tick_get();
-    if(!p->progress_at || done!=p->progress_done || (uint32_t)(now-p->progress_at)>=100) {
-        p->progress_at=now?now:1;p->progress_done=done;refresh_overlay(p);
-    }
+    refresh_overlay(p);
 }
 void pxa_lvgl_file_picker_back(pxa_lvgl_file_picker_t *p) {
     if(!p)return;

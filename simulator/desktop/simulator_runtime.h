@@ -2,6 +2,7 @@
 #define PXSYS_DESKTOP_SIMULATOR_RUNTIME_H
 
 #include "pxa/bluetooth.h"
+#include "pxa/lvgl/pxa_lvgl_dialog_style.h"
 #include "pxsys/lvgl_renderer.h"
 #include "pxsys/pxa_runtime.h"
 #include "pxsys/standard_system.h"
@@ -19,6 +20,7 @@ typedef struct {
     uint8_t navigation_bar_enabled;
     void *pump_context;
     void (*pump)(void *context);
+    pxa_lvgl_dialog_fonts_t dialog_fonts;
 } pxsys_desktop_runtime_fixture_t;
 
 pxsys_status_t pxsys_desktop_runtime_create(

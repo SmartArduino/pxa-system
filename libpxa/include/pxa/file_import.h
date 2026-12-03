@@ -30,6 +30,8 @@ typedef struct {
     pxa_fs_import_summary_t result;
 } pxa_file_import_t;
 int pxa_file_import_matches(const char *name,const char *extensions);
+/* Directory cursors supply a counted name without a trailing NUL. */
+int pxa_file_import_matches_name(pxa_bytes_t name,const char *extensions);
 pxa_status_t pxa_file_import_begin(pxa_file_import_t *,const pxa_file_import_config_t *,
     const pxa_file_choice_t *,size_t count,uint64_t nonce);
 /* Bounded work, at most chunks * 4096 data bytes. Returns WOULD_BLOCK until
