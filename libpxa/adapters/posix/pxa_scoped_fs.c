@@ -5,11 +5,27 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <stdlib.h>
+#if defined(__linux__) && !defined(ESP_PLATFORM)
+#include <sys/syscall.h>
+#endif
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+typedef struct {
+    int parent, owned;
+    uint64_t written;
+    char temp[32];
+#ifdef ESP_PLATFORM
+    char *target,*temp_path;
+#endif
+} staged_file_t;
 
 #define SCOPED_MAGIC UINT32_C(0x50585346)
 #define SCOPED_ALIGN 16u
@@ -17,12 +33,13 @@ typedef struct {
     uint64_t epoch, grant_revision;
     uint16_t grant_index;
     int fd;
+    staged_file_t *stage;
     DIR *directory;
     uint8_t occupied, kind;
     char relative[PXA_SCOPED_FS_PATH_BYTES];
 } scoped_entry_t;
 struct pxa_scoped_fs {
-    uint32_t magic;
+    uint32_t magic, next_stage;
     pxa_scoped_fs_config_t config;
     /* Owner-serialized scratch follows the workspace's allocation policy,
      * rather than consuming another kilobyte of an ESP task's SRAM stack. */
@@ -31,6 +48,8 @@ struct pxa_scoped_fs {
 };
 static pxa_status_t os_error(void) {
     switch (errno) {
+    case EEXIST: return PXA_STATUS_BUSY;
+    case ENOSPC: return PXA_STATUS_QUOTA_EXCEEDED;
     case ENOENT: return PXA_STATUS_NOT_FOUND;
     case EACCES: case EPERM: case ELOOP: case EROFS: return PXA_STATUS_DENIED;
     case EMFILE: case ENFILE: case ENOMEM: return PXA_STATUS_RESOURCE_LIMIT;
@@ -103,6 +122,19 @@ static void close_entry(void *context,void *resource,uint8_t kind) {
         !e->occupied) return;
     if (e->directory) closedir(e->directory);
     else if (e->fd>=0) close(e->fd);
+    if (e->stage) {
+        staged_file_t *w=e->stage;
+#ifdef ESP_PLATFORM
+        pxa_volume_info_t info;
+        if (w->owned && ready(fs,e->epoch,&info)==PXA_STATUS_OK) unlink(w->temp_path);
+        free(w->target);
+        free(w->temp_path);
+#else
+        if (w->owned) unlinkat(w->parent,w->temp,0);
+        if (w->parent>=0) close(w->parent);
+#endif
+        free(w);
+    }
     memset(e,0,sizeof(*e));
 }
 #if !defined(ESP_PLATFORM)
@@ -242,11 +274,12 @@ static pxa_status_t grant_location(pxa_scoped_fs_t *fs,
     const pxa_scoped_fs_mount_t **mount) {
     pxa_status_t s;
     if (!g->active || !g->revision || !path_valid(g->relative_path) ||
-        !g->rights || (g->rights & ~3u)) return PXA_STATUS_DENIED;
+        !g->rights || (g->rights & ~15u)) return PXA_STATUS_DENIED;
     s=pxa_volume_find(fs->config.volumes,&g->volume_id,info);
     if (s!=PXA_STATUS_OK) return s==PXA_STATUS_BUSY ? PXA_STATUS_UNAVAILABLE : s;
     s=ready(fs,info->mount_epoch,info);
     if (s!=PXA_STATUS_OK) return s;
+    if ((g->rights&(PXA_FS_RIGHT_WRITE|PXA_FS_RIGHT_CREATE)) && !(info->capabilities&PXA_VOLUME_WRITE)) return PXA_STATUS_DENIED;
     *mount=mount_for(fs,info->mount_epoch);
     return *mount ? PXA_STATUS_OK : PXA_STATUS_UNAVAILABLE;
 }
@@ -284,6 +317,103 @@ static pxa_status_t open_root(void *context,uint8_t kind,const uint8_t id[16],
     return PXA_STATUS_DENIED;
 }
 
+/* A staged file is a single new child of an already-authorized DIRECTORY.
+ * Keep the directory pinned on descriptor-based hosts. FAT publication uses
+ * FatFs's no-replace rename on the original mount epoch. */
+static pxa_status_t begin_staged(pxa_scoped_fs_t *fs, scoped_entry_t *parent,
+    const pxa_scoped_fs_mount_t *mount, scoped_entry_t *e, pxa_bytes_t leaf) {
+    const unsigned rights=PXA_FS_RIGHT_WRITE|PXA_FS_RIGHT_CREATE;
+    pxa_volume_info_t volume;
+    if (parent->grant_index==UINT16_MAX ||
+        (fs->config.grants[parent->grant_index].rights & rights)!=rights ||
+        ready(fs,parent->epoch,&volume)!=PXA_STATUS_OK || !(volume.capabilities&PXA_VOLUME_WRITE))
+        return PXA_STATUS_DENIED;
+    if (memchr(leaf.data,'/',leaf.size)) return PXA_STATUS_INVALID_ARGUMENT;
+    if (mount->native_fat) {
+        for (size_t i=0;i<leaf.size;++i)
+            if (leaf.data[i]<32 || strchr("\"*?<>|",leaf.data[i])) return PXA_STATUS_INVALID_ARGUMENT;
+    }
+    staged_file_t *w=calloc(1,sizeof(*w));
+    if (!w) return PXA_STATUS_RESOURCE_LIMIT;
+    e->stage=w;
+    e->epoch=parent->epoch;
+    w->parent=-1;
+    struct stat st;
+#ifdef ESP_PLATFORM
+#ifdef CONFIG_FATFS_VFS_RENAME_REPLACES_DESTINATION
+    return PXA_STATUS_UNSUPPORTED;
+#endif
+    if (!mount->native_fat) return PXA_STATUS_UNSUPPORTED;
+    size_t prefix=strlen(mount->host_path)+1;
+    w->target=malloc(prefix+strlen(e->relative)+1);
+    w->temp_path=malloc(prefix+strlen(parent->relative)+2+sizeof(w->temp));
+    if (!w->target || !w->temp_path) return PXA_STATUS_RESOURCE_LIMIT;
+    sprintf(w->target,"%s/%s",mount->host_path,e->relative);
+    if (!stat(w->target,&st)) return PXA_STATUS_BUSY;
+#else
+    const char *name=strrchr(e->relative,'/');
+    name=name?name+1:e->relative;
+    w->parent=dup(dirfd(parent->directory));
+    if (w->parent<0) return os_error();
+    if (!fstatat(w->parent,name,&st,AT_SYMLINK_NOFOLLOW)) return PXA_STATUS_BUSY;
+#endif
+    if (errno!=ENOENT) return os_error();
+    for (unsigned attempt=0;attempt<32;++attempt) {
+        snprintf(w->temp, sizeof(w->temp), ".pxa-stage-%08" PRIx32, ++fs->next_stage);
+#ifdef ESP_PLATFORM
+        sprintf(w->temp_path,"%s/%s%s%s",mount->host_path,parent->relative,*parent->relative?"/":"",w->temp);
+        e->fd=open(w->temp_path,O_WRONLY|O_CREAT|O_EXCL,0600);
+#else
+        e->fd=openat(w->parent,w->temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+#endif
+        if (e->fd>=0) { w->owned=1; return PXA_STATUS_OK; }
+        if (errno!=EEXIST) return os_error();
+    }
+    return PXA_STATUS_BUSY;
+}
+static pxa_status_t write_file(void *context,void *resource,const uint8_t *input,size_t size,size_t *written) {
+    pxa_scoped_fs_t *fs=context; scoped_entry_t *e=resource;
+    pxa_status_t status=check_entry(fs,e);
+    *written=0;
+    if (status) return status;
+    if (!e->stage || e->fd<0) return PXA_STATUS_DENIED;
+    ssize_t n;
+    if (size > PXA_FS_READ_AT_MAX_BYTES) size = PXA_FS_READ_AT_MAX_BYTES;
+    do { n=write(e->fd,input,size); } while (n<0 && errno==EINTR);
+    if (n<0) return os_error();
+    *written=(size_t)n;
+    e->stage->written+=(size_t)n;
+    return PXA_STATUS_OK;
+}
+static pxa_status_t publish(void *context,void *resource,uint64_t expected) {
+    pxa_scoped_fs_t *fs=context; scoped_entry_t *e=resource;
+    pxa_status_t status=check_entry(fs,e);
+    if (status) return status;
+    staged_file_t *w=e->stage;
+    if (!w || e->fd<0 || !w->owned) return PXA_STATUS_BAD_STATE;
+    if (w->written!=expected) return PXA_STATUS_INVALID_ARGUMENT;
+    int fd=e->fd;
+    e->fd=-1;
+    if (close(fd)) return os_error();
+#ifdef ESP_PLATFORM
+    if (rename(w->temp_path,w->target)) return os_error();
+#else
+    const char *name=strrchr(e->relative,'/');
+    name=name?name+1:e->relative;
+#if defined(_WIN32)
+    if (pxa_win_rename_noreplace(w->parent,w->temp,w->parent,name)) return os_error();
+#elif defined(__linux__)
+    if (syscall(SYS_renameat2,w->parent,w->temp,w->parent,name,1u)) return os_error();
+#elif defined(__APPLE__)
+    if (renameatx_np(w->parent,w->temp,w->parent,name,RENAME_EXCL)) return os_error();
+#else
+    return PXA_STATUS_UNSUPPORTED;
+#endif
+#endif
+    w->owned=0;
+    return PXA_STATUS_OK;
+}
+
 static pxa_status_t open_at(void *context,void *directory,pxa_bytes_t path,
     uint32_t flags,void **resource,pxa_fs_entry_t *info,uint64_t *features) {
     pxa_scoped_fs_t *fs=context; scoped_entry_t *parent=directory,*e;
@@ -293,7 +423,7 @@ static pxa_status_t open_at(void *context,void *directory,pxa_bytes_t path,
     if (s!=PXA_STATUS_OK) return s;
     if (parent->kind!=PXA_FS_KIND_DIRECTORY ||
         !pxa_fs_scoped_path_is_valid(path)) return PXA_STATUS_INVALID_ARGUMENT;
-    if (flags!=PXA_FS_OPEN_READ && flags!=(PXA_FS_OPEN_READ|PXA_FS_OPEN_DIRECTORY))
+    if (flags!=PXA_FS_OPEN_STAGED && flags!=PXA_FS_OPEN_READ && flags!=(PXA_FS_OPEN_READ|PXA_FS_OPEN_DIRECTORY))
         return PXA_STATUS_DENIED;
     if (parent->grant_index!=UINT16_MAX && !(fs->config.grants[parent->grant_index].rights & PXA_FS_RIGHT_READ))
         return PXA_STATUS_DENIED;
@@ -306,6 +436,10 @@ static pxa_status_t open_at(void *context,void *directory,pxa_bytes_t path,
     }
     if (!location_allowed(fs,m,e->relative)) {close_entry(fs,e,0);return PXA_STATUS_DENIED;}
     e->kind=flags & PXA_FS_OPEN_DIRECTORY ? PXA_FS_KIND_DIRECTORY : PXA_FS_KIND_REGULAR;
+    if (flags==PXA_FS_OPEN_STAGED) {
+        memset(&st,0,sizeof(st));
+        s=begin_staged(fs,parent,m,e,path);
+    } else
 #if !defined(ESP_PLATFORM)
     if (!m->native_fat) {
         char relative[PXA_SCOPED_FS_PATH_BYTES];
@@ -322,7 +456,7 @@ static pxa_status_t open_at(void *context,void *directory,pxa_bytes_t path,
     e->grant_revision=parent->grant_revision;
     memset(info,0,sizeof(*info)); info->kind=e->kind;
     info->size=e->kind==PXA_FS_KIND_REGULAR ? (uint64_t)st.st_size : 0;
-    if(e->kind==PXA_FS_KIND_REGULAR) *features=PXA_FS_FILE_FEATURE_READ_AT;
+    if(e->kind==PXA_FS_KIND_REGULAR && !e->stage) *features=PXA_FS_FILE_FEATURE_READ_AT;
     *resource=e; return PXA_STATUS_OK;
 }
 static pxa_status_t read_file(void *context,void *resource,uint8_t *out,
@@ -330,6 +464,7 @@ static pxa_status_t read_file(void *context,void *resource,uint8_t *out,
     pxa_scoped_fs_t *fs=context; scoped_entry_t *e=resource; ssize_t n;
     pxa_status_t s=check_entry(fs,e); *size=0;
     if (s!=PXA_STATUS_OK) return s;
+    if (e->stage) return PXA_STATUS_DENIED;
     if (e->kind!=PXA_FS_KIND_REGULAR) return PXA_STATUS_INVALID_ARGUMENT;
     if (!capacity) return PXA_STATUS_INVALID_ARGUMENT;
     do { n=read(e->fd,out,capacity>PXA_FS_READ_AT_MAX_BYTES ? PXA_FS_READ_AT_MAX_BYTES : capacity); }
@@ -342,6 +477,7 @@ static pxa_status_t read_at_file(void *context,void *resource,uint64_t offset,
     pxa_scoped_fs_t *fs=context;scoped_entry_t *e=resource;struct stat st;ssize_t n;
     pxa_status_t s=check_entry(fs,e);*size=0;
     if(s!=PXA_STATUS_OK)return s;
+    if(e->stage)return PXA_STATUS_DENIED;
     if(e->kind!=PXA_FS_KIND_REGULAR || !out || !capacity ||
         capacity>PXA_FS_READ_AT_MAX_BYTES) return PXA_STATUS_INVALID_ARGUMENT;
     if(fstat(e->fd,&st)) return os_error();
@@ -357,6 +493,7 @@ static pxa_status_t seek_file(void *context,void *resource,int64_t offset,
     pxa_scoped_fs_t *fs=context; scoped_entry_t *e=resource; off_t n;
     pxa_status_t s=check_entry(fs,e);
     if (s!=PXA_STATUS_OK) return s;
+    if (e->stage) return PXA_STATUS_DENIED;
     if (e->kind!=PXA_FS_KIND_REGULAR || origin>2) return PXA_STATUS_INVALID_ARGUMENT;
     if ((int64_t)(off_t)offset!=offset) return PXA_STATUS_LIMIT_EXCEEDED;
     n=lseek(e->fd,(off_t)offset,origin==0?SEEK_SET:origin==1?SEEK_CUR:SEEK_END);
@@ -387,6 +524,10 @@ static pxa_status_t query_root(void *context,void *directory,pxa_fs_root_info_t 
     out->max_path_bytes=PXA_SCOPED_FS_PATH_BYTES-1;
     out->max_segment_bytes=PXA_SCOPED_FS_PATH_BYTES-1;
     out->capabilities=PXA_FS_FILE_FEATURE_READ_AT;
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__) || (defined(ESP_PLATFORM) && !defined(CONFIG_FATFS_VFS_RENAME_REPLACES_DESTINATION))
+    const uint32_t create_rights = PXA_FS_RIGHT_WRITE | PXA_FS_RIGHT_CREATE;
+    if ((out->rights & create_rights) == create_rights) out->capabilities |= PXA_FS_ROOT_CAP_STAGED_CREATE;
+#endif
     out->max_read_at_bytes=PXA_FS_READ_AT_MAX_BYTES;
     if (pxa_volume_get(fs->config.volumes,e->epoch,&v)==PXA_STATUS_OK) {
         out->volume_id=v.id;
@@ -496,6 +637,9 @@ GUARDED_OPERATION(query_root,(void *context,void *directory,pxa_fs_root_info_t *
     (context,directory,info))
 GUARDED_OPERATION(read_file,(void *context,void *resource,uint8_t *output,
     size_t capacity,size_t *size),(context,resource,output,capacity,size))
+GUARDED_OPERATION(write_file,(void *context,void *resource,const uint8_t *input,size_t size,size_t *written),
+    (context,resource,input,size,written))
+GUARDED_OPERATION(publish,(void *context,void *resource,uint64_t expected),(context,resource,expected))
 GUARDED_OPERATION(read_at_file,(void *context,void *resource,uint64_t offset,
     uint8_t *output,size_t capacity,size_t *size),(context,resource,offset,output,capacity,size))
 GUARDED_OPERATION(seek_file,(void *context,void *resource,int64_t offset,
@@ -549,6 +693,7 @@ pxa_status_t pxa_scoped_fs_init(void *workspace,size_t bytes,
     b->struct_size=sizeof(*b); b->context=fs;
     b->files.struct_size=sizeof(b->files); b->files.context=fs;
     b->files.read=guarded_read_file; b->files.seek=guarded_seek_file;
+    b->files.write=guarded_write_file; b->publish=guarded_publish;
     b->files.read_directory=guarded_read_directory; b->files.close=guarded_close_entry;
     b->open_root=guarded_open_root; b->open_at=guarded_open_at;
     b->stat_at=guarded_stat_at; b->query_root=guarded_query_root;

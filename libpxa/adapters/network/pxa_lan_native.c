@@ -94,12 +94,28 @@ typedef struct lan_context {
   uint32_t interface_address, interface_mask, random_state;
   uint64_t next_interface_check;
   uint8_t *packet;
-#ifndef ESP_PLATFORM
+#ifdef ESP_PLATFORM
+  TaskHandle_t worker;
+#else
+  pthread_cond_t wake;
+  unsigned wake_pending;
   pthread_t worker;
   int worker_valid;
 #endif
 } lan_context;
 static int start_worker(lan_context *);
+/* Called with the worker mutex held. Coalesce application I/O bursts. */
+static void wake_worker(lan_context *c) {
+  if (!c->running) return;
+#ifdef ESP_PLATFORM
+  xTaskNotifyGive(c->worker);
+#else
+  if (!c->wake_pending) {
+    c->wake_pending = 1;
+    pthread_cond_signal(&c->wake);
+  }
+#endif
+}
 static uint32_t next_random(lan_context *c) {
   uint32_t x = c->random_state;
   x ^= x << 13;
@@ -519,7 +535,7 @@ static void worker(void *p) {
     UNLOCK(c);
     if (changed)
       c->config.notify(c->config.context);
-    vTaskDelay(pdMS_TO_TICKS(10));
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
   }
   vTaskDelete(NULL);
 }
@@ -542,8 +558,19 @@ static void *worker(void *p) {
     UNLOCK(c);
     if (changed)
       c->config.notify(c->config.context);
-    struct timespec delay = {0, 10000000};
-    nanosleep(&delay, NULL);
+    LOCK(c);
+    if (!c->wake_pending && !c->stopping) {
+      struct timespec deadline;
+      clock_gettime(CLOCK_REALTIME, &deadline);
+      deadline.tv_nsec += 10000000;
+      if (deadline.tv_nsec >= 1000000000) {
+        deadline.tv_nsec -= 1000000000;
+        ++deadline.tv_sec;
+      }
+      pthread_cond_timedwait(&c->wake, &c->mutex, &deadline);
+    }
+    c->wake_pending = 0;
+    UNLOCK(c);
   }
   return NULL;
 }
@@ -559,7 +586,7 @@ static int start_worker(lan_context *c) {
 #endif
   c->running = 1;
 #ifdef ESP_PLATFORM
-  if (xTaskCreate(worker, "pxa_lan", 6144, c, 4, NULL) != pdPASS) {
+  if (xTaskCreate(worker, "pxa_lan", 6144, c, 4, &c->worker) != pdPASS) {
     c->running = 0;
     return 0;
   }
@@ -645,7 +672,10 @@ static int32_t local_io(void *context, void *object, uint32_t op, uint8_t *data,
     goto out;
   }
   if (o->kind == PXA_LAN_STREAM) {
+    int stalled = (op == PXA_IO_READ && !pxa_http_ring_writable(&o->stream.receive)) ||
+                  (op == PXA_IO_WRITE && !pxa_http_ring_readable(&o->stream.send));
     result = pxa_socket_stream_io(&o->stream, op, data, size);
+    if (stalled && result > 0) wake_worker(c);
     goto out;
   }
   if (o->error) {
@@ -1359,6 +1389,13 @@ int pxa_lan_native_create(const pxa_lan_native_config_t *config,
     return 0;
   }
 #endif
+#ifndef ESP_PLATFORM
+  if (pthread_cond_init(&c->wake, NULL)) {
+    pthread_mutex_destroy(&c->mutex);
+    free(c);
+    return 0;
+  }
+#endif
   *backend = (pxa_lan_backend_t){
       sizeof(*backend),
       PXA_NET_FEATURE_LISTEN | PXA_NET_FEATURE_DATAGRAM |
@@ -1379,6 +1416,7 @@ void pxa_lan_native_destroy(pxa_lan_backend_t *backend) {
   lan_context *c = backend->context;
   LOCK(c);
   c->stopping = 1;
+  wake_worker(c);
   UNLOCK(c);
 #ifdef ESP_PLATFORM
   for (;;) {
@@ -1405,6 +1443,7 @@ void pxa_lan_native_destroy(pxa_lan_backend_t *backend) {
 #ifdef ESP_PLATFORM
   vSemaphoreDelete(c->mutex);
 #else
+  pthread_cond_destroy(&c->wake);
   pthread_mutex_destroy(&c->mutex);
 #endif
   free(c->cache);

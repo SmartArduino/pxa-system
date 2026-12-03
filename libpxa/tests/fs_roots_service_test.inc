@@ -20,11 +20,12 @@ static pxa_status_t roots_test_save(void *c,pxa_bytes_t identity,pxa_bytes_t nam
 static pxa_status_t roots_test_open(void *c,uint8_t kind,const uint8_t id[16],void **p,uint32_t *rights) {
     roots_test_t *r=c;
     if((kind!=4 || id[0]!=7) && kind!=PXA_FS_ROOT_APP_MEDIA) return PXA_STATUS_DENIED;
-    ++r->opens; *p=&r->directory; *rights=3; return 0;
+    ++r->opens; *p=&r->directory; *rights=kind==PXA_FS_ROOT_GRANT?15:3; return 0;
 }
 static pxa_status_t roots_test_at(void *c,void *d,pxa_bytes_t path,uint32_t flags,
     void **p,pxa_fs_entry_t *info,uint64_t *features) {
     roots_test_t *r=c; assert(d==&r->directory && path.size);
+    assert(flags != PXA_FS_OPEN_STAGED); /* narrowed authority is checked by the service */
     if(flags!=1) return PXA_STATUS_DENIED;
     ++r->opens; *p=&r->file; info->kind=1; info->size=123; *features=0; return 0;
 }
@@ -141,7 +142,12 @@ static void test_fs_scoped_service(void) {
     assert(!pxa_writer_message(&writer,5,17,3,p,8));
     dispatch_control_completion(test.runtime,c,command,writer.size,event_bytes,sizeof(event_bytes),&event);
     assert(event.payload.size==76 && pxa_read_u64(event.payload.data+20)==19);
-    pxa_write_u32(p+8,1);pxa_write_u16(p+12,1);p[14]='x';
+    pxa_write_u32(p+8,PXA_FS_OPEN_STAGED);pxa_write_u16(p+12,1);p[14]='x';
+    pxa_writer_init(&writer,command,sizeof(command));
+    assert(!pxa_writer_message(&writer,5,PXA_FS_OPEN_AT,155,p,15));
+    dispatch_control_completion(test.runtime,c,command,writer.size,event_bytes,sizeof(event_bytes),&event);
+    assert(event.payload.size==4 && (int32_t)pxa_read_u32(event.payload.data)==PXA_STATUS_DENIED);
+    pxa_write_u32(p+8,1);
     pxa_writer_init(&writer,command,sizeof(command));assert(!pxa_writer_message(&writer,5,11,4,p,15));
     dispatch_control_completion(test.runtime,c,command,writer.size,event_bytes,sizeof(event_bytes),&event);
     assert(event.payload.size==32 && !pxa_read_u32(event.payload.data));

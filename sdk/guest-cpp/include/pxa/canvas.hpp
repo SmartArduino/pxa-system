@@ -224,9 +224,18 @@ public:
     template<std::size_t Capacity>
     Result<void> present(CanvasCommands<Capacity>& commands,
                          std::span<const CanvasRegion> dirty = {}) noexcept {
+        return present(std::span<CanvasCommands<Capacity>>(&commands,1),dirty);
+    }
+    // Several complete WRITE packets can share one retained frame and PRESENT.
+    template<std::size_t Capacity>
+    Result<void> present(std::span<CanvasCommands<Capacity>> batches,
+                         std::span<const CanvasRegion> dirty = {}) noexcept {
         if (!mounted() || !transport_) return std::unexpected(Error::bad_state);
-        if (commands.error_) return std::unexpected(*commands.error_);
-        if (commands.clip_depth_ || dirty.size() > 4)
+        for(auto& commands:batches) {
+            if(commands.error_) return std::unexpected(*commands.error_);
+            if(commands.clip_depth_) return std::unexpected(Error::invalid_argument);
+        }
+        if (dirty.size() > 4)
             return std::unexpected(Error::invalid_argument);
         for (const auto& region : dirty)
             if (region.width <= 0 || region.height <= 0)
@@ -239,7 +248,8 @@ public:
         wire::put32(begin.data() + 8, frame);
         auto result = transport_->send(3, 7, 0, begin);
         if (!result) return result;
-        if (commands.bytes_used()) {
+        for(auto& commands:batches) {
+            if(!commands.bytes_used())continue;
             auto* prefix = commands.packet_.data();
             wire::put32(prefix, 1); wire::put32(prefix + 4, node_);
             wire::put32(prefix + 8, frame);

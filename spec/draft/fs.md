@@ -124,7 +124,7 @@ no-follow traversal and refuses non-regular or hard-linked files.
 
 Every read/open/seek checks the original mount epoch, grant revision and rights.
 Duplicate volume identities are ambiguous and inaccessible. Remounting cannot
-revive an old handle. The ESP adapter reports read-only roots and supports
+revive an old handle. The ESP adapter supports user-selected writable roots and read-only app media. Both support
 FILE READ, FS SEEK and optional READ_AT. It does not promise hotplug. No SD
 installation guarantee follows from data-read support.
 
@@ -161,6 +161,22 @@ The Guest never sees a Host path, descriptor or filesystem implementation.
 All names are relative to the App private root and identify bytes, not a
 platform-normalized display name. The Host must not apply Unicode case folding
 or normalization.
+
+### Staged file creation in a selected directory
+
+A read-write user-directory grant can request READ, ENUMERATE, WRITE and CREATE
+(15). QUERY_ROOT capability bit 1 advertises exclusive staged creation on that
+directory. Reopening a grant through a read permission restricts the returned
+directory and descendants to the intersection of the grant and permission.
+OPEN_AT with the standalone staged-create flag (128) accepts one UTF-8 child
+name. Open the parent directory first for nested destinations. The returned
+FILE accepts sequential WRITE calls. File I/O operation 18 takes the expected
+length as one little-endian u64 and returns zero after publishing the complete
+file. Closing an unpublished handle discards its temporary data on an available
+volume. An occupied destination returns BUSY, including a concurrent create at
+publication. Applications must check write counts and publication status.
+The size limit is set by the destination filesystem. The fixed app media root
+and private atomic-write API have their own rights and limits.
 
 ## Paths
 

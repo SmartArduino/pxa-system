@@ -4007,6 +4007,7 @@ static int run_product_simulator(const options_t *input,
     stage = "app media FS service";
     if (!desktop_media_init(&media_root, options.state_root != NULL
             ? options.state_root : default_state_root, manifest,host.locale)) goto done;
+    fs_config.permissions = host.permissions;
     fs_config.roots = &media_root.api;
     fs_service_workspace = malloc(pxa_fs_service_workspace_size(&fs_config));
     if (fs_service_workspace == NULL ||

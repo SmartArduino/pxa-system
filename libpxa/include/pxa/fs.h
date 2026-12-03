@@ -92,6 +92,7 @@ typedef struct {
 #define PXA_FS_OPEN_TRUNCATE UINT32_C(16)
 #define PXA_FS_OPEN_APPEND UINT32_C(32)
 #define PXA_FS_OPEN_DIRECTORY UINT32_C(64)
+#define PXA_FS_OPEN_STAGED UINT32_C(128) /* OPEN_AT only, create without replacement */
 
 #define PXA_FS_KIND_REGULAR UINT8_C(1)
 #define PXA_FS_KIND_DIRECTORY UINT8_C(2)
@@ -104,6 +105,8 @@ typedef struct {
 #define PXA_FS_IO_WRITE UINT32_C(2)
 #define PXA_FS_IO_READ_AT UINT32_C(16)
 #define PXA_FS_IO_CANCEL_READ_AT UINT32_C(17)
+#define PXA_FS_IO_PUBLISH UINT32_C(18)
+#define PXA_FS_ROOT_CAP_STAGED_CREATE UINT64_C(2)
 #define PXA_FS_FILE_FEATURE_READ_AT UINT64_C(1)
 #define PXA_FS_READ_AT_HEADER_BYTES 24u
 #define PXA_FS_READ_AT_MAX_BYTES 32768u
@@ -200,6 +203,8 @@ typedef struct {
     pxa_status_t (*request_import)(void *,pxa_component_t,pxa_request_token_t,
         uint32_t flags,pxa_bytes_t extensions,pxa_bytes_t purpose);
     void (*cancel_import)(void *,pxa_component_t,pxa_request_token_t);
+    /* Uses files.context. Closing an unpublished FILE aborts it. */
+    pxa_status_t (*publish)(void *,void *file,uint64_t expected_bytes);
 } pxa_fs_roots_backend_t;
 
 typedef pxa_status_t (*pxa_fs_authorize_fn)(

@@ -5,7 +5,8 @@
 extern "C" {
 #endif
 
-/* Read-only data roots. Native mode requires link-free filesystems; the Host
+/* Scoped data roots with opt-in staged file creation. Native mode requires
+ * link-free filesystems. The Host
  * must register all nested mounts. POSIX mode walks directory descriptors. */
 /* Host root plus the Guest's separately bounded relative path. Immutable
  * publisher/app/digest roots must not reduce the usable Guest path length. */

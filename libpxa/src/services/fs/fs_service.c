@@ -50,7 +50,7 @@ struct pxa_fs_resource_slot {
     uint8_t occupied;
     uint64_t retired_read_cookie;
     pxa_fs_entry_t pending_entry;
-    uint8_t directory_pending, directory_end;
+    uint8_t directory_pending, directory_end, scoped_rights, scoped_flags;
 };
 
 typedef struct {
@@ -318,6 +318,7 @@ static pxa_fs_resource_slot_t *allocate_resource(pxa_fs_service_t *service) {
     slot->backend_resource = NULL;
     slot->backend = &service->backend;
     slot->retired_read_cookie = 0;
+    slot->scoped_rights = slot->scoped_flags = 0;
     slot->directory_pending = slot->directory_end = 0;
     slot->authority = 0;
     slot->kind = 0;
@@ -418,6 +419,22 @@ static int32_t file_io_sync(void *context, uint32_t operation, uint8_t *data,
     if (slot == NULL || slot->magic != PXA_FS_SLOT_MAGIC || !slot->occupied ||
         slot->kind != PXA_FS_KIND_REGULAR) {
         return PXA_STATUS_NOT_FOUND;
+    }
+    const pxa_fs_roots_backend_t *roots = slot->service->roots;
+    if (roots && slot->backend == &roots->files) {
+        if ((operation == PXA_FS_IO_READ || operation == PXA_FS_IO_READ_AT) &&
+            !(slot->scoped_flags & PXA_FS_OPEN_READ)) return PXA_STATUS_DENIED;
+        if (operation == PXA_FS_IO_WRITE &&
+            !(slot->scoped_flags & (PXA_FS_OPEN_WRITE | PXA_FS_OPEN_STAGED))) return PXA_STATUS_DENIED;
+        if (operation == PXA_FS_IO_PUBLISH && slot->scoped_flags != PXA_FS_OPEN_STAGED)
+            return PXA_STATUS_DENIED;
+    }
+    if(operation==PXA_FS_IO_PUBLISH) {
+        if (!roots || slot->backend!=&roots->files ||
+            roots->struct_size<offsetof(pxa_fs_roots_backend_t,publish)+sizeof(roots->publish) ||
+            !roots->publish) return PXA_STATUS_UNSUPPORTED;
+        if (size!=8 || !data) return PXA_STATUS_INVALID_ARGUMENT;
+        return roots->publish(slot->backend->context,slot->backend_resource,pxa_read_u64(data));
     }
     if(operation==PXA_FS_IO_READ_AT || operation==PXA_FS_IO_CANCEL_READ_AT)
         return file_read_at(slot,operation,data,size);
@@ -681,6 +698,8 @@ static pxa_status_t directory_control(pxa_fs_service_t *service,
     status=authorize_request(service,component,&authority);
     if (status==PXA_STATUS_OK) status=directory_slot(service,component,wire_profile,message,&slot);
     pxa_status_t checked;
+    if (status == PXA_STATUS_OK && service->roots && slot->backend == &service->roots->files &&
+        !(slot->scoped_rights & PXA_FS_RIGHT_ENUMERATE)) status = PXA_STATUS_DENIED;
     if (status==PXA_STATUS_OK && slot->directory_pending && service->roots &&
         slot->backend==&service->roots->files) {
         /* A retained name must not bypass a grant revision or mount change
@@ -783,6 +802,7 @@ pxa_status_t pxa_fs_publish_view_file(pxa_fs_service_t *s, pxa_component_t c,
     slot->kind = PXA_FS_KIND_REGULAR;
     slot->backend = &s->roots->files;
     slot->backend_resource = resource;
+    slot->scoped_flags = PXA_FS_OPEN_READ;
     return publish_scoped(slot, c, 0, handle);
 }
 
@@ -802,7 +822,7 @@ static pxa_status_t directory_permission(pxa_fs_service_t *s, pxa_component_t c,
 
 static pxa_status_t open_scoped_root(pxa_fs_service_t *s, pxa_component_t c,
     uint8_t kind, const uint8_t id[16], pxa_authority_t authority,
-    uint32_t allowed, uint8_t *result, uint64_t *handle) {
+    uint32_t allowed, int reopen, uint8_t *result, uint64_t *handle) {
     uint32_t rights = 0;
     pxa_status_t status;
     pxa_fs_resource_slot_t *slot = allocate_resource(s);
@@ -811,6 +831,8 @@ static pxa_status_t open_scoped_root(pxa_fs_service_t *s, pxa_component_t c,
     status = pxa_status_normalize(s->roots->open_root(s->roots->context,
         kind, id, &slot->backend_resource, &rights));
     if (status != PXA_STATUS_OK) { release_resource(slot); return status; }
+    if (reopen && kind==PXA_FS_ROOT_GRANT) rights &= allowed;
+    slot->scoped_rights=(uint8_t)rights;
     if (!slot->backend_resource || !rights || (rights & ~allowed)) {
         close_resource(slot); return PXA_STATUS_DENIED;
     }
@@ -924,7 +946,7 @@ pxa_status_t pxa_fs_access_complete(pxa_fs_service_t *s, pxa_component_t c,
     complete = pxa_request_commit(s->runtime,c,token);
     if (complete != PXA_STATUS_OK) return complete;
     if (status == PXA_STATUS_OK) {
-        status = open_scoped_root(s,c,PXA_FS_ROOT_GRANT,id,authority,rights,
+        status = open_scoped_root(s,c,PXA_FS_ROOT_GRANT,id,authority,rights,0,
             result,&handle);
         if (status == PXA_STATUS_OK) {
             if(persistent) memcpy(result+12,id,16);
@@ -1004,7 +1026,7 @@ static pxa_status_t scoped_control(pxa_fs_service_t *s, pxa_component_t c,
     if (status == PXA_STATUS_OK)
         status = pxa_request_commit(s->runtime,c,m->request_token);
     if (status == PXA_STATUS_OK && m->opcode == PXA_FS_OPEN_ROOT) {
-        status = open_scoped_root(s,c,p[0],p+12,authority,allowed,result,&handle);
+        status = open_scoped_root(s,c,p[0],p+12,authority,allowed,1,result,&handle);
         length = 12;
     } else if (status == PXA_STATUS_OK && m->opcode == PXA_FS_QUERY_ROOT) {
         pxa_fs_root_info_t info;
@@ -1014,6 +1036,10 @@ static pxa_status_t scoped_control(pxa_fs_service_t *s, pxa_component_t c,
             status = pxa_status_normalize(s->roots->query_root(s->roots->context,
                 parent->backend_resource,&info));
             if (status == PXA_STATUS_OK) {
+                info.rights &= parent->scoped_rights;
+                const uint32_t create_rights = PXA_FS_RIGHT_WRITE | PXA_FS_RIGHT_CREATE;
+                if ((info.rights & create_rights) != create_rights)
+                    info.capabilities &= ~(uint64_t)PXA_FS_ROOT_CAP_STAGED_CREATE;
                 memcpy(result,info.volume_id.bytes,16);
                 pxa_write_u64(result+16,info.mount_epoch);
                 pxa_write_u32(result+24,info.rights);
@@ -1049,9 +1075,16 @@ static pxa_status_t scoped_control(pxa_fs_service_t *s, pxa_component_t c,
             } else {
                 uint64_t features = 0; uint32_t flags = pxa_read_u32(p+8);
                 pxa_fs_resource_slot_t *slot;
-                if (!open_flags_valid(flags)) status = PXA_STATUS_INVALID_ARGUMENT;
+                uint32_t needed = 0;
+                if (flags & PXA_FS_OPEN_READ) needed |= PXA_FS_RIGHT_READ;
+                if (flags & (PXA_FS_OPEN_WRITE | PXA_FS_OPEN_STAGED)) needed |= PXA_FS_RIGHT_WRITE;
+                if (flags & (PXA_FS_OPEN_CREATE | PXA_FS_OPEN_STAGED)) needed |= PXA_FS_RIGHT_CREATE;
+                if (flags!=PXA_FS_OPEN_STAGED && !open_flags_valid(flags)) status = PXA_STATUS_INVALID_ARGUMENT;
+                else if ((parent->scoped_rights & needed) != needed) status = PXA_STATUS_DENIED;
                 else if (!(slot=allocate_resource(s))) status = PXA_STATUS_RESOURCE_LIMIT;
                 else {
+                    slot->scoped_rights = parent->scoped_rights;
+                    slot->scoped_flags = (uint8_t)flags;
                     slot->backend = &s->roots->files;
                     status = pxa_status_normalize(s->roots->open_at(s->roots->context,
                         parent->backend_resource,path,flags,&slot->backend_resource,

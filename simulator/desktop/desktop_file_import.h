@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Included after desktop_media_root_t. All calls belong to the LVGL/runtime
  * owner thread, including Core's native-cooperate pump. */
+#include <unistd.h>
 #ifndef _WIN32
 #include <mntent.h>
 #endif
@@ -20,7 +21,8 @@ typedef struct desktop_file_import {
     void *source_memory,*volumes_memory;
     pxa_component_t component;
     pxa_request_token_t token;
-    uint8_t started;
+    uint8_t started,persistent;
+    uint32_t rights;
 } desktop_file_import_t;
 static void desktop_media_import_theme(desktop_media_root_t *r,const pxa_lvgl_ui_theme_t *t,
     const pxsys_theme_snapshot_t *system_theme,const char *locale) {
@@ -76,6 +78,86 @@ static void desktop_media_cancel_import(void *context,pxa_component_t component,
     desktop_media_root_t *r=context;
     if(r->import && r->import->component==component && r->import->token==token)desktop_media_import_cleanup(r);
 }
+/* User-directory grants stay inside the simulator's per-app media volume.
+ * A saved grant is Host state, outside the directory exposed to the Guest. */
+static pxa_status_t desktop_grant_path(desktop_media_root_t *r,const char *relative,
+                                       uint32_t rights,int persistent,int saving,uint8_t id[16]) {
+    size_t index=(rights==15?2:1)+(persistent?0:2);
+    pxa_scoped_fs_grant_t *g=&r->grants[index];
+    char *sidecar=malloc(strlen(r->path)+16);
+    if(!sidecar)return PXA_STATUS_RESOURCE_LIMIT;
+    sprintf(sidecar,"%s.dir-%u",r->path,(unsigned)rights);
+    char path[PXA_SCOPED_FS_PATH_BYTES]={0};
+    pxa_status_t status=PXA_STATUS_OK;
+    if(!relative) {
+        FILE *f=fopen(sidecar,"rb");
+        if(!f){free(sidecar);return PXA_STATUS_NOT_FOUND;}
+        size_t n=fread(path,1,sizeof(path),f);
+        if(n==sizeof(path) || memchr(path,0,n) || ferror(f))status=PXA_STATUS_INVALID_ARGUMENT;
+        fclose(f);relative=path;
+    }
+    if(strlen(relative)>=sizeof(path))status=PXA_STATUS_LIMIT_EXCEEDED;
+    pxa_scoped_fs_grant_t candidate={0};
+    if(!status) {
+        candidate.active=1;candidate.rights=rights;candidate.volume_id=r->grants[0].volume_id;
+        candidate.revision=g->revision+1;
+        strcpy(candidate.relative_path,relative);
+        uint8_t digest[32];
+        status=pxa_openssl_sha256((const uint8_t*)relative,strlen(relative),digest);
+        memcpy(candidate.id,digest,16);candidate.id[0]=(uint8_t)index;
+        if(!status)status=pxa_scoped_fs_validate_grant(r->fs,&candidate);
+    }
+    if(!status && persistent && saving && (!g->active || strcmp(g->relative_path,relative))) {
+        size_t n=strlen(relative);
+        char *temp=malloc(strlen(sidecar)+32);
+        if(!temp)status=PXA_STATUS_RESOURCE_LIMIT;
+        else {
+            sprintf(temp,"%s.tmp-%lu",sidecar,(unsigned long)getpid());
+            FILE *f=fopen(temp,"wb");
+            if(!f)status=PXA_STATUS_IO_ERROR;
+            else {
+                if(fwrite(relative,1,n,f)!=n)status=PXA_STATUS_IO_ERROR;
+                if(fclose(f))status=PXA_STATUS_IO_ERROR;
+                if(!status && rename(temp,sidecar))status=PXA_STATUS_IO_ERROR;
+                if(status)unlink(temp);
+            }
+            free(temp);
+        }
+    }
+    if(!status) {
+        if(!g->active || strcmp(g->relative_path,relative)) *g=candidate;
+        memcpy(id,g->id,16);
+    }
+    free(sidecar);return status;
+}
+static pxa_status_t desktop_dir_browse(void *ctx,uint64_t epoch,const char *path,const char *filter,
+    size_t skip,pxa_file_picker_entry_t *rows,size_t cap,size_t *count,uint8_t *more) {
+    desktop_media_root_t *r=ctx;(void)filter;
+    if(!epoch) {
+        *more=0;*count=0;
+        if(skip || !cap)return PXA_STATUS_OK;
+        rows[0].name=strdup("SD");if(!rows[0].name)return PXA_STATUS_RESOURCE_LIMIT;
+        rows[0].epoch=r->mount.mount_epoch;rows[0].kind=PXA_FS_KIND_DIRECTORY;*count=1;
+        return PXA_STATUS_OK;
+    }
+    return pxa_file_browser_page(r->fs,&r->base.files,epoch,path,NULL,skip,cap,count,more,desktop_import_emit,rows);
+}
+static pxa_status_t desktop_media_access(void *ctx,pxa_component_t c,pxa_request_token_t t,
+    pxa_bytes_t purpose,uint32_t rights,uint8_t persistent) {
+    desktop_media_root_t *r=ctx;
+    if(r->import)return PXA_STATUS_BUSY;
+    if(rights!=3 && rights!=15)return PXA_STATUS_UNSUPPORTED;
+    desktop_file_import_t *f=calloc(1,sizeof(*f));if(!f)return PXA_STATUS_RESOURCE_LIMIT;
+    r->import=f;f->component=c;f->token=t;f->rights=rights;f->persistent=persistent;
+    char reason[257];memcpy(reason,purpose.data,purpose.size);reason[purpose.size]=0;
+    pxa_lvgl_file_picker_config_t picker=r->picker_config;
+    picker.mode=PXA_FILE_PICKER_DIRECTORY;picker.context=r;picker.browse=desktop_dir_browse;
+    picker.app_name=r->app_name;picker.purpose=reason;picker.extensions="";
+    f->picker=pxa_lvgl_file_picker_create(&picker);
+    if(!f->picker){desktop_media_import_cleanup(r);return PXA_STATUS_RESOURCE_LIMIT;}
+    r->import_input_release=1;return PXA_STATUS_OK;
+}
+
 static pxa_status_t desktop_import_mount(desktop_file_import_t *f,pxa_volume_registry_t *volumes,const char *path) {
     if(!path)return PXA_STATUS_OK;
     char *real=realpath(path,NULL);struct stat info;
@@ -194,6 +276,16 @@ static void desktop_media_import_poll(desktop_media_root_t *r) {
     if(r->service)pxa_fs_service_poll(r->service);
     desktop_file_import_t *f=r->import;if(!f)return;
     unsigned state=pxa_lvgl_file_picker_state(f->picker);if(!state)return;
+    if(f->rights) {
+        uint8_t id[16];size_t count=0;
+        const pxa_file_choice_t *choice=pxa_lvgl_file_picker_selection(f->picker,&count);
+        pxa_status_t status=state!=1 || count!=1 ? PXA_STATUS_CANCELLED :
+            desktop_grant_path(r,choice->path,f->rights,f->persistent,1,id);
+        pxa_component_t c=f->component;pxa_request_token_t t=f->token;
+        desktop_media_import_cleanup(r);
+        (void)pxa_fs_access_complete(r->service,c,t,status,status?NULL:id);
+        return;
+    }
     pxa_status_t status=state==2?PXA_STATUS_CANCELLED:f->started?PXA_STATUS_OK:desktop_import_start(r);
     if(!status)status=pxa_file_import_step(&f->job,4);
     if(status==PXA_STATUS_WOULD_BLOCK) {pxa_lvgl_file_picker_progress(f->picker,f->job.index,f->job.count,f->job.total_copied);return;}

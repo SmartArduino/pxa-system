@@ -14,7 +14,7 @@ namespace pxa {
 
 enum class OpenMode : std::uint32_t {
     read = 1, write = 2, create = 4, exclusive = 8,
-    truncate = 16, append = 32, directory = 64
+    truncate = 16, append = 32, directory = 64, staged_create = 128
 };
 constexpr OpenMode operator|(OpenMode a, OpenMode b) noexcept {
     return static_cast<OpenMode>(static_cast<std::uint32_t>(a) |
@@ -209,6 +209,15 @@ public:
         if(*result)return std::unexpected(Error::protocol_error);
         return {};
     }
+    Result<void> publish(std::uint64_t expected_bytes) noexcept {
+        if(!resource_ || directory_)return std::unexpected(Error::bad_state);
+        std::array<std::byte,8> size{};
+        wire::put64(size.data(),expected_bytes);
+        auto result=transport_->io(handle(),18,size);
+        if(!result)return std::unexpected(result.error());
+        if(*result)return std::unexpected(Error::protocol_error);
+        return {};
+    }
     Result<std::uint32_t> write(std::span<const std::byte> buffer) noexcept {
         return transfer(2, {const_cast<std::byte*>(buffer.data()), buffer.size()});
     }
@@ -252,6 +261,7 @@ struct RootInfo {
     std::uint32_t rights=0,max_read_at_bytes=0;
     std::uint16_t max_path_bytes=0,max_segment_bytes=0,space_known=0;
     std::uint8_t naming=0,state=0;
+    bool supports_staged_create() const noexcept { return (capabilities & 2u) != 0; }
 };
 class Directory {
 public:
@@ -261,7 +271,7 @@ public:
     Result<void> close() noexcept { return file_.close(); }
     Task<File> open(std::string_view path,OpenMode mode=OpenMode::read) const {
         if(!file_ || path.empty() || path.find('\0')!=path.npos ||
-            !fs_detail::valid_mode(mode)) return Task<File>::failed(Error::invalid_argument);
+            (mode!=OpenMode::staged_create && !fs_detail::valid_mode(mode))) return Task<File>::failed(Error::invalid_argument);
         if(path.size()>1024) return Task<File>::failed(Error::limit_exceeded);
         fs_detail::OwnedPayload payload{std::unique_ptr<std::byte[]>(
             new (std::nothrow) std::byte[14+path.size()]),14+path.size()};
@@ -283,7 +293,7 @@ public:
     // slot. Keep packet unchanged and alive through completion/cancellation.
     Task<File> open(std::string_view path,OpenMode mode,std::span<std::byte> packet) const {
         if(!file_ || path.empty() || path.size()>1024 || path.find('\0')!=path.npos ||
-            !fs_detail::valid_mode(mode) || packet.size()<14+path.size())
+            (mode!=OpenMode::staged_create && !fs_detail::valid_mode(mode)) || packet.size()<14+path.size())
             return Task<File>::failed(Error::invalid_argument);
         wire::put64(packet.data(),handle());
         wire::put32(packet.data()+8,static_cast<std::uint32_t>(mode));

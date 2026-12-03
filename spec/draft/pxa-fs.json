@@ -193,6 +193,10 @@
     {
       "name": "directory",
       "value": 64
+    },
+    {
+      "name": "staged-create",
+      "value": 128
     }
   ],
   "record_tags": [
@@ -306,7 +310,7 @@
     "fields": "volume-id:16|mount-epoch:u64|rights:u32|capabilities:u64|max-path:u16|max-segment:u16|max-read-at:u32|naming:u8|state:u8|space-known:u16|total:u64|free:u64|quota:u64",
     "space_known": "bit0 total, bit1 free, bit2 quota; zero means unknown",
     "naming": "1 byte-exact; 2 native case-insensitive",
-    "capabilities": "bit 0 READ_AT; max-read-at is 4096 only for positional-read providers"
+    "capabilities": "bit 0 READ_AT; bit 1 STAGED_CREATE; max-read-at is 4096 only for positional-read providers"
   },
   "roots_rules": [
     "Core 2 only; old operations 1..8 unchanged",
@@ -338,6 +342,7 @@
       "return": "0; idempotently retire cookies up to this value; reject zero",
       "inflight": "current synchronous profile has no pending operation"
     },
+    "publish": {"operation": 18, "fields": "expected-bytes:u64", "return": "0 on exclusive publication; valid only for an OPEN_AT staged-create FILE"},
     "file_features": {
       "read-at": 0
     }

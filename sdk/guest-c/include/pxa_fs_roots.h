@@ -73,6 +73,14 @@ static inline int pxa_fs_parse_import(const pxa_event_t *event,uint64_t token,px
 #define PXA_FS_ROOT_APP_MEDIA 5u
 #define PXA_FS_RIGHT_READ 1u
 #define PXA_FS_RIGHT_ENUMERATE 2u
+#define PXA_FS_OPEN_STAGED 128u
+#define PXA_FS_IO_PUBLISH 18u
+#define PXA_FS_ROOT_CAP_STAGED_CREATE 2u
+static inline int32_t pxa_fs_publish(uint64_t file,uint64_t expected_bytes) {
+    uint8_t size[8];
+    pxa_store_u64(size,expected_bytes);
+    return pxa_io(file,PXA_FS_IO_PUBLISH,size,sizeof(size));
+}
 #define PXA_FS_RIGHT_WRITE 4u
 #define PXA_FS_RIGHT_CREATE 8u
 #define PXA_FS_RIGHT_REMOVE 16u
@@ -144,7 +152,7 @@ static inline int32_t pxa_fs_request_open_at(uint64_t token,uint64_t directory,
     const char *path,size_t length,uint32_t flags) {
     uint8_t p[14+PXA_FS_SCOPED_MAX_PATH];
     if(!token || !(directory>>32) || !path || !length || length>PXA_FS_SCOPED_MAX_PATH ||
-        !pxa_fs_flags_valid(flags)) return -1;
+        (flags!=PXA_FS_OPEN_STAGED && !pxa_fs_flags_valid(flags))) return -1;
     for(size_t i=0;i<length;++i) { if(!path[i]) return -1; p[14+i]=(uint8_t)path[i]; }
     pxa_store_u64(p,directory); pxa_store_u32(p+8,flags); pxa_store_u16(p+12,(uint16_t)length);
     return pxa_control_call(PXA_FS_SERVICE,PXA_FS_OPEN_AT,token,p,(uint32_t)(14+length));
