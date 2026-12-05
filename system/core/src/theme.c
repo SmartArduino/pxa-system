@@ -76,7 +76,7 @@ static const palette_colors_t palettes[2][PXSYS_THEME_PALETTE_COUNT] = {
         {0xff36693e, 0xffffffff, 0xffb7f1ba, 0xff1d5128,
          0xff516351, 0xffffffff, 0xffd4e8d1, 0xff3a4b3a,
          0xff39656c, 0xffffffff, 0xffbdeaf3, 0xff1f4d54, 0xff9cd49f},
-        {0xffb5007b, 0xffffffff, 0xffffd8e7, 0xff8a005d,
+        {0xff963461, 0xffffffff, 0xfff5dce7, 0xff702647,
          0xff7f525d, 0xffffffff, 0xffffd9e0, 0xff643b45,
          0xff5e5a7d, 0xffffffff, 0xffe4dfff, 0xff1a1836, 0xffffafd4},
         {0xff575f6b, 0xffffffff, 0xffdbe3f1, 0xff3f4753,
@@ -117,20 +117,22 @@ typedef struct {
     uint32_t inverse_surface, inverse_on_surface, background, muted;
 } palette_neutrals_t;
 
+/* In light mode, settings cards (low) sit above the page background.
+ * Reserve the stronger palette tints for actions and selected controls. */
 static const palette_neutrals_t base_neutrals[2][PXSYS_THEME_PALETTE_CORAL] = {
     {
         {0xfff9faff, 0xff151922, 0xff515b6e, 0xff6c778b, 0xffe1e7f1,
          0xffffffff, 0xfffcfdff, 0xffeef2f8, 0xffe7ecf5, 0xffdfe6f1,
          0xffd5ddea, 0xff2b3443, 0xffeff3fa, 0xfff2f5fa, 0xff515b6e},
-        {0xfff4fbf8, 0xff161d1c, 0xff3f4947, 0xff6f7977, 0xffdae5e2,
-         0xffffffff, 0xffeff5f3, 0xffe9efed, 0xffe3eae7, 0xffdde4e2,
-         0xffbec9c6, 0xff2b3230, 0xffecf2f0, 0xfff4fbf8, 0xff3f4947},
-        {0xfffef7ff, 0xff1d1a20, 0xff49454e, 0xff7b757f, 0xffe8e0eb,
-         0xffffffff, 0xfff9f1f9, 0xfff3ecf4, 0xffede6ee, 0xffe7e0e8,
-         0xffcbc4cf, 0xff322f35, 0xfff6eef7, 0xfffef7ff, 0xff49454e},
-        {0xfffff8f4, 0xff211a14, 0xff50453a, 0xff837568, 0xfff1dfd0,
-         0xffffffff, 0xfffff1e7, 0xfffaebe0, 0xfff4e6da, 0xffeee0d5,
-         0xffd5c3b5, 0xff372f28, 0xfffdeee3, 0xfffff8f4, 0xff50453a},
+        {0xfffafcfb, 0xff1c2422, 0xff475450, 0xff76817d, 0xffe1e8e5,
+         0xffffffff, 0xfffbfefc, 0xffecefee, 0xffe3e9e6, 0xffdbe3df,
+         0xffd1d9d5, 0xff2b3230, 0xffecf2f0, 0xfff0f4f2, 0xff475450},
+        {0xfffcfafc, 0xff242129, 0xff544f59, 0xff807a85, 0xffe6e2e9,
+         0xffffffff, 0xfffefcfe, 0xfff0edf2, 0xffe8e4eb, 0xffe0dce4,
+         0xffd7d1da, 0xff322f35, 0xfff6eef7, 0xfff4f1f5, 0xff544f59},
+        {0xfffcfbf8, 0xff28241e, 0xff58534a, 0xff837c70, 0xffe9e5de,
+         0xffffffff, 0xfffffdf9, 0xfff1efe9, 0xffeae6df, 0xffe2ddd4,
+         0xffdad5ca, 0xff372f28, 0xfffdeee3, 0xfff5f3ee, 0xff58534a},
     },
     {
         {0xff141922, 0xffe8ecf5, 0xffb7c1d3, 0xff8795ab, 0xff394658,
@@ -150,18 +152,18 @@ static const palette_neutrals_t base_neutrals[2][PXSYS_THEME_PALETTE_CORAL] = {
 
 static const palette_neutrals_t neutrals[2][PXSYS_THEME_PALETTE_COUNT - PXSYS_THEME_PALETTE_CORAL] = {
     {
-        {0xfffff8f6, 0xff271814, 0xff58413c, 0xff8c716b, 0xfffddbd4,
-         0xffffffff, 0xfffff0ed, 0xffffe9e4, 0xffffe2dc, 0xfff9dcd6,
-         0xffe0bfb8, 0xff3d2c28, 0xffffede9, 0xfffff8f6, 0xff58413c},
-        {0xfff7fbf2, 0xff181d18, 0xff424940, 0xff727970, 0xffdde5d9,
-         0xffffffff, 0xfff1f5ec, 0xffebefe7, 0xffe5e9e1, 0xffe0e4db,
-         0xffc1c9be, 0xff2d322c, 0xffeef2e9, 0xfff7fbf2, 0xff424940},
-        {0xfffff8f8, 0xff25181e, 0xff544249, 0xff87717a, 0xfff7dbe5,
-         0xffffffff, 0xfffff0f4, 0xffffe8f0, 0xfffae2ea, 0xfff4dde4,
-         0xffdac0c9, 0xff3b2c32, 0xffffecf2, 0xfffff8f8, 0xff544249},
-        {0xfffbf9fa, 0xff1b1b1d, 0xff474748, 0xff777778, 0xffe4e2e3,
-         0xffffffff, 0xfff5f3f4, 0xfff0edee, 0xffeae7e9, 0xffe4e2e3,
-         0xffc8c6c7, 0xff303031, 0xfff2f0f1, 0xfffbf9fa, 0xff474748},
+        {0xfffcfaf9, 0xff282220, 0xff594e4b, 0xff837975, 0xffeae3e0,
+         0xffffffff, 0xfffffcfb, 0xfff2edeb, 0xffeae4e1, 0xffe3dcd8,
+         0xffdad2ce, 0xff3d2c28, 0xffffede9, 0xfff5f1ef, 0xff594e4b},
+        {0xfffafcf8, 0xff21251e, 0xff4d564b, 0xff798274, 0xffe2e8df,
+         0xffffffff, 0xfffcfefa, 0xffedf0eb, 0xffe5eae1, 0xffdde3d9,
+         0xffd3dbce, 0xff2d322c, 0xffeef2e9, 0xfff1f4ee, 0xff4d564b},
+        {0xfffcfafb, 0xff282226, 0xff574d54, 0xff837980, 0xffeae2e6,
+         0xffffffff, 0xfffffbfd, 0xfff2edef, 0xffeae4e7, 0xffe3dce0,
+         0xffdad2d6, 0xff3b2c32, 0xffffecf2, 0xfff5f1f3, 0xff574d54},
+        {0xfffafbfc, 0xff232529, 0xff50555b, 0xff7a7f85, 0xffe2e5e8,
+         0xffffffff, 0xfffcfdfe, 0xffedeff1, 0xffe5e8eb, 0xffdde1e5,
+         0xffd2d6db, 0xff303031, 0xfff2f0f1, 0xfff1f3f5, 0xff50555b},
     },
     {
         {0xff1e100d, 0xfff9dcd6, 0xffe0bfb8, 0xffa78a84, 0xff58413c,
@@ -178,6 +180,11 @@ static const palette_neutrals_t neutrals[2][PXSYS_THEME_PALETTE_COUNT - PXSYS_TH
          0xff474748, 0xffe4e2e3, 0xff303031, 0xff131314, 0xffc8c6c7},
     },
 };
+
+static uint32_t mix_neutrals(uint32_t first, uint32_t second) {
+    /* Average each channel without carrying into the next one. */
+    return (first & second) + (((first ^ second) & UINT32_C(0xfefefefe)) >> 1);
+}
 
 static void apply_neutrals(pxsys_theme_snapshot_t* snapshot,
                            const palette_neutrals_t* neutral) {
@@ -197,6 +204,21 @@ static void apply_neutrals(pxsys_theme_snapshot_t* snapshot,
     snapshot->colors[PXSYS_COLOR_OUTLINE_VARIANT] = neutral->outline_variant;
     snapshot->colors[PXSYS_COLOR_INVERSE_SURFACE] = neutral->inverse_surface;
     snapshot->colors[PXSYS_COLOR_INVERSE_ON_SURFACE] = neutral->inverse_on_surface;
+    if (snapshot->contrast == PXSYS_CONTRAST_HIGH) {
+        const uint32_t endpoint = snapshot->effective_scheme == PXSYS_COLOR_SCHEME_DARK
+            ? UINT32_C(0xffffffff) : UINT32_C(0xff000000);
+        const uint32_t foreground = mix_neutrals(neutral->on_surface, endpoint);
+        snapshot->colors[PXSYS_COLOR_ON_BACKGROUND] = foreground;
+        snapshot->colors[PXSYS_COLOR_TEXT_PRIMARY] = foreground;
+        snapshot->colors[PXSYS_COLOR_TEXT_SECONDARY] =
+            mix_neutrals(neutral->muted, foreground);
+        snapshot->colors[PXSYS_COLOR_ON_SURFACE_VARIANT] =
+            mix_neutrals(neutral->on_surface, foreground);
+        snapshot->colors[PXSYS_COLOR_BORDER] =
+            mix_neutrals(neutral->outline, neutral->on_surface);
+        snapshot->colors[PXSYS_COLOR_OUTLINE_VARIANT] =
+            mix_neutrals(neutral->outline_variant, neutral->on_surface);
+    }
 }
 
 const char* pxsys_theme_palette_name(pxsys_theme_palette_t palette) {

@@ -41,13 +41,20 @@ static pxsys_theme_snapshot_t theme(pxsys_color_scheme_t scheme) {
     return value;
 }
 
+static unsigned brightness_rgb565(uint32_t color) {
+    const unsigned r = (color >> 16) & 0xf8;
+    const unsigned g = (color >> 8) & 0xfc;
+    const unsigned b = color & 0xf8;
+    return 2 * r + 5 * g + b;
+}
+
 static void test_palettes(void) {
     static const uint32_t generated_primary[2][PXSYS_THEME_PALETTE_CORAL] = {
         {0xff355a9f, 0xff006a62, 0xff6a548d, 0xff845316},
         {0xffadc8ff, 0xff81d5ca, 0xffd5bbfc, 0xfffbba73},
     };
     static const uint32_t generated_background[2][PXSYS_THEME_PALETTE_CORAL] = {
-        {0xfff2f5fa, 0xfff4fbf8, 0xfffef7ff, 0xfffff8f4},
+        {0xfff2f5fa, 0xfff0f4f2, 0xfff4f1f5, 0xfff5f3ee},
         {0xff10131a, 0xff0e1514, 0xff151218, 0xff19120c},
     };
     pxsys_theme_snapshot_t snapshot;
@@ -73,6 +80,15 @@ static void test_palettes(void) {
             assert(snapshot.colors[PXSYS_COLOR_ON_PRIMARY_CONTAINER] != 0);
             assert(snapshot.colors[PXSYS_COLOR_SURFACE_CONTAINER_HIGH] !=
                    snapshot.colors[PXSYS_COLOR_SURFACE_CONTAINER_LOW]);
+            if (scheme == PXSYS_COLOR_SCHEME_LIGHT) {
+                const uint32_t* c = snapshot.colors;
+                assert(brightness_rgb565(c[PXSYS_COLOR_SURFACE_CONTAINER_LOW]) >
+                       brightness_rgb565(c[PXSYS_COLOR_BACKGROUND]));
+                assert(brightness_rgb565(c[PXSYS_COLOR_BACKGROUND]) >
+                       brightness_rgb565(c[PXSYS_COLOR_SURFACE_CONTAINER_HIGH]));
+                assert(brightness_rgb565(c[PXSYS_COLOR_SURFACE_CONTAINER_HIGH]) >
+                       brightness_rgb565(c[PXSYS_COLOR_SURFACE_CONTAINER_HIGHEST]));
+            }
             if (palette < PXSYS_THEME_PALETTE_CORAL) {
                 assert(snapshot.colors[PXSYS_COLOR_PRIMARY] ==
                        generated_primary[scheme][palette]);
@@ -94,6 +110,21 @@ static void test_palettes(void) {
                 assert(strcmp(snapshot.theme_id, name) == 0 &&
                        snapshot.theme_id_size == strlen(name));
             previous_primary = snapshot.colors[PXSYS_COLOR_PRIMARY];
+            pxsys_theme_snapshot_t normal = snapshot;
+            snapshot.contrast = PXSYS_CONTRAST_HIGH;
+            assert(pxsys_theme_snapshot_apply_palette(
+                       &snapshot, (pxsys_theme_palette_t)palette) == PXSYS_STATUS_OK);
+            assert(snapshot.colors[PXSYS_COLOR_TEXT_SECONDARY] !=
+                   normal.colors[PXSYS_COLOR_TEXT_SECONDARY]);
+            assert(snapshot.colors[PXSYS_COLOR_OUTLINE_VARIANT] !=
+                   normal.colors[PXSYS_COLOR_OUTLINE_VARIANT]);
+            assert(snapshot.colors[PXSYS_COLOR_PRIMARY] == previous_primary &&
+                   snapshot.colors[PXSYS_COLOR_BACKGROUND] ==
+                       normal.colors[PXSYS_COLOR_BACKGROUND]);
+            snapshot.contrast = PXSYS_CONTRAST_NORMAL;
+            assert(pxsys_theme_snapshot_apply_palette(
+                       &snapshot, (pxsys_theme_palette_t)palette) == PXSYS_STATUS_OK);
+            assert(memcmp(snapshot.colors, normal.colors, sizeof(normal.colors)) == 0);
         }
     }
     assert(pxsys_theme_palette_name(PXSYS_THEME_PALETTE_COUNT) == NULL);

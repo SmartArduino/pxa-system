@@ -82,7 +82,7 @@ typedef struct {
     uint32_t width;
     uint32_t height;
     uint32_t storage_bytes;
-    uint8_t round;
+    uint16_t density_dpi;
 } simulator_device_info_t;
 
 typedef struct {
@@ -831,20 +831,20 @@ static void simulator_device_info(
     const simulator_device_info_t* info =
         (const simulator_device_info_t*)context;
     if (info == NULL || values == NULL) return;
-    snprintf(values[PXSYS_REFERENCE_DEVICE_FIRMWARE_NAME],
+    snprintf(values[PXSYS_REFERENCE_DEVICE_MODEL],
              PXSYS_REFERENCE_DEVICE_VALUE_MAX, "PXA Desktop Simulator");
-    snprintf(values[PXSYS_REFERENCE_DEVICE_FIRMWARE_VERSION],
-             PXSYS_REFERENCE_DEVICE_VALUE_MAX, "sensecap-watcher profile");
     snprintf(values[PXSYS_REFERENCE_DEVICE_SYSTEM_VERSION],
-             PXSYS_REFERENCE_DEVICE_VALUE_MAX, "PXA System 0.1");
+             PXSYS_REFERENCE_DEVICE_VALUE_MAX, "%s", PXA_VERSION_STRING);
     snprintf(values[PXSYS_REFERENCE_DEVICE_DISPLAY],
-             PXSYS_REFERENCE_DEVICE_VALUE_MAX, "%u x %u%s", info->width,
-             info->height, info->round ? ", round" : "");
-    snprintf(values[PXSYS_REFERENCE_DEVICE_MEMORY],
-             PXSYS_REFERENCE_DEVICE_VALUE_MAX, "Desktop host");
-    snprintf(values[PXSYS_REFERENCE_DEVICE_STORAGE],
-             PXSYS_REFERENCE_DEVICE_VALUE_MAX, "%lu KiB",
-             (unsigned long)(info->storage_bytes / 1024u));
+             PXSYS_REFERENCE_DEVICE_VALUE_MAX, "%u × %u · %u dpi", info->width,
+             info->height, (unsigned)info->density_dpi);
+    if (info->storage_bytes >= 1024u * 1024u) {
+        snprintf(values[PXSYS_REFERENCE_DEVICE_STORAGE], PXSYS_REFERENCE_DEVICE_VALUE_MAX,
+                 "%.1f MiB", (double)info->storage_bytes / (1024.0 * 1024.0));
+    } else {
+        snprintf(values[PXSYS_REFERENCE_DEVICE_STORAGE], PXSYS_REFERENCE_DEVICE_VALUE_MAX,
+                 "%lu KiB", (unsigned long)(info->storage_bytes / 1024u));
+    }
 }
 
 static bool simulator_memory_info(void* context, uint64_t* available_bytes,
@@ -2252,10 +2252,10 @@ static int run_simulator(const simulator_options_t* options) {
     catalog.system = system;
     catalog.installed_packages_root = options->installed_packages_root;
     catalog.state_root = options->state_root;
+    device_info.density_dpi = options->density_dpi;
     device_info.width = options->width;
     device_info.height = options->height;
     device_info.storage_bytes = options->storage_bytes;
-    device_info.round = options->shape == PXSYS_DISPLAY_SHAPE_CIRCLE ? 1 : 0;
     if (pxsys_desktop_runtime_create(system, renderer, &runtime_fixture, allocator,
                                      &simulator_runtime) != PXSYS_STATUS_OK)
         goto done;

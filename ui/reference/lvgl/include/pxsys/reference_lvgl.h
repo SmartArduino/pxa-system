@@ -105,6 +105,9 @@ typedef enum {
     PXSYS_REFERENCE_DEVICE_DISPLAY,
     PXSYS_REFERENCE_DEVICE_MEMORY,
     PXSYS_REFERENCE_DEVICE_STORAGE,
+    PXSYS_REFERENCE_DEVICE_MODEL,
+    PXSYS_REFERENCE_DEVICE_PROCESSOR,
+    PXSYS_REFERENCE_DEVICE_REMOVABLE_STORAGE,
     PXSYS_REFERENCE_DEVICE_FIELD_COUNT,
 } pxsys_reference_device_field_t;
 
@@ -501,6 +504,8 @@ typedef struct {
     pxsys_reference_lvgl_wifi_scan_start_fn wifi_scan_on_open;
     /* NULL SSID requests the associated BSSID, otherwise the scanned AP. */
     pxsys_reference_wifi_details_fn wifi_details;
+    /* Empty SSID when idle. False means the snapshot is temporarily unavailable. */
+    bool (*wifi_join_target)(void*, char* ssid, size_t capacity);
 } pxsys_reference_lvgl_config_t;
 
 typedef struct pxsys_reference_lvgl pxsys_reference_lvgl_t;

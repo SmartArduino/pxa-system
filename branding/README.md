@@ -19,11 +19,14 @@
 
 ```sh
 python3 deps/pxa-system/branding/export.py \
-  --firmware-header firmware/components/pxa_board_common/src/assets/pxa_boot_logo.h
+  --firmware-header firmware/components/pxa_board_common/src/assets/pxa_boot_logo.h \
+  --about-header deps/pxa-system/ui/reference/lvgl/src/reference_about_logo.h
 ```
 
 向独立商城/官网仓库同步资源：追加 `--website-root /path/to/pxa_app_store_backend`。同步器复制到 `pxa-website/assets/brand/` 和 `app/static/brand/`，并更新两个 favicon。页眉引用横版 SVG，浏览器标签引用 favicon；不要单独手绘或修改导出副本。网站模板、CSS 与资源一起发布。
 
 通用开机实现位于工作区 `pxa_board_common::BootScreen`，直接读取 Flash 中的 RGB565 常量，按屏幕比例完整居中，背景使用标准深色。启动提示由原生文本绘制，不烘焙进品牌图形。没有 SD 卡、字体文件或 Host 服务时也能显示；后续系统 UI 就绪后移除启动层。
+
+「关于设备」使用横版单色标识生成的 A8 图像。参考界面从当前主题取得前景色，无需额外图片解码器或挂载系统存储。
 
 导出文件与生成工具适用仓库的 MIT 许可证，版权声明见上级 `LICENSE`。依赖的许可证约定仍按系统许可政策执行。

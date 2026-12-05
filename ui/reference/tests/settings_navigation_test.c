@@ -19,6 +19,7 @@ typedef struct {
     unsigned retired_trees;
     unsigned loaded_icons;
     unsigned released_icons;
+    const char* wifi_joining;
     unsigned wifi_opens;
     unsigned wifi_scans;
     unsigned wifi_saved_joins;
@@ -149,6 +150,11 @@ static size_t wifi_scan(void* context, pxsys_reference_wifi_network_t* output, s
     output[0] = (pxsys_reference_wifi_network_t){.ssid = "Saved secure", .rssi = -51, .secured = 1};
     output[1] = (pxsys_reference_wifi_network_t){.ssid = "New secure", .rssi = -65, .secured = 1};
     return 2;
+}
+static bool wifi_join_target(void* context, char* target, size_t capacity) {
+    const fixture_t* f = context;
+    snprintf(target, capacity, "%s", f->wifi_joining ? f->wifi_joining : "");
+    return true;
 }
 static void wifi_scan_open(void* context) {
     ++((fixture_t*)context)->wifi_opens;
@@ -678,8 +684,8 @@ static void check_bluetooth(fixture_t* f) {
 
 static void check_subpages(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
-    const lv_event_cb_t callbacks[] = {theme_clicked, input_method_clicked, wifi_settings_clicked};
-    const reference_page_t pages[] = {REFERENCE_PAGE_APPEARANCE, REFERENCE_PAGE_INPUT_METHOD, REFERENCE_PAGE_WIFI};
+    const lv_event_cb_t callbacks[] = {theme_clicked, input_method_clicked, wifi_settings_clicked, language_clicked};
+    const reference_page_t pages[] = {REFERENCE_PAGE_APPEARANCE, REFERENCE_PAGE_INPUT_METHOD, REFERENCE_PAGE_WIFI, REFERENCE_PAGE_LANGUAGE};
     for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); ++i) {
         int32_t saved_y = scroll_to(f, control(ui->content, callbacks[i], NULL), 91);
         click(control(ui->content, callbacks[i], NULL));
@@ -698,7 +704,7 @@ static void check_subpages(fixture_t* f) {
             assert(ui->active_page == REFERENCE_PAGE_INPUT_METHOD);
         } else if (pages[i] == REFERENCE_PAGE_WIFI) {
             uint32_t list_key = ui->rendered_view_key;
-            click(control(ui->content, wifi_add_clicked, NULL));
+            click(control(navigation_page_root(ui), wifi_add_clicked, NULL));
             assert(ui->wifi_input_stage == 1 && ui->rendered_view_key != list_key);
             assert(ui->page_frame == NULL);
             assert(ui->wifi_password_input != NULL);
@@ -1189,22 +1195,37 @@ static void check_saved_wifi_selection(fixture_t* f) {
     show_wifi_networks(ui);
     settle(ui);
     assert(f->wifi_opens == 1 && f->wifi_scans == 0 && ui->wifi_network_count == 2);
+    ui->wifi_join_target = wifi_join_target;
+    f->wifi_joining = "Saved secure";
+    lv_tick_inc(350);
+    status_refresh_poll(ui->status_refresh_timer);
+    settle(ui);
+    assert(!strcmp(ui->wifi_join_ssid, "Saved secure") && ui->wifi_status_icon != NULL);
+    assert(has_label(ui->content, translated(ui, "settings.wifi.connecting", "Connecting…")));
+    assert(!has_label(ui->wifi_network_list, "Saved secure"));
+    lv_obj_t* list_during_join = ui->wifi_network_list;
+    lv_tick_inc(350);
+    status_refresh_poll(ui->status_refresh_timer);
+    assert(ui->wifi_network_list == list_during_join);
+    f->wifi_joining = NULL;
+    lv_tick_inc(350);
+    status_refresh_poll(ui->status_refresh_timer);
+    settle(ui);
+    assert(!ui->wifi_join_ssid[0] && has_label(ui->wifi_network_list, "Saved secure"));
+    ui->wifi_join_target = NULL;
     click(control(ui->content, wifi_details_clicked, NULL));
     assert(ui->app_dialog && has_label(ui->app_dialog, "Studio LAN"));
-    lv_obj_t* panel = lv_obj_get_child(ui->app_dialog, 0);
-    const char* text = lv_label_get_text(lv_obj_get_child(panel, 1));
-    assert(strstr(text, "5 GHz") && strstr(text, "192.0.2.2") && strstr(text, "WPA2-Personal"));
+    assert(has_label(ui->app_dialog, "5 GHz") && has_label(ui->app_dialog, "192.0.2.2"));
+    assert(has_label(ui->app_dialog, "WPA2-Personal"));
     click(ui->app_dialog);
     settle(ui);
     click(control(ui->wifi_network_list, wifi_details_clicked, NULL));
     assert(ui->app_dialog && has_label(ui->app_dialog, "Saved secure") && f->wifi_saved_joins == 0);
-    panel = lv_obj_get_child(ui->app_dialog, 0);
-    text = lv_label_get_text(lv_obj_get_child(panel, 1));
-    assert(strstr(text, "02:00:00:00:00:01") && strstr(text, "2.4 GHz") && strstr(text, "-51 dBm"));
-    assert(!strstr(text, "IPv4"));
+    assert(has_label(ui->app_dialog, "02:00:00:00:00:01") && has_label(ui->app_dialog, "2.4 GHz"));
+    assert(has_label(ui->app_dialog, "-51 dBm") && !has_label(ui->app_dialog, "IPv4"));
     click(ui->app_dialog);
     settle(ui);
-    click(control(ui->content, wifi_scan_clicked, NULL));
+    click(control(navigation_page_root(ui), wifi_scan_clicked, NULL));
     assert(ui->wifi_scan_state == PXSYS_REFERENCE_WIFI_SCANNING);
     assert(has_label(ui->wifi_network_list, "Saved secure"));
     settle(ui);

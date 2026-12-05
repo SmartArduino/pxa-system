@@ -164,7 +164,7 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("files.invalid_name", "Enter a valid name without /"),
     RESOURCE_ENTRY("files.failed", "File operation failed"),
     RESOURCE_ENTRY("settings.about", "About device"),
-    RESOURCE_ENTRY("settings.about.detail", "Firmware, storage and hardware information"),
+    RESOURCE_ENTRY("settings.about.detail", "PXA version, hardware and storage"),
     RESOURCE_ENTRY("settings.performance.overlay", "Performance overlay"),
     RESOURCE_ENTRY("settings.performance.overlay.detail", "Show frame and render timing on screen"),
     RESOURCE_ENTRY("settings.performance.log", "Performance log"),
@@ -196,6 +196,8 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("settings.wifi.connect_failed", "Could not start connection"),
     RESOURCE_ENTRY("settings.wifi.open", "Open network"),
     RESOURCE_ENTRY("settings.wifi.properties", "Network properties"),
+    RESOURCE_ENTRY("settings.wifi.connecting", "Connecting…"),
+    RESOURCE_ENTRY("settings.wifi.saved_network", "Saved"),
     RESOURCE_ENTRY("settings.wifi.band", "Band"),
     RESOURCE_ENTRY("settings.wifi.scan_bssid", "BSSID (scan match)"),
     RESOURCE_ENTRY("settings.wifi.protected_unknown", "Secured (type unknown)"),
@@ -257,12 +259,12 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("settings.sound.unsupported", "No adjustable levels"),
     RESOURCE_ENTRY("settings.about.section.system", "System"),
     RESOURCE_ENTRY("settings.about.section.memory", "Memory & storage"),
-    RESOURCE_ENTRY("settings.about.firmware.name", "Firmware"),
+    RESOURCE_ENTRY("settings.about.firmware.name", "Firmware name"),
     RESOURCE_ENTRY("settings.about.firmware.version", "Firmware version"),
     RESOURCE_ENTRY("settings.about.system.version", "System version"),
     RESOURCE_ENTRY("settings.about.display", "Display"),
     RESOURCE_ENTRY("settings.about.memory", "Memory"),
-    RESOURCE_ENTRY("settings.about.storage", "Storage"),
+    RESOURCE_ENTRY("settings.about.storage", "Internal storage"),
     RESOURCE_ENTRY("settings.apps.empty", "No installed apps"),
     RESOURCE_ENTRY("settings.apps.system", "System app"),
     RESOURCE_ENTRY("settings.apps.user", "User app"),
@@ -302,6 +304,12 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("power.restart", "Restart"),
     RESOURCE_ENTRY("power.shutdown", "Power off"),
     RESOURCE_ENTRY("power.cancel", "Cancel"),
+    RESOURCE_ENTRY("settings.appearance.contrast", "High contrast"),
+    RESOURCE_ENTRY("settings.about.section.hardware", "Hardware"),
+    RESOURCE_ENTRY("settings.about.section.firmware", "Firmware"),
+    RESOURCE_ENTRY("settings.about.model", "Device model"),
+    RESOURCE_ENTRY("settings.about.processor", "Processor"),
+    RESOURCE_ENTRY("settings.about.storage.removable", "Removable storage"),
 };
 
 static const pxsys_resource_entry_t reference_zh_resources[] = {
@@ -398,7 +406,7 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("files.invalid_name", "请输入不含 / 的有效名称"),
     RESOURCE_ENTRY("files.failed", "文件操作失败"),
     RESOURCE_ENTRY("settings.about", "关于设备"),
-    RESOURCE_ENTRY("settings.about.detail", "固件、存储与硬件信息"),
+    RESOURCE_ENTRY("settings.about.detail", "PXA 版本、硬件和存储信息"),
     RESOURCE_ENTRY("settings.performance.overlay", "性能浮层"),
     RESOURCE_ENTRY("settings.performance.overlay.detail", "在屏幕显示帧率和渲染耗时"),
     RESOURCE_ENTRY("settings.performance.log", "性能日志"),
@@ -430,6 +438,8 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("settings.wifi.connect_failed", "无法发起连接"),
     RESOURCE_ENTRY("settings.wifi.open", "开放网络"),
     RESOURCE_ENTRY("settings.wifi.properties", "网络属性"),
+    RESOURCE_ENTRY("settings.wifi.connecting", "正在连接…"),
+    RESOURCE_ENTRY("settings.wifi.saved_network", "已保存"),
     RESOURCE_ENTRY("settings.wifi.band", "频段"),
     RESOURCE_ENTRY("settings.wifi.scan_bssid", "BSSID（扫描匹配）"),
     RESOURCE_ENTRY("settings.wifi.protected_unknown", "已加密（类型未知）"),
@@ -494,9 +504,9 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("settings.about.firmware.name", "固件名称"),
     RESOURCE_ENTRY("settings.about.firmware.version", "固件版本"),
     RESOURCE_ENTRY("settings.about.system.version", "系统版本"),
-    RESOURCE_ENTRY("settings.about.display", "屏幕分辨率"),
+    RESOURCE_ENTRY("settings.about.display", "屏幕与界面密度"),
     RESOURCE_ENTRY("settings.about.memory", "内存"),
-    RESOURCE_ENTRY("settings.about.storage", "存储空间"),
+    RESOURCE_ENTRY("settings.about.storage", "内置存储"),
     RESOURCE_ENTRY("settings.apps.empty", "没有已安装的应用"),
     RESOURCE_ENTRY("settings.apps.system", "系统应用"),
     RESOURCE_ENTRY("settings.apps.user", "用户应用"),
@@ -536,6 +546,12 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("power.restart", "重新启动"),
     RESOURCE_ENTRY("power.shutdown", "关机"),
     RESOURCE_ENTRY("power.cancel", "取消"),
+    RESOURCE_ENTRY("settings.appearance.contrast", "高对比度"),
+    RESOURCE_ENTRY("settings.about.section.hardware", "设备硬件"),
+    RESOURCE_ENTRY("settings.about.section.firmware", "固件"),
+    RESOURCE_ENTRY("settings.about.model", "设备型号"),
+    RESOURCE_ENTRY("settings.about.processor", "处理器"),
+    RESOURCE_ENTRY("settings.about.storage.removable", "可移动存储"),
 };
 
 static const pxsys_resource_catalog_t reference_catalog_en = {
@@ -565,6 +581,7 @@ typedef enum {
     REFERENCE_PAGE_FILE_MANAGER,
     REFERENCE_PAGE_WIFI,
     REFERENCE_PAGE_APPEARANCE,
+    REFERENCE_PAGE_LANGUAGE,
     REFERENCE_PAGE_INPUT_METHOD,
     REFERENCE_PAGE_INPUT_METHOD_APPS,
     REFERENCE_PAGE_BLUETOOTH,
@@ -760,7 +777,6 @@ struct pxsys_reference_lvgl {
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
     lv_obj_t* task_switcher_empty;
 #endif
-    lv_obj_t* language_dialog;
     lv_obj_t* navigation_handle;
     lv_obj_t* navigation_back_indicator;
     int32_t navigation_handle_width;
@@ -978,6 +994,10 @@ struct pxsys_reference_lvgl {
     pxsys_reference_lvgl_wifi_scan_start_fn wifi_scan_start;
     pxsys_reference_lvgl_wifi_scan_start_fn wifi_scan_on_open;
     pxsys_reference_wifi_details_fn wifi_details;
+    bool (*wifi_join_target)(void*, char* ssid, size_t capacity);
+    char wifi_join_ssid[PXSYS_REFERENCE_WIFI_SSID_MAX];
+    uint32_t wifi_join_tick;
+    lv_obj_t* wifi_status_icon;
     wifi_network_control_t wifi_current_control;
     pxsys_reference_lvgl_wifi_current_fn wifi_current;
     pxsys_reference_lvgl_wifi_saved_list_fn wifi_saved_list;
@@ -1101,7 +1121,6 @@ static void build_task_switcher(pxsys_reference_lvgl_t* ui);
 static void schedule_task_switcher_refresh(pxsys_reference_lvgl_t* ui);
 static void close_task_switcher(pxsys_reference_lvgl_t* ui);
 static int task_switcher_is_open(const pxsys_reference_lvgl_t* ui);
-static void close_language_dialog(pxsys_reference_lvgl_t* ui);
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
 static void page_close_dialogs(pxsys_reference_lvgl_t* ui);
 static void page_dismiss_dialog(pxsys_reference_lvgl_t* ui);
@@ -1537,7 +1556,7 @@ static bool navigation_key_owned_by(uint32_t key, reference_page_t owner) {
     if (key == 0) return false;
     const reference_page_t page = (reference_page_t)((key & UINT32_C(0xff)) - 1u);
     return page == owner || (owner == REFERENCE_PAGE_SETTINGS &&
-        (page == REFERENCE_PAGE_WIFI || page == REFERENCE_PAGE_BLUETOOTH || page == REFERENCE_PAGE_APPEARANCE ||
+        (page == REFERENCE_PAGE_WIFI || page == REFERENCE_PAGE_BLUETOOTH || page == REFERENCE_PAGE_APPEARANCE || page == REFERENCE_PAGE_LANGUAGE ||
          page == REFERENCE_PAGE_INPUT_METHOD || page == REFERENCE_PAGE_INPUT_METHOD_APPS));
 }
 
@@ -1801,7 +1820,7 @@ static bool content_back(pxsys_reference_lvgl_t* ui) {
         rebuild(ui); return true;
     }
 #endif
-    if (ui->active_page == REFERENCE_PAGE_APPEARANCE) {
+    if (ui->active_page == REFERENCE_PAGE_APPEARANCE || ui->active_page == REFERENCE_PAGE_LANGUAGE) {
         ui->active_page = REFERENCE_PAGE_SETTINGS;
         rebuild(ui);
         return true;
@@ -1829,10 +1848,6 @@ static void navigation_back(pxsys_reference_lvgl_t* ui) {
     }
     if (ui->notification_shade_open) {
         close_notification_shade(ui);
-        return;
-    }
-    if (ui->language_dialog != NULL) {
-        close_language_dialog(ui);
         return;
     }
     if (content_back(ui)) return;
@@ -5038,6 +5053,10 @@ static void make_network_setting(pxsys_reference_lvgl_t* ui,
         clicked_context = ui;
     }
 #endif
+    if (network == PXSYS_NETWORK_WIFI && ui->wifi_join_ssid[0]) {
+        title = ui->wifi_join_ssid;
+        state = translated(ui, "settings.wifi.connecting", "Connecting…");
+    }
     row = make_settings_row(
         ui, layout, section,
         network == PXSYS_NETWORK_WIFI ? (PXSYS_REFERENCE_UI_BUILTIN_SETTINGS ? "" : LV_SYMBOL_WIFI) : NULL,
@@ -5069,18 +5088,7 @@ static const pxsys_reference_language_t* current_language(
     return NULL;
 }
 
-static void close_language_dialog(pxsys_reference_lvgl_t* ui) {
-    lv_obj_t* dialog;
-    if (!ui_valid(ui) || ui->language_dialog == NULL) return;
-    dialog = ui->language_dialog;
-    ui->language_dialog = NULL;
-    lv_obj_delete(dialog);
-}
 
-static void language_dialog_close_clicked(lv_event_t* event) {
-    close_language_dialog(
-        (pxsys_reference_lvgl_t*)lv_event_get_user_data(event));
-}
 
 static void language_selected(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui =
@@ -5094,7 +5102,7 @@ static void language_selected(lv_event_t* event) {
         pxsys_locale_snapshot_init(&locale, ui->languages[index].locale) !=
             PXSYS_STATUS_OK)
         return;
-    close_language_dialog(ui);
+    if (current_language(ui) == &ui->languages[index]) return;
     (void)pxsys_locale_service_update(
         pxsys_standard_system_locale(ui->system), &locale);
 }
@@ -5129,82 +5137,17 @@ static void input_method_emit(void *context, const char *identity, pxsys_string_
         make_settings_indicator(list->ui, row, true);
     lv_obj_add_event_cb(row,input_method_row_deleted,LV_EVENT_DELETE,data);
 }
-static lv_obj_t *selection_dialog(pxsys_reference_lvgl_t *ui,const char *title,pxsys_reference_layout_t *output) {
-    pxsys_reference_layout_t layout;
-    lv_obj_t* panel;
-    lv_obj_t* header;
-    lv_obj_t* list;
-    lv_obj_t* action;
-    if (!ui_valid(ui) || ui->language_dialog != NULL ||
-        pxsys_reference_layout_compute(&ui->display, &layout) !=
-            PXSYS_STATUS_OK)
-        return NULL;
-    *output=layout;
-    expand_content_into_hidden_gesture_area(ui, &layout);
-    ui->language_dialog = lv_obj_create(ui->root);
-    style_plain(ui->language_dialog);
-    lv_obj_set_size(ui->language_dialog, LV_PCT(100), LV_PCT(100));
-    pxa_lvgl_dialog_scrim_style(ui->language_dialog, color_token(ui, PXSYS_COLOR_SCRIM));
-    lv_obj_add_event_cb(ui->language_dialog, language_dialog_close_clicked,
-                        LV_EVENT_CLICKED, ui);
 
-    const lv_font_t* title_font = typography_font(ui, PXSYS_TYPOGRAPHY_TITLE);
-    const int32_t header_height = LV_MAX(ui_px(ui, 48),
-        (title_font ? title_font : LV_FONT_DEFAULT)->line_height + ui_px(ui, 14));
-    const int32_t rows = (int32_t)LV_MIN(ui->language_count, 5u);
-    const int32_t panel_height = LV_MIN((int32_t)layout.content.height,
-        header_height + rows * ui_px(ui, 64) + ui_px(ui, 14));
-    panel = lv_obj_create(ui->language_dialog);
-    style_plain(panel);
-    const int32_t panel_width = LV_MIN((int32_t)layout.content.width, ui_px(ui, 424));
-    lv_obj_set_pos(panel, layout.content.x + ((int32_t)layout.content.width - panel_width) / 2,
-                   layout.content.y + ((int32_t)layout.content.height - panel_height) / 2);
-    lv_obj_set_size(panel, panel_width, panel_height);
-    lv_obj_set_style_bg_color(panel, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_LOW), 0);
-    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(panel, ui_px(ui, 20), 0);
-    pxsys_lvgl_add_flags(panel, LV_OBJ_FLAG_CLICKABLE);
-
-    header = lv_obj_create(panel);
-    style_plain(header);
-    lv_obj_set_size(header, LV_PCT(100), header_height);
-    lv_obj_set_style_pad_hor(header, ui_px(ui, 10), 0);
-    lv_obj_set_style_pad_column(header, ui_px(ui, 10), 0);
-    lv_obj_set_layout(header, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER);
-    make_settings_header_button(ui, header, LV_SYMBOL_LEFT, 0xF053,
-                                language_dialog_close_clicked);
-    action = make_label(header,
-                        title,
-                        typography_font(ui, PXSYS_TYPOGRAPHY_TITLE),
-                        color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
-    lv_obj_set_flex_grow(action, 1);
-
-    list = lv_obj_create(panel);
-    style_plain(list);
-    lv_obj_set_pos(list, 0, header_height);
-    lv_obj_set_size(list, LV_PCT(100), panel_height - header_height);
-    lv_obj_set_style_pad_all(list, 8, 0);
-    lv_obj_set_style_pad_row(list, 6, 0);
-    lv_obj_set_layout(list, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-    pxsys_lvgl_add_flags(list, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    lv_obj_set_scroll_elastic(list, false);
-    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
-    style_scrollbar(ui, list);
-    lv_obj_move_foreground(ui->language_dialog);
-    if (ui->status_bar) lv_obj_move_foreground(ui->status_bar);
-    if (ui->navigation_bar) lv_obj_move_foreground(ui->navigation_bar);
-    return list;
+static void language_clicked(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    ui->active_page = REFERENCE_PAGE_LANGUAGE;
+    rebuild(ui);
 }
-static void language_clicked(lv_event_t *event) {
-    pxsys_reference_lvgl_t *ui=lv_event_get_user_data(event);
-    pxsys_reference_layout_t layout;
-    lv_obj_t *list=selection_dialog(ui,translated(ui,"language.title","Language"),&layout);
-    if (!list) return;
+
+static void build_language_page(pxsys_reference_lvgl_t* ui,
+                                const pxsys_reference_layout_t* layout) {
+    page_content_init(ui, layout);
+    lv_obj_t* list = make_settings_section(ui, ui->content, NULL);
     size_t index;
     for (index = 0; index < ui->language_count; ++index) {
         const pxsys_reference_language_t* language = &ui->languages[index];
@@ -5212,7 +5155,7 @@ static void language_clicked(lv_event_t *event) {
                        memcmp(language->locale.data, ui->locale.tag,
                               ui->locale.tag_size) == 0;
         lv_obj_t* row = make_settings_row(
-            ui, &layout, list, LV_SYMBOL_EDIT, PXSYS_COLOR_ACCENT,
+            ui, layout, list, LV_SYMBOL_EDIT, selected ? PXSYS_COLOR_ACCENT : PXSYS_COLOR_TEXT_SECONDARY,
             borrowed_text(ui, language->display_name),
             borrowed_text(ui, language->locale), language_selected, ui);
         lv_obj_set_user_data(row, (void*)(uintptr_t)index);
@@ -5718,16 +5661,38 @@ static void build_settings(pxsys_reference_lvgl_t* ui,
     }
 }
 
-static void appearance_apply(pxsys_reference_lvgl_t* ui,
-                             pxsys_color_scheme_t scheme, const char* accent) {
+static void appearance_apply_preferences(pxsys_reference_lvgl_t* ui,
+                                         pxsys_color_scheme_t scheme,
+                                         const char* accent,
+                                         pxsys_contrast_t contrast) {
     pxsys_theme_snapshot_t next;
     pxsys_theme_snapshot_init(&next, scheme);
     pxsys_reference_theme_adapt_display(&ui->display, &next);
-    next.configured_mode = scheme == PXSYS_COLOR_SCHEME_DARK
-                               ? PXSYS_THEME_MODE_DARK : PXSYS_THEME_MODE_LIGHT;
+    next.contrast = contrast;
+    next.motion_scale_per_mille = ui->theme.motion_scale_per_mille;
     theme_apply_accent(&next, accent);
+    if (next.effective_scheme == ui->theme.effective_scheme &&
+        next.configured_mode == ui->theme.configured_mode &&
+        next.contrast == ui->theme.contrast &&
+        strcmp(next.theme_id, ui->theme.theme_id) == 0 &&
+        memcmp(next.colors, ui->theme.colors, sizeof(next.colors)) == 0)
+        return;
     (void)pxsys_theme_service_update(pxsys_standard_system_theme(ui->system),
                                      &next);
+}
+
+static void appearance_apply(pxsys_reference_lvgl_t* ui,
+                             pxsys_color_scheme_t scheme, const char* accent) {
+    appearance_apply_preferences(ui, scheme, accent, ui->theme.contrast);
+}
+
+static void appearance_contrast_clicked(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    if (!ui_valid(ui)) return;
+    appearance_apply_preferences(ui, ui->theme.effective_scheme,
+                                 accent_name(&ui->theme),
+                                 ui->theme.contrast == PXSYS_CONTRAST_HIGH
+                                     ? PXSYS_CONTRAST_NORMAL : PXSYS_CONTRAST_HIGH);
 }
 
 static void quick_theme_clicked(lv_event_t* event) {
@@ -5755,6 +5720,111 @@ static void appearance_accent_selected(lv_event_t* event) {
                      (const char*)lv_obj_get_user_data(card));
 }
 
+enum { SETTINGS_CARD_INSET = 3, SETTINGS_ROW_INSET = 10 };
+
+static void make_settings_heading(pxsys_reference_lvgl_t* ui, lv_obj_t* parent, const char* title) {
+    lv_obj_t* label = make_label(parent, title, typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
+                                 color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
+    lv_obj_set_width(label, LV_PCT(100));
+    lv_obj_set_style_pad_left(label, ui_px(ui, SETTINGS_CARD_INSET) + ui_px(ui, SETTINGS_ROW_INSET), 0);
+}
+
+static lv_area_t appearance_glyph_bounds(lv_obj_t* badge) {
+    lv_area_t box;
+    lv_obj_get_coords(badge, &box);
+    const int32_t inset = lv_area_get_width(&box) / 5;
+    lv_area_increase(&box, -inset, -inset);
+    return box;
+}
+
+static void appearance_light_draw(lv_event_t* event) {
+    lv_obj_t* badge = lv_event_get_current_target(event);
+    lv_layer_t* layer = lv_event_get_layer(event);
+    const lv_area_t box = appearance_glyph_bounds(badge);
+    const int32_t size = lv_area_get_width(&box);
+    const int32_t x = box.x1 + size / 2;
+    const int32_t y = box.y1 + size * 3 / 5;
+    const int32_t stroke = LV_MAX(1, (size + 5) / 12);
+    const lv_color_t ink = lv_obj_get_style_text_color(badge, 0);
+
+    /* A half-disc above a separate horizon distinguishes day mode from brightness. */
+    lv_draw_arc_dsc_t sun;
+    lv_draw_arc_dsc_init(&sun);
+    sun.center = (lv_point_t){x, y};
+    sun.radius = LV_MAX(2, size / 4);
+    sun.width = sun.radius;
+    sun.start_angle = 180;
+    sun.end_angle = 360;
+    sun.color = ink;
+    lv_draw_arc(layer, &sun);
+
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.color = ink;
+    line.width = stroke;
+    line.round_start = line.round_end = true;
+    const int32_t horizon = y + stroke + 1;
+    line.p1 = (lv_point_precise_t){box.x1 + stroke / 2, horizon};
+    line.p2 = (lv_point_precise_t){box.x2 - stroke / 2, horizon};
+    lv_draw_line(layer, &line);
+
+    const int32_t inner = sun.radius + stroke + 1;
+    const int32_t outer = inner + LV_MAX(1, size / 9);
+    for (int32_t direction = -1; direction <= 1; ++direction) {
+        const int32_t from = direction == 0 ? inner : (inner * 3 + 2) / 4;
+        const int32_t to = direction == 0 ? outer : (outer * 3 + 2) / 4;
+        line.p1 = (lv_point_precise_t){x + direction * from, y - from};
+        line.p2 = (lv_point_precise_t){x + direction * to, y - to};
+        lv_draw_line(layer, &line);
+    }
+}
+
+static void appearance_dark_draw(lv_event_t* event) {
+    lv_obj_t* badge = lv_event_get_current_target(event);
+    lv_layer_t* layer = lv_event_get_layer(event);
+    lv_area_t disc = appearance_glyph_bounds(badge);
+    lv_draw_rect_dsc_t fill;
+    lv_draw_rect_dsc_init(&fill);
+    fill.radius = LV_RADIUS_CIRCLE;
+    fill.bg_color = lv_obj_get_style_text_color(badge, 0);
+    lv_draw_rect(layer, &fill, &disc);
+    /* Offset a smaller disc towards the upper right to form the crescent. */
+    const int32_t radius = lv_area_get_width(&disc) / 2;
+    lv_area_increase(&disc, -radius / 6, -radius / 6);
+    lv_area_move(&disc, radius / 2, -radius / 3);
+    fill.bg_color = lv_obj_get_style_bg_color(badge, 0);
+    lv_draw_rect(layer, &fill, &disc);
+}
+
+static void appearance_contrast_draw(lv_event_t* event) {
+    lv_obj_t* badge = lv_event_get_current_target(event);
+    lv_layer_t* layer = lv_event_get_layer(event);
+    const lv_area_t box = appearance_glyph_bounds(badge);
+    lv_draw_arc_dsc_t arc;
+    lv_draw_arc_dsc_init(&arc);
+    arc.radius = lv_area_get_width(&box) / 2;
+    arc.center = (lv_point_t){box.x1 + arc.radius, box.y1 + arc.radius};
+    arc.color = lv_obj_get_style_text_color(badge, 0);
+    arc.width = arc.radius;
+    arc.start_angle = 90;
+    arc.end_angle = 270;
+    lv_draw_arc(layer, &arc);
+    arc.width = LV_MAX(1, (arc.radius + 3) / 6);
+    arc.start_angle = 0;
+    arc.end_angle = 360;
+    lv_draw_arc(layer, &arc);
+}
+
+static lv_obj_t* make_appearance_option(pxsys_reference_lvgl_t* ui,
+                                        const pxsys_reference_layout_t* layout,
+                                        lv_obj_t* section, lv_event_cb_t draw_icon,
+                                        bool selected, const char* title, lv_event_cb_t clicked) {
+    lv_obj_t* row = make_settings_row(ui, layout, section, "",
+        selected ? PXSYS_COLOR_ACCENT : PXSYS_COLOR_TEXT_SECONDARY, title, NULL, clicked, ui);
+    lv_obj_add_event_cb(lv_obj_get_child(row, 0), draw_icon, LV_EVENT_DRAW_MAIN_END, ui);
+    return row;
+}
+
 static void build_appearance_page(pxsys_reference_lvgl_t* ui,
                                   const pxsys_reference_layout_t* layout) {
     static const struct {
@@ -5771,9 +5841,6 @@ static void build_appearance_page(pxsys_reference_lvgl_t* ui,
         {PXSYS_THEME_PALETTE_ROSE, "theme.rose", "Rose"},
         {PXSYS_THEME_PALETTE_GRAPHITE, "theme.graphite", "Graphite"},
     };
-    static const pxsys_color_token_t preview_tokens[] = {
-        PXSYS_COLOR_PRIMARY, PXSYS_COLOR_SECONDARY, PXSYS_COLOR_TERTIARY,
-    };
     lv_obj_t* section;
     lv_obj_t* row;
     lv_obj_t* cards;
@@ -5783,24 +5850,25 @@ static void build_appearance_page(pxsys_reference_lvgl_t* ui,
     section = make_settings_section(
         ui, ui->content, translated(ui, "settings.appearance.mode", "Display mode"));
     for (size_t index = 0; index < 2; ++index) {
-        row = make_settings_row(
-            ui, layout, section, index ? LV_SYMBOL_EYE_OPEN : LV_SYMBOL_TINT,
-            PXSYS_COLOR_ACCENT,
+        row = make_appearance_option(
+            ui, layout, section, index ? appearance_dark_draw : appearance_light_draw,
+            dark == index,
             translated(ui, index ? "theme.dark" : "theme.light",
-                       index ? "Dark" : "Light"),
-            NULL,
-            appearance_scheme_selected, ui);
+                       index ? "Dark" : "Light"), appearance_scheme_selected);
         lv_obj_set_user_data(row, (void*)(uintptr_t)
                              (index ? PXSYS_COLOR_SCHEME_DARK :
                                       PXSYS_COLOR_SCHEME_LIGHT));
         if (dark == index) make_settings_indicator(ui, row, true);
     }
-    lv_obj_t* heading = make_label(
-        ui->content, translated(ui, "settings.appearance.colors", "Color palette"),
-        typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION),
-        color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
-    lv_obj_set_width(heading, LV_PCT(100));
-    lv_obj_set_style_pad_left(heading, ui_px(ui, 8), 0);
+    const bool high_contrast = ui->theme.contrast == PXSYS_CONTRAST_HIGH;
+    row = make_appearance_option(ui, layout, section, appearance_contrast_draw, high_contrast,
+        translated(ui, "settings.appearance.contrast", "High contrast"), appearance_contrast_clicked);
+    const char* contrast_state = high_contrast ? translated(ui, "state.on", "On")
+                                              : translated(ui, "state.off", "Off");
+    make_label(row, contrast_state, typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
+               color_token(ui, high_contrast ? PXSYS_COLOR_ACCENT
+                                             : PXSYS_COLOR_TEXT_SECONDARY));
+    make_settings_heading(ui, ui->content, translated(ui, "settings.appearance.colors", "Color palette"));
     cards = lv_obj_create(ui->content);
     style_plain(cards);
     lv_obj_set_width(cards, LV_PCT(100));
@@ -5814,50 +5882,56 @@ static void build_appearance_page(pxsys_reference_lvgl_t* ui,
     const int32_t card_columns = LV_CLAMP(1, (available_width + gap) /
                                             (ui_px(ui, 104) + gap), 4);
     const int32_t card_width = (available_width - (card_columns - 1) * gap) / card_columns;
-    const int32_t swatch_width = LV_MAX(1, (card_width - ui_px(ui, 26)) / 3);
     for (size_t index = 0; index < sizeof(options) / sizeof(options[0]); ++index) {
-        lv_obj_t* card = lv_button_create(cards);
+        lv_obj_t* card = pxa_lvgl_button_create(cards);
         lv_obj_t* caption;
         pxsys_theme_snapshot_t palette;
         const char* name = pxsys_theme_palette_name(options[index].palette);
         navigation_tag_focus(card, name);
         const int selected_card = strcmp(selected, name) == 0;
         pxsys_theme_snapshot_init(&palette, ui->theme.effective_scheme);
+        palette.contrast = ui->theme.contrast;
         (void)pxsys_theme_snapshot_apply_palette(&palette, options[index].palette);
         lv_obj_set_size(card, card_width, ui_px(ui, 70));
         lv_obj_set_style_pad_all(card, 0, 0);
+        lv_obj_set_style_pad_hor(card, ui_px(ui, 6), 0);
         lv_obj_set_style_bg_color(card, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_LOW), 0);
         lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(card, ui_px(ui, 12), 0);
         lv_obj_set_style_shadow_width(card, 0, 0);
-        lv_obj_set_style_border_width(card, selected_card ? 2 : 0, 0);
-        lv_obj_set_style_border_color(
-            card, selected_card ? color_token(ui, PXSYS_COLOR_ACCENT) :
-                                   color_token(ui, PXSYS_COLOR_BORDER), 0);
+        lv_obj_set_style_border_width(card, 2, 0);
+        lv_obj_set_style_border_opa(card, selected_card ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_color(card, color_token(ui, PXSYS_COLOR_ACCENT), 0);
         lv_obj_set_user_data(card, (void*)name);
         lv_obj_add_event_cb(card, appearance_accent_selected, LV_EVENT_CLICKED, ui);
-        for (size_t color_index = 0; color_index < sizeof(preview_tokens) / sizeof(preview_tokens[0]); ++color_index) {
-            lv_obj_t* swatch = lv_obj_create(card);
-            style_plain(swatch);
-            lv_obj_set_pos(swatch, ui_px(ui, 9) + (int32_t)color_index *
-                           (swatch_width + ui_px(ui, 4)), ui_px(ui, 11));
-            lv_obj_set_size(swatch, swatch_width, ui_px(ui, 22));
-            lv_obj_set_style_radius(swatch, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(
-                swatch, lv_color_hex(palette.colors[preview_tokens[color_index]] &
-                                     0xffffffu), 0);
-            lv_obj_set_style_bg_opa(swatch, LV_OPA_COVER, 0);
-        }
+        lv_obj_t* preview = lv_obj_create(card);
+        style_plain(preview);
+        lv_obj_set_size(preview, LV_PCT(100), ui_px(ui, 33));
+        lv_obj_align(preview, LV_ALIGN_TOP_MID, 0, ui_px(ui, 5));
+        lv_obj_set_style_radius(preview, ui_px(ui, 7), 0);
+        lv_obj_set_style_bg_color(preview, lv_color_hex(palette.colors[PXSYS_COLOR_BACKGROUND]), 0);
+        lv_obj_set_style_bg_opa(preview, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(preview, lv_color_hex(palette.colors[PXSYS_COLOR_OUTLINE_VARIANT]), 0);
+        lv_obj_set_style_border_width(preview, 1, 0);
+        lv_obj_t* sample = make_label(preview, "Aa", typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
+            lv_color_hex(palette.colors[PXSYS_COLOR_TEXT_SECONDARY]));
+        lv_obj_align(sample, LV_ALIGN_LEFT_MID, ui_px(ui, 6), 0);
+        lv_obj_t* swatch = lv_obj_create(preview);
+        style_plain(swatch);
+        lv_obj_set_size(swatch, LV_PCT(28), ui_px(ui, 12));
+        lv_obj_align(swatch, LV_ALIGN_RIGHT_MID, -ui_px(ui, 6), 0);
+        lv_obj_set_style_radius(swatch, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(swatch, lv_color_hex(palette.colors[PXSYS_COLOR_ACCENT]), 0);
+        lv_obj_set_style_bg_opa(swatch, LV_OPA_COVER, 0);
         caption = make_label(card, translated(ui, options[index].label,
                                                options[index].fallback),
                              typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
                              color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
-        lv_obj_set_width(caption, LV_PCT(100));
-        lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_align(caption, LV_ALIGN_BOTTOM_MID, 0, -ui_px(ui, 7));
+        lv_obj_set_width(caption, card_width - ui_px(ui, selected_card ? 40 : 20));
+        lv_obj_align(caption, LV_ALIGN_BOTTOM_LEFT, ui_px(ui, 2), -ui_px(ui, 6));
         if (selected_card) {
             lv_obj_t* check = make_settings_indicator(ui, card, true);
-            lv_obj_align(check, LV_ALIGN_BOTTOM_RIGHT, -ui_px(ui, 9), -ui_px(ui, 8));
+            lv_obj_align(check, LV_ALIGN_BOTTOM_RIGHT, -ui_px(ui, 2), -ui_px(ui, 6));
         }
     }
 }
@@ -7250,6 +7324,11 @@ static void draw_wifi_strength(lv_layer_t* layer, int32_t x, int32_t y, uint8_t 
 #endif
 
 #if PXSYS_REFERENCE_UI_WIFI
+static void wifi_status_icon_deleted(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    if (ui->wifi_status_icon == lv_event_get_current_target(event)) ui->wifi_status_icon = NULL;
+}
+
 static void wifi_icon_draw(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
     lv_obj_t* icon = lv_event_get_target(event);
@@ -7257,11 +7336,12 @@ static void wifi_icon_draw(lv_event_t* event) {
     lv_area_t area;
     lv_obj_get_coords(icon, &area);
     const int connected = radio_connected(ui, PXSYS_NETWORK_WIFI);
-    const uint8_t level = connected ? radio_signal_level(ui, PXSYS_NETWORK_WIFI) : 0;
+    const bool joining = ui->wifi_join_ssid[0] != 0;
+    const uint8_t level = joining ? 1 + (ui->wifi_join_tick / 300) % 4 : connected ? radio_signal_level(ui, PXSYS_NETWORK_WIFI) : 0;
     const lv_color_t active = bar_icon_color(ui, 0, PXSYS_COLOR_TEXT_PRIMARY);
     const lv_color_t inactive = bar_icon_color(ui, 0, PXSYS_COLOR_BORDER);
     draw_wifi_strength(layer, area.x1, area.y1, level, active, inactive);
-    if (!connected) {
+    if (!joining && !connected) {
         lv_draw_line_dsc_t slash;
         lv_draw_line_dsc_init(&slash);
         slash.p1.x = area.x1 + 2; slash.p1.y = area.y1 + 2;
@@ -7279,6 +7359,8 @@ static void make_wifi_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* parent,
     style_plain(icon);
     lv_obj_set_size(icon, 16, 16);
     lv_obj_set_pos(icon, x, center_y - 8);
+    ui->wifi_status_icon = icon;
+    lv_obj_add_event_cb(icon, wifi_status_icon_deleted, LV_EVENT_DELETE, ui);
     lv_obj_add_event_cb(icon, wifi_icon_draw, LV_EVENT_DRAW_MAIN, ui);
 }
 #endif
@@ -7935,31 +8017,34 @@ static void build_sound_settings(pxsys_reference_lvgl_t* ui,
 
 /* ---------------------------------------------------------------- About */
 
+#include "reference_about_logo.h"
+
+typedef enum {
+    ABOUT_HARDWARE,
+    ABOUT_MEMORY,
+    ABOUT_FIRMWARE,
+    ABOUT_SECTION_COUNT,
+} about_section_t;
+
 typedef struct {
-    const char* section_key;
-    const char* section_default;
+    about_section_t section;
     const char* label_key;
     const char* label_default;
     pxsys_reference_device_field_t field;
 } device_info_row_t;
 
 static const device_info_row_t kDeviceInfoRows[] = {
-    {"settings.about.section.system", "System", "settings.about.firmware.name",
-     "Firmware", PXSYS_REFERENCE_DEVICE_FIRMWARE_NAME},
-    {"settings.about.section.system", "System",
-     "settings.about.firmware.version", "Firmware version",
+    {ABOUT_HARDWARE, "settings.about.model", "Device model", PXSYS_REFERENCE_DEVICE_MODEL},
+    {ABOUT_HARDWARE, "settings.about.processor", "Processor", PXSYS_REFERENCE_DEVICE_PROCESSOR},
+    {ABOUT_HARDWARE, "settings.about.display", "Display", PXSYS_REFERENCE_DEVICE_DISPLAY},
+    {ABOUT_MEMORY, "settings.about.memory", "Memory", PXSYS_REFERENCE_DEVICE_MEMORY},
+    {ABOUT_MEMORY, "settings.about.storage", "Internal storage", PXSYS_REFERENCE_DEVICE_STORAGE},
+    {ABOUT_MEMORY, "settings.about.storage.removable", "Removable storage",
+     PXSYS_REFERENCE_DEVICE_REMOVABLE_STORAGE},
+    {ABOUT_FIRMWARE, "settings.about.firmware.name", "Firmware name",
+     PXSYS_REFERENCE_DEVICE_FIRMWARE_NAME},
+    {ABOUT_FIRMWARE, "settings.about.firmware.version", "Firmware version",
      PXSYS_REFERENCE_DEVICE_FIRMWARE_VERSION},
-    {"settings.about.section.system", "System",
-     "settings.about.system.version", "System version",
-     PXSYS_REFERENCE_DEVICE_SYSTEM_VERSION},
-    {"settings.about.section.system", "System", "settings.about.display",
-     "Display", PXSYS_REFERENCE_DEVICE_DISPLAY},
-    {"settings.about.section.memory", "Memory & storage",
-     "settings.about.memory", "Memory",
-     PXSYS_REFERENCE_DEVICE_MEMORY},
-    {"settings.about.section.memory", "Memory & storage",
-     "settings.about.storage", "Storage",
-     PXSYS_REFERENCE_DEVICE_STORAGE},
 };
 
 static void system_version_clicked(lv_event_t* event) {
@@ -7976,49 +8061,98 @@ static void system_version_clicked(lv_event_t* event) {
     rebuild(ui);
 }
 
+static void make_about_header(pxsys_reference_lvgl_t* ui,
+                              const pxsys_reference_layout_t* layout,
+                              const char* version) {
+    const bool short_view = layout->content.height < (uint32_t)ui_px(ui, 240);
+    const bool horizontal = version[0] != '\0' &&
+        layout->content.width >= (uint32_t)ui_px(ui, 232);
+    const lv_color_t ink = color_token(ui, PXSYS_COLOR_ON_PRIMARY_CONTAINER);
+    lv_obj_t* card = lv_obj_create(ui->content);
+    style_plain(card);
+    lv_obj_set_size(card, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(card, color_token(ui, PXSYS_COLOR_PRIMARY_CONTAINER), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, ui_px(ui, 16), 0);
+    lv_obj_set_style_pad_all(card, ui_px(ui, 14), 0);
+    if (short_view) lv_obj_set_style_pad_ver(card, ui_px(ui, 8), 0);
+    lv_obj_set_style_pad_column(card, ui_px(ui, 20), 0);
+    lv_obj_set_style_pad_row(card, ui_px(ui, 6), 0);
+    lv_obj_set_flex_flow(card, horizontal ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t* logo = lv_image_create(card);
+    lv_image_set_src(logo, &about_logo_image);
+    lv_image_set_inner_align(logo, LV_IMAGE_ALIGN_CONTAIN);
+    const int32_t logo_width = LV_MIN(ui_px(ui, short_view ? 112 : 136),
+        (int32_t)layout->content.width * (horizontal ? 45 : 60) / 100);
+    lv_obj_set_size(logo, logo_width, logo_width / 3);
+    lv_obj_set_style_image_recolor(logo, ink, 0);
+    lv_obj_set_style_image_recolor_opa(logo, LV_OPA_COVER, 0);
+    if (version[0] == '\0') return;
+
+    lv_obj_t* version_column = lv_obj_create(card);
+    style_plain(version_column);
+    lv_obj_set_size(version_column, horizontal ? 0 : LV_PCT(100), LV_SIZE_CONTENT);
+    if (horizontal) lv_obj_set_flex_grow(version_column, 1);
+    lv_obj_set_flex_flow(version_column, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(version_column, ui_px(ui, 2), 0);
+    const lv_text_align_t align = horizontal ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_CENTER;
+    lv_obj_t* caption = make_label(version_column,
+        translated(ui, "settings.about.system.version", "System version"),
+        typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION), ink);
+    lv_obj_t* value = make_label(version_column, version,
+        typography_font(ui, short_view ? PXSYS_TYPOGRAPHY_TITLE : PXSYS_TYPOGRAPHY_HEADLINE), ink);
+    lv_obj_set_width(caption, LV_PCT(100));
+    lv_obj_set_width(value, LV_PCT(100));
+    lv_obj_set_style_text_align(caption, align, 0);
+    lv_obj_set_style_text_align(value, align, 0);
+
+    if (!ui->developer_unlocked && ui->performance_get != NULL && ui->performance_set != NULL) {
+        navigation_tag_focus(card, "settings.about.system.version");
+        pxsys_lvgl_add_flags(card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_outline_width(card, ui_px(ui, 2), LV_STATE_FOCUS_KEY);
+        lv_obj_set_style_outline_color(card, color_token(ui, PXSYS_COLOR_ACCENT), LV_STATE_FOCUS_KEY);
+        lv_obj_set_style_bg_color(card, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH), LV_STATE_PRESSED);
+        lv_obj_add_event_cb(card, system_version_clicked, LV_EVENT_CLICKED, ui);
+    }
+}
+
 static void build_device_info_page(pxsys_reference_lvgl_t* ui,
                                    const pxsys_reference_layout_t* layout) {
+    static const char* const section_keys[] = {
+        "settings.about.section.hardware", "settings.about.section.memory", "settings.about.section.firmware"};
+    static const char* const section_names[] = {"Hardware", "Memory & storage", "Firmware"};
     char values[PXSYS_REFERENCE_DEVICE_FIELD_COUNT]
-               [PXSYS_REFERENCE_DEVICE_VALUE_MAX];
-    const char* section_key = NULL;
-    lv_obj_t* section = NULL;
-    size_t index;
+               [PXSYS_REFERENCE_DEVICE_VALUE_MAX] = {{0}};
+    bool populated[ABOUT_SECTION_COUNT] = {false};
+    lv_obj_t* sections[ABOUT_SECTION_COUNT] = {NULL};
     page_content_init(ui, layout);
-    if (ui->device_info == NULL) return;
-    memset(values, 0, sizeof(values));
-    ui->device_info(ui->device_info_context, values);
-    const bool has_system = values[PXSYS_REFERENCE_DEVICE_FIRMWARE_NAME][0] ||
-        values[PXSYS_REFERENCE_DEVICE_FIRMWARE_VERSION][0] ||
-        values[PXSYS_REFERENCE_DEVICE_SYSTEM_VERSION][0] ||
-        values[PXSYS_REFERENCE_DEVICE_DISPLAY][0];
-    const bool has_storage = values[PXSYS_REFERENCE_DEVICE_MEMORY][0] ||
-        values[PXSYS_REFERENCE_DEVICE_STORAGE][0];
+    if (ui->device_info != NULL) ui->device_info(ui->device_info_context, values);
+    make_about_header(ui, layout, values[PXSYS_REFERENCE_DEVICE_SYSTEM_VERSION]);
+    for (size_t i = 0; i < sizeof(kDeviceInfoRows) / sizeof(kDeviceInfoRows[0]); ++i) {
+        const device_info_row_t* row = &kDeviceInfoRows[i];
+        populated[row->section] |= values[row->field][0] != '\0';
+    }
     lv_obj_t* columns[2];
-    make_settings_columns(ui, layout, has_system && has_storage, columns);
-    for (index = 0; index < sizeof(kDeviceInfoRows) / sizeof(kDeviceInfoRows[0]);
-         ++index) {
-        const device_info_row_t* row = &kDeviceInfoRows[index];
+    make_settings_columns(ui, layout, populated[ABOUT_HARDWARE] &&
+        (populated[ABOUT_MEMORY] || populated[ABOUT_FIRMWARE]), columns);
+    for (size_t i = 0; i < sizeof(kDeviceInfoRows) / sizeof(kDeviceInfoRows[0]); ++i) {
+        const device_info_row_t* row = &kDeviceInfoRows[i];
         if (values[row->field][0] == '\0') continue;
-        if (section_key == NULL || strcmp(section_key, row->section_key) != 0) {
-            const bool storage = row->field == PXSYS_REFERENCE_DEVICE_MEMORY ||
-                                 row->field == PXSYS_REFERENCE_DEVICE_STORAGE;
-            section = make_settings_section(
-                ui, columns[storage], translated(ui, row->section_key, row->section_default));
-            section_key = row->section_key;
-        }
-        const bool unlock_row = !ui->developer_unlocked &&
-            ui->performance_get != NULL && ui->performance_set != NULL &&
-            row->field == PXSYS_REFERENCE_DEVICE_SYSTEM_VERSION;
+        const about_section_t group = row->section;
+        if (sections[group] == NULL)
+            sections[group] = make_settings_section(ui, columns[group != ABOUT_HARDWARE],
+                translated(ui, section_keys[group], section_names[group]));
         (void)make_settings_row(
-            ui, layout, section, NULL, PXSYS_COLOR_ACCENT,
+            ui, layout, sections[group], NULL, PXSYS_COLOR_ACCENT,
             translated(ui, row->label_key, row->label_default),
-            values[row->field],
-            unlock_row ? system_version_clicked : NULL, unlock_row ? ui : NULL);
+            values[row->field], NULL, NULL);
     }
     if (!ui->developer_unlocked || ui->performance_get == NULL ||
         ui->performance_set == NULL)
         return;
-    section = make_settings_section(
+    lv_obj_t* section = make_settings_section(
         ui, columns[1], translated(ui, "settings.section.developer", "Developer"));
     make_performance_setting(
         ui, layout, section, PXSYS_REFERENCE_PERFORMANCE_OVERLAY,
@@ -8364,7 +8498,7 @@ static void wifi_connect_selected(pxsys_reference_lvgl_t* ui,
     ui->wifi_input_stage = 0;
     ui->wifi_input_draft[0] = '\0';
     if (was_input || ui->wifi_scan_start == NULL) rebuild(ui);
-    if (ui->wifi_scan_start != NULL)
+    if (!ui->wifi_join_target && ui->wifi_scan_start != NULL)
         settings_message(ui, translated(ui, "settings.wifi.connecting", "Connecting…"),
                          PXSYS_TOAST_DEFAULT);
 }
@@ -8739,7 +8873,8 @@ static void wifi_row_icon_draw(lv_event_t* event) {
 static void live_wifi_icon_event(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
     if (lv_event_get_code(event) == LV_EVENT_DRAW_MAIN_END) {
-        const uint8_t level = radio_connected(ui, PXSYS_NETWORK_WIFI)
+        const uint8_t level = ui->wifi_join_ssid[0] ? 1 + (ui->wifi_join_tick / 300) % 4
+                            : radio_connected(ui, PXSYS_NETWORK_WIFI)
                             ? radio_signal_level(ui, PXSYS_NETWORK_WIFI) : 0;
         draw_wifi_row(event, level);
     } else if (lv_event_get_code(event) == LV_EVENT_DELETE &&
@@ -8757,6 +8892,57 @@ static void set_live_wifi_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* row) {
 static void set_wifi_row_level(lv_obj_t* row, uint8_t level) {
     lv_obj_add_event_cb(lv_obj_get_child(row, 0), wifi_row_icon_draw, LV_EVENT_DRAW_MAIN_END,
                         (void*)(uintptr_t)level);
+}
+
+static void wifi_info_draw(lv_event_t* event) {
+    lv_obj_t* button = lv_event_get_current_target(event);
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    lv_area_t box;
+    lv_obj_get_coords(button, &box);
+    const int32_t x = (box.x1 + box.x2) / 2;
+    const int32_t y = (box.y1 + box.y2) / 2;
+    const int32_t r = LV_MAX(7, ui_px(ui, 8));
+    const int32_t stroke = LV_MAX(1, ui_px(ui, 2));
+    const lv_color_t ink = color_token(ui, PXSYS_COLOR_ACCENT);
+    lv_draw_rect_dsc_t shape;
+    lv_draw_rect_dsc_init(&shape);
+    shape.radius = LV_RADIUS_CIRCLE;
+    shape.bg_opa = LV_OPA_TRANSP;
+    shape.border_width = stroke;
+    shape.border_color = ink;
+    lv_layer_t* layer = lv_event_get_layer(event);
+    lv_area_t ring = {x - r, y - r, x + r, y + r};
+    lv_draw_rect(layer, &shape, &ring);
+    shape.border_width = 0;
+    shape.bg_opa = LV_OPA_COVER;
+    shape.bg_color = ink;
+    const int32_t left = x - stroke / 2;
+    lv_area_t dot = {left, y - r / 2, left + stroke - 1, y - r / 2 + stroke - 1};
+    lv_area_t stem = {left, y - 1, left + stroke - 1, y + r / 2};
+    lv_draw_rect(layer, &shape, &dot);
+    lv_draw_rect(layer, &shape, &stem);
+}
+
+static void wifi_property(pxsys_reference_lvgl_t* ui, lv_obj_t* panel, const char* name,
+                          const char* value, bool compact) {
+    lv_obj_t* row = lv_obj_create(panel);
+    style_plain(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, compact ? LV_FLEX_FLOW_COLUMN : LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_gap(row, ui_px(ui, compact ? 2 : 8), 0);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+    lv_obj_t* key = make_label(row, name, typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION),
+                               color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
+    lv_obj_set_width(key, compact ? LV_PCT(100) : LV_PCT(37));
+    lv_obj_t* field = make_label(row, value, typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
+                                 color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
+    if (compact) lv_obj_set_width(field, LV_PCT(100));
+    else {
+        lv_obj_set_width(field, 0);
+        lv_obj_set_flex_grow(field, 1);
+        lv_obj_set_style_text_align(field, LV_TEXT_ALIGN_RIGHT, 0);
+    }
+    lv_label_set_long_mode(field, LV_LABEL_LONG_MODE_WRAP);
 }
 
 static void wifi_details_clicked(lv_event_t* event) {
@@ -8779,7 +8965,7 @@ static void wifi_details_clicked(lv_event_t* event) {
     lv_obj_t* title = make_label(panel, ap.ssid, typography_font(ui, PXSYS_TYPOGRAPHY_TITLE),
                                  color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
     lv_obj_set_width(title, LV_PCT(100));
-    char bssid[18], channel[8], signal[16], text[384];
+    char bssid[18], channel[8], signal[16];
     const char* unknown = translated(ui, "settings.wifi.unknown", "Unknown");
     snprintf(bssid, sizeof(bssid), "%02X:%02X:%02X:%02X:%02X:%02X",
              ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3], ap.bssid[4], ap.bssid[5]);
@@ -8791,19 +8977,14 @@ static void wifi_details_clicked(lv_event_t* event) {
         ? translated(ui, "settings.wifi.open", "Open network") : ap.security;
     if (strcmp(security, "Secured") == 0)
         security = translated(ui, "settings.wifi.protected_unknown", "Secured (type unknown)");
-    snprintf(text, sizeof(text), "%s  %s\n%s  %s\n%s  %s\n%s  %s\n%s  %s%s%s",
-             ap.bssid_from_scan ? translated(ui, "settings.wifi.scan_bssid", "BSSID (scan match)") : "BSSID",
-             memcmp(ap.bssid, (const uint8_t[6]){0}, 6) ? bssid : unknown,
-             translated(ui, "settings.wifi.band", "Band"), band,
-             translated(ui, "settings.wifi.channel", "Channel"), ap.channel ? channel : unknown,
-             translated(ui, "settings.wifi.security", "Security"), security[0] ? security : unknown,
-             translated(ui, "settings.wifi.signal", "Signal"), ap.rssi ? signal : unknown,
-             ap.ipv4[0] ? "\nIPv4  " : "", ap.ipv4);
-    lv_obj_t* body = make_label(panel, text, typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
-                                color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
-    lv_obj_set_width(body, LV_PCT(100));
-    lv_label_set_long_mode(body, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_set_style_text_line_space(body, ui_px(ui, 6), 0);
+    const bool compact = layout.content.width < (uint32_t)ui_px(ui, 300);
+    wifi_property(ui, panel, translated(ui, "settings.wifi.signal", "Signal"), ap.rssi ? signal : unknown, compact);
+    wifi_property(ui, panel, translated(ui, "settings.wifi.band", "Band"), band, compact);
+    wifi_property(ui, panel, translated(ui, "settings.wifi.channel", "Channel"), ap.channel ? channel : unknown, compact);
+    wifi_property(ui, panel, translated(ui, "settings.wifi.security", "Security"), *security ? security : unknown, compact);
+    wifi_property(ui, panel, ap.bssid_from_scan ? translated(ui, "settings.wifi.scan_bssid", "BSSID (scan match)") : "BSSID",
+                  memcmp(ap.bssid, (const uint8_t[6]){0}, 6) ? bssid : unknown, compact);
+    if (ap.ipv4[0]) wifi_property(ui, panel, "IPv4", ap.ipv4, compact);
     make_page_button(ui, panel, translated(ui, "settings.wifi.done", "Done"),
                      PXA_LVGL_ACTION_SECONDARY, page_dialog_scrim_clicked, ui);
 }
@@ -8823,7 +9004,8 @@ static void wifi_render_networks(pxsys_reference_lvgl_t* ui, size_t count) {
     if (scan_failed || scanning) count = ui->wifi_network_count;
     if (count > PXSYS_REFERENCE_WIFI_NETWORK_MAX) count = PXSYS_REFERENCE_WIFI_NETWORK_MAX;
     ui->wifi_network_count = count;
-    if (count == 0 || scanning || scan_failed) {
+    if (count == 0 || scanning || scan_failed ||
+        (count == 1 && connected_ssid[0] && !strcmp(connected_ssid, ui->wifi_networks[0].ssid))) {
         const char* key = scanning ? "settings.wifi.searching" :
                           scan_failed ? "settings.wifi.failed" : "settings.wifi.none";
         const char* fallback = scanning ? "Searching…" :
@@ -8837,22 +9019,24 @@ static void wifi_render_networks(pxsys_reference_lvgl_t* ui, size_t count) {
     for (size_t index = 0; index < count; ++index) {
         char detail[48];
         const pxsys_reference_wifi_network_t* network = &ui->wifi_networks[index];
-        if (connected_ssid[0] != '\0' &&
-            strcmp(network->ssid, connected_ssid) == 0)
-            snprintf(detail, sizeof(detail), "%s",
-                     translated(ui, "state.connected", "Connected"));
+        if ((connected_ssid[0] && strcmp(network->ssid, connected_ssid) == 0) ||
+            (ui->wifi_join_ssid[0] && strcmp(network->ssid, ui->wifi_join_ssid) == 0)) continue;
+        const char* state = NULL;
+        if (wifi_network_saved(ui, network->ssid))
+            state = translated(ui, "settings.wifi.saved_network", "Saved");
+        else if (network->secured != 2)
+            state = network->secured ? translated(ui, "settings.wifi.secured", "Secured")
+                                     : translated(ui, "settings.wifi.open", "Open network");
+        if (network->rssi)
+            snprintf(detail, sizeof(detail), "%d dBm%s%s", network->rssi, state ? "  ·  " : "", state ? state : "");
         else
-            snprintf(detail, sizeof(detail), "%d dBm  %s", network->rssi,
-                     wifi_network_saved(ui, network->ssid)
-                         ? translated(ui, "settings.wifi.saved_network", "Saved")
-                         : network->secured == 2 ? translated(ui, "settings.wifi.unknown_security", "Security unknown")
-                         : translated(ui, network->secured ? "settings.wifi.secured" :
-                                                            "settings.wifi.open",
-                                      network->secured ? "Secured" : "Open network"));
+            snprintf(detail, sizeof(detail), "%s", state ? state : "");
         ui->wifi_network_controls[index].ui = ui;
         ui->wifi_network_controls[index].index = index;
         lv_obj_t* row = make_settings_row(ui, &layout, ui->wifi_network_list, "",
-            PXSYS_COLOR_ACCENT, network->ssid, detail, wifi_network_clicked, &ui->wifi_network_controls[index]);
+            PXSYS_COLOR_TEXT_SECONDARY, network->ssid, detail[0] ? detail : NULL, wifi_network_clicked,
+            &ui->wifi_network_controls[index]);
+        lv_obj_set_style_bg_opa(lv_obj_get_child(row, 0), LV_OPA_TRANSP, 0);
         const int rssi = network->rssi;
         set_wifi_row_level(row, rssi == 0 ? 0 : rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -75 ? 2 : 1);
         if (ui->wifi_details) {
@@ -8860,10 +9044,12 @@ static void wifi_render_networks(pxsys_reference_lvgl_t* ui, size_t count) {
             pxsys_lvgl_remove_flags(info, LV_OBJ_FLAG_EVENT_BUBBLE);
             const pxa_lvgl_dialog_style_t style = dialog_style(ui);
             pxa_lvgl_dialog_action_style(info, &style, PXA_LVGL_ACTION_SECONDARY);
-            lv_obj_set_size(info, ui_px(ui, 40), ui_px(ui, 36));
-            lv_obj_t* eye = make_label(info, LV_SYMBOL_EYE_OPEN, typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
-                                       color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
-            lv_obj_center(eye);
+            lv_obj_set_size(info, ui_px(ui, 44), ui_px(ui, 44));
+            lv_obj_set_style_bg_opa(info, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(info, LV_OPA_20, LV_STATE_PRESSED);
+            lv_obj_set_style_border_width(info, 0, 0);
+            lv_obj_set_style_shadow_width(info, 0, 0);
+            lv_obj_add_event_cb(info, wifi_info_draw, LV_EVENT_DRAW_MAIN_END, ui);
             navigation_tag_focus(info, translated(ui, "settings.wifi.properties", "Network properties"));
             lv_obj_add_event_cb(info, wifi_details_clicked, LV_EVENT_CLICKED, &ui->wifi_network_controls[index]);
         }
@@ -8959,7 +9145,12 @@ static void build_wifi_page(pxsys_reference_lvgl_t* ui,
         if (ui->app_ime_timer != NULL) lv_timer_ready(ui->app_ime_timer);
         return;
     }
-    if (ui->wifi_current != NULL &&
+    if (ui->wifi_join_ssid[0]) {
+        lv_obj_t* section = make_settings_section(ui, ui->content, NULL);
+        lv_obj_t* row = make_settings_row(ui, layout, section, "", PXSYS_COLOR_ACCENT, ui->wifi_join_ssid,
+            translated(ui, "settings.wifi.connecting", "Connecting…"), NULL, NULL);
+        set_live_wifi_icon(ui, row);
+    } else if (ui->wifi_current != NULL &&
         ui->wifi_current(ui->wifi_context, connected_ssid,
                          sizeof(connected_ssid)) && connected_ssid[0] != '\0') {
         lv_obj_t* connected = make_settings_section(
@@ -9012,24 +9203,23 @@ static void build_wifi_page(pxsys_reference_lvgl_t* ui,
                 wifi_saved_clicked, &ui->wifi_saved_controls[index]);
         }
     }
-    const bool wide = layout->content.width >= (uint32_t)ui_px(ui, 330);
-    lv_obj_t* actions = lv_obj_create(ui->content);
-    style_plain(actions);
-    lv_obj_set_size(actions, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(actions, wide ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_gap(actions, ui_px(ui, 6), 0);
-    button = make_page_button(
-        ui, actions, translated(ui, "settings.wifi.scan", "Refresh"),
-        PXA_LVGL_ACTION_PRIMARY, wifi_scan_clicked, ui);
-    lv_obj_set_width(button, wide ? 0 : LV_PCT(100));
-    if (wide) lv_obj_set_flex_grow(button, 1);
-    button = make_page_button(
-        ui, actions, translated(ui, "settings.wifi.add", "Add network manually"),
-        PXA_LVGL_ACTION_SECONDARY, wifi_add_clicked, ui);
-    lv_obj_set_width(button, wide ? 0 : LV_PCT(100));
-    if (wide) lv_obj_set_flex_grow(button, 1);
-    ui->wifi_network_list = make_settings_section(
-        ui, ui->content, translated(ui, "settings.wifi.networks", "Available networks"));
+    lv_obj_t* group = lv_obj_create(ui->content);
+    style_plain(group);
+    lv_obj_set_size(group, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(group, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(group, ui_px(ui, 5), 0);
+    lv_obj_t* heading = lv_obj_create(group);
+    style_plain(heading);
+    lv_obj_set_size(heading, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(heading, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(heading, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(heading, ui_px(ui, 9), 0);
+    label = make_label(heading, translated(ui, "settings.wifi.networks", "Available networks"),
+                       typography_font(ui, PXSYS_TYPOGRAPHY_LABEL), color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
+    lv_obj_set_flex_grow(label, 1);
+    lv_obj_t* refresh = make_settings_header_button(ui, heading, LV_SYMBOL_REFRESH, 0xF021, wifi_scan_clicked);
+    navigation_tag_focus(refresh, "settings.wifi.scan");
+    ui->wifi_network_list = make_settings_section(ui, group, NULL);
     wifi_render_networks(ui, ui->wifi_scan_state);
     if (ui->wifi_scan_state == PXSYS_REFERENCE_WIFI_SCANNING &&
         ui->wifi_scan_timer != NULL)
@@ -10867,7 +11057,6 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
     if (ui->chooser_epoch) page_close_dialogs(ui);
 #endif
     /* Dialogs are children of root and are deleted by lv_obj_clean(). */
-    ui->language_dialog = NULL;
     ui->app_dialog = NULL;
     ui->confirm_dialog = NULL;
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS && PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
@@ -10951,7 +11140,7 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
         const int32_t list_top = (settings ? title_height : header_height) + page_row_gap(ui, &layout);
         const bool fixed_header = (int32_t)layout.content.height >= list_top + ui_px(ui, 88) &&
             (settings || ui->active_page == REFERENCE_PAGE_BLUETOOTH || ui->active_page == REFERENCE_PAGE_APP_MANAGER ||
-             ui->active_page == REFERENCE_PAGE_INPUT_METHOD_APPS ||
+             ui->active_page == REFERENCE_PAGE_INPUT_METHOD_APPS || ui->active_page == REFERENCE_PAGE_LANGUAGE ||
              (ui->active_page == REFERENCE_PAGE_FILE_MANAGER && ui->file_edit_mode == 0) ||
              (ui->active_page == REFERENCE_PAGE_WIFI && ui->wifi_input_stage == 0));
         int32_t viewport_height = (int32_t)layout.content.height;
@@ -11026,6 +11215,9 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
             } else if (ui->active_page == REFERENCE_PAGE_WIFI) {
                 title_key = "settings.wifi";
                 title_default = "Wi-Fi";
+            } else if (ui->active_page == REFERENCE_PAGE_LANGUAGE) {
+                title_key = "settings.language";
+                title_default = "Language";
             } else if (ui->active_page == REFERENCE_PAGE_APPEARANCE) {
                 title_key = "settings.appearance";
                 title_default = "Appearance";
@@ -11076,6 +11268,11 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
                     ui, title_parent, LV_SYMBOL_PLUS, 0xF067, file_new_folder_clicked);
                 navigation_tag_focus(add, "settings.files.new_folder");
             }
+            if (ui->active_page == REFERENCE_PAGE_WIFI && ui->wifi_input_stage == 0) {
+                lv_obj_t* add = make_settings_header_button(
+                    ui, title_parent, LV_SYMBOL_PLUS, 0xF067, wifi_add_clicked);
+                navigation_tag_focus(add, "settings.wifi.add");
+            }
 #endif
         }
         if (ui->active_page == REFERENCE_PAGE_HOME)
@@ -11090,6 +11287,8 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
         else if (ui->active_page == REFERENCE_PAGE_WIFI)
             build_wifi_page(ui, &layout);
 #endif
+        else if (ui->active_page == REFERENCE_PAGE_LANGUAGE)
+            build_language_page(ui, &layout);
         else if (ui->active_page == REFERENCE_PAGE_APPEARANCE)
             build_appearance_page(ui, &layout);
         else if (ui->active_page == REFERENCE_PAGE_INPUT_METHOD)
@@ -11687,6 +11886,22 @@ static void notification_refresh_values(pxsys_reference_lvgl_t* ui) {
 static void status_refresh_poll(lv_timer_t* timer) {
     pxsys_reference_lvgl_t* ui = lv_timer_get_user_data(timer);
     if (!ui_valid(ui)) return;
+    if (ui->wifi_join_target && lv_tick_elaps(ui->wifi_join_tick) >= 300) {
+        ui->wifi_join_tick = lv_tick_get();
+        char target[PXSYS_REFERENCE_WIFI_SSID_MAX] = {0};
+        if (ui->wifi_join_target(ui->wifi_context, target, sizeof(target))) {
+            const bool changed = strcmp(ui->wifi_join_ssid, target) != 0;
+            if (changed) {
+                snprintf(ui->wifi_join_ssid, sizeof(ui->wifi_join_ssid), "%s", target);
+                ui->status_settings_pending |= REFERENCE_SETTINGS_STATUS_NETWORK;
+                ui->status_refresh_pending = 1;
+            }
+            if (changed || *target) {
+                if (ui->wifi_status_icon) lv_obj_invalidate(ui->wifi_status_icon);
+                if (ui->wifi_live_icon) lv_obj_invalidate(ui->wifi_live_icon);
+            }
+        }
+    }
 #if REFERENCE_BT_SETTINGS
     if (ui->settings_bluetooth_watch && ui->settings_bluetooth_switch &&
         !status_interaction_active(ui))
@@ -12294,6 +12509,8 @@ pxsys_status_t pxsys_reference_lvgl_create(
 #endif
     if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, wifi_connect_saved) + sizeof(config->wifi_connect_saved))
         ui->wifi_connect_saved = config->wifi_connect_saved;
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, wifi_join_target) + sizeof(config->wifi_join_target))
+        ui->wifi_join_target = config->wifi_join_target;
     ui->wifi_current = config->wifi_current;
     ui->wifi_saved_list = config->wifi_saved_list;
     ui->wifi_forget = config->wifi_forget;
@@ -12511,10 +12728,6 @@ bool pxsys_reference_lvgl_dismiss_overlay(pxsys_reference_lvgl_t* ui) {
         return true;
     }
     if (ui->locked) return true;
-    if (ui->language_dialog != NULL) {
-        close_language_dialog(ui);
-        return true;
-    }
     if (task_switcher_is_open(ui)) {
         close_task_switcher(ui);
         return true;
@@ -12592,7 +12805,6 @@ lv_obj_t* pxsys_reference_lvgl_key_navigation_scope(pxsys_reference_lvgl_t* ui) 
     if (ui->app_ime != NULL && !lv_obj_is_hidden(ui->app_ime)) return ui->app_ime;
     if (ui->confirm_dialog != NULL) return ui->confirm_dialog;
     if (ui->app_dialog != NULL) return ui->app_dialog;
-    if (ui->language_dialog != NULL) return ui->language_dialog;
     /* Input adapters can detach their group while consuming the held Back or
      * Home key after the page has already returned. Reattach its remembered
      * target before the adapter recollects controls; never override live focus. */

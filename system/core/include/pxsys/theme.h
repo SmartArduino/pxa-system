@@ -131,6 +131,7 @@ typedef struct pxsys_theme_service pxsys_theme_service_t;
 
 void pxsys_theme_snapshot_init(pxsys_theme_snapshot_t* snapshot, pxsys_color_scheme_t scheme);
 const char* pxsys_theme_palette_name(pxsys_theme_palette_t palette);
+/* Resolves built-in colors using the snapshot's effective scheme and contrast. */
 pxsys_status_t pxsys_theme_snapshot_apply_palette(pxsys_theme_snapshot_t* snapshot,
                                                   pxsys_theme_palette_t palette);
 pxsys_status_t pxsys_theme_snapshot_init_custom(pxsys_theme_snapshot_t* snapshot,
