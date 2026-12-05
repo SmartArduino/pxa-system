@@ -127,6 +127,23 @@ inline constexpr std::uint32_t controller_up = 1u << 0, controller_down = 1u << 
     controller_l = 1u << 10, controller_r = 1u << 11;
 inline constexpr std::uint32_t controller_button_mask = 0xfff;
 
+// Optional UI event 11. Each present stick reports its full signed axes, positive Y down.
+struct ControllerAxes {
+    std::uint8_t controller{}, sticks{};
+    std::int16_t lx{},ly{},rx{},ry{};
+    std::uint64_t timestamp_us{};
+};
+inline Result<ControllerAxes> decode_controller_axes(const Event& e) noexcept {
+    if(e.service!=3||e.opcode!=0x8001||e.token||e.payload.size()!=36||
+       wire::get16(e.payload.data()+12)!=11)return std::unexpected(Error::protocol_error);
+    const auto* p=e.payload.data()+24;
+    if(p[1]>std::byte{3}||wire::get16(p+2)||
+       (!(std::to_integer<unsigned>(p[1])&1)&&wire::get32(p+4))||
+       (!(std::to_integer<unsigned>(p[1])&2)&&wire::get32(p+8)))return std::unexpected(Error::protocol_error);
+    return ControllerAxes{std::to_integer<std::uint8_t>(p[0]),std::to_integer<std::uint8_t>(p[1]),
+        std::bit_cast<std::int16_t>(wire::get16(p+4)),std::bit_cast<std::int16_t>(wire::get16(p+6)),
+        std::bit_cast<std::int16_t>(wire::get16(p+8)),std::bit_cast<std::int16_t>(wire::get16(p+10)),wire::get64(e.payload.data()+16)};
+}
 struct ControllerState {
     std::uint32_t surface{}, node{}, generation{}, buttons{};
     std::uint64_t timestamp_us{};

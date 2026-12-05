@@ -531,7 +531,7 @@ pxa_status_t pxa_ui_queue_event(pxa_ui_service_t *service,
     uint8_t reliable;
     uint64_t key;
     if (!service_valid(service) || kind < PXA_UI_EVENT_ACTION ||
-        kind > PXA_UI_EVENT_CONTROLLER_STATE ||
+        kind > PXA_UI_EVENT_CONTROLLER_AXES ||
         (value == NULL && value_size != 0) ||
         value_size > PXA_MAX_CONTROL_MESSAGE - PXA_ENVELOPE_SIZE - 24u)
         return PXA_STATUS_INVALID_ARGUMENT;
@@ -553,6 +553,15 @@ pxa_status_t pxa_ui_queue_event(pxa_ui_service_t *service,
          (((const uint8_t *)value)[1] == 0 &&
           pxa_read_u32((const uint8_t *)value + 4) != 0)))
         return PXA_STATUS_INVALID_ARGUMENT;
+    if (kind == PXA_UI_EVENT_CONTROLLER_AXES) {
+        const uint8_t *axes = value;
+        if (!(service->config.features & PXA_UI_FEATURE_CONTROLLER_AXES) ||
+            value_size != 12 || axes[1] > 3 || axes[2] || axes[3] ||
+            (!(axes[1] & 1) && pxa_read_u32(axes + 4)) ||
+            (!(axes[1] & 2) && pxa_read_u32(axes + 8)))
+            return PXA_STATUS_INVALID_ARGUMENT;
+        flags = PXA_UI_EVENT_FLAG_COALESCIBLE;
+    }
     entry = pxa_ui_find_entry(service, component);
     target = pxa_ui_registry_find_const(entry, surface, node);
     if (target == NULL || (target->event_mask & (UINT64_C(1) << (kind - 1u))) == 0)
@@ -579,7 +588,7 @@ pxa_status_t pxa_ui_queue_event(pxa_ui_service_t *service,
     /* Coalescible events keep one pending instance per source. Pointer events
      * must key on the pointer id too, otherwise one finger's move overwrites
      * another finger's move aimed at the same node. */
-    if (!reliable && kind == PXA_UI_EVENT_POINTER)
+    if (!reliable && (kind == PXA_UI_EVENT_POINTER || kind == PXA_UI_EVENT_CONTROLLER_AXES))
         key |= (uint64_t)((const uint8_t *)value)[0] << 32;
     /* Copy directly into the existing bounded Core event pool. Avoid one
      * temporary heap allocation and a second value copy for every input. */
@@ -592,14 +601,16 @@ pxa_status_t pxa_ui_queue_event(pxa_ui_service_t *service,
 }
 
 static uint64_t supported_events(const pxa_ui_service_t *service) {
-    uint64_t mask = (UINT64_C(1) << PXA_UI_EVENT_CONTROLLER_STATE) - 1u;
+    uint64_t mask = (UINT64_C(1) << PXA_UI_EVENT_CONTROLLER_AXES) - 1u;
+    if (!(service->config.features & PXA_UI_FEATURE_CONTROLLER_AXES))
+        mask &= ~PXA_UI_EVENT_MASK_CONTROLLER_AXES;
     if (!(service->config.features & PXA_UI_FEATURE_CONTROLLER_INPUT))
         mask &= ~PXA_UI_EVENT_MASK_CONTROLLER_STATE;
     return mask;
 }
 
 static uint64_t event_bit(uint16_t kind) {
-    return kind >= PXA_UI_EVENT_ACTION && kind <= PXA_UI_EVENT_CONTROLLER_STATE
+    return kind >= PXA_UI_EVENT_ACTION && kind <= PXA_UI_EVENT_CONTROLLER_AXES
                ? UINT64_C(1) << (kind - 1u) : 0;
 }
 

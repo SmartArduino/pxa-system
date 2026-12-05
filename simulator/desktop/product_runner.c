@@ -2376,11 +2376,30 @@ static void dispatch_lifecycle(product_host_t *host) {
 
 static void dispatch_controller(product_host_t *host, desktop_controller_t *input,
     uint32_t *previous, uint64_t *refreshed) {
-    const uint32_t buttons = desktop_controller_poll(input, host->focused);
+    const int axes_client = pxa_ui_accepts_event(host->ui, host->active_component,
+        PXA_UI_PRIMARY_SURFACE, 1, PXA_UI_EVENT_CONTROLLER_AXES);
+    const uint32_t buttons = desktop_controller_poll(input, host->focused, !axes_client);
     const uint64_t now = now_us(NULL);
     uint8_t value[8] = {0, 1, 0, 0};
     if (host->media_root && desktop_media_import_controller(host->media_root,buttons,now)) {
         *previous=buttons; *refreshed=now; return;
+    }
+    if (axes_client) {
+        uint8_t axes[12] = {0};
+        if (input->pad && host->focused) {
+            for (unsigned i = 0; i < 4; ++i) {
+                SDL_GameControllerAxis axis = (SDL_GameControllerAxis)(SDL_CONTROLLER_AXIS_LEFTX+i);
+                if (SDL_GameControllerGetBindForAxis(input->pad,axis).bindType != SDL_CONTROLLER_BINDTYPE_NONE) {
+                    axes[1] |= 1u << (i/2);
+                    pxa_write_u16(axes+4+2*i,(uint16_t)SDL_GameControllerGetAxis(input->pad,axis));
+                }
+            }
+        }
+        if ((memcmp(input->sent_axes,axes,sizeof(axes)) || (axes[1] && now-input->axes_refresh>250000)) &&
+            pxa_ui_queue_event(host->ui,host->active_component,PXA_UI_PRIMARY_SURFACE,1,
+                PXA_UI_EVENT_CONTROLLER_AXES,PXA_UI_EVENT_FLAG_COALESCIBLE,now,axes,sizeof(axes))==PXA_STATUS_OK) {
+            memcpy(input->sent_axes,axes,sizeof(axes)); input->axes_refresh=now;
+        }
     }
     if (buttons == *previous && now-*refreshed < 50000) return;
     if (!pxa_ui_accepts_event(host->ui, host->active_component,
@@ -3868,7 +3887,7 @@ static int run_product_simulator(const options_t *input,
     ui_config.now_us = now_us; ui_config.features = PXA_UI_FEATURE_CANVAS |
         PXA_UI_FEATURE_VIRTUAL_LIST | PXA_UI_FEATURE_GRID |
         PXA_UI_FEATURE_RGB565_BITMAP |
-        PXA_UI_FEATURE_CONTROLLER_INPUT | PXA_UI_FEATURE_MULTIPLE_SURFACES |
+        PXA_UI_FEATURE_CONTROLLER_INPUT | PXA_UI_FEATURE_CONTROLLER_AXES | PXA_UI_FEATURE_MULTIPLE_SURFACES |
         PXA_UI_FEATURE_CANVAS_STREAM_IO;
     if (!owns_display || host.ime_directory) ui_config.features |= PXA_UI_FEATURE_TEXT_INPUT_CONTROL;
     ui_config.features |= PXA_UI_FEATURE_DYNAMIC_TEXT | PXA_UI_FEATURE_PASSWORD_INPUT | PXA_UI_FEATURE_FONT_GLYPH | PXA_UI_FEATURE_IMAGE_SAMPLING;
@@ -3915,12 +3934,12 @@ static int run_product_simulator(const options_t *input,
     {
         static const char hex[] = "0123456789abcdef";
         const char *state_root = options.state_root;
-        if (manifest->publisher_key_id == NULL) goto done;
+        if (manifest->management_key_id == NULL) goto done;
         for (size_t index = 0; index < PXA_PACKAGE_DIGEST_BYTES; ++index) {
             publisher_hex[2u * index] =
-                hex[manifest->publisher_key_id[index] >> 4];
+                hex[manifest->management_key_id[index] >> 4];
             publisher_hex[2u * index + 1u] =
-                hex[manifest->publisher_key_id[index] & 15u];
+                hex[manifest->management_key_id[index] & 15u];
         }
         if (state_root == NULL) {
             const size_t package_path_size = strlen(options.package_path);

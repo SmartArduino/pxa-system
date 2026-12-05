@@ -99,6 +99,9 @@ template<class App> struct AppInput {
     static constexpr bool controller = requires(App& app, Context& ctx, const input::ControllerState& e) {
         app.on_controller(ctx, e);
     };
+    static constexpr bool axes = requires(App& app, Context& ctx, const input::ControllerAxes& e) {
+        { app.on_controller_axes(ctx,e) } -> std::same_as<void>;
+    };
     static constexpr bool pointer = requires(App& app, Context& ctx, const input::Pointer& e) {
         app.on_pointer(ctx, e);
     };
@@ -107,6 +110,7 @@ template<class App> struct AppInput {
     };
     static constexpr std::uint64_t mask = [] {
         std::uint64_t value = 0;
+        if constexpr (axes) value |= ui::protocol::event_mask_axes;
         if constexpr (controller) {
             static_assert(requires(App& app, Context& ctx, const input::ControllerState& e) {
                 { app.on_controller(ctx, e) } -> std::same_as<void>;
@@ -489,6 +493,14 @@ private:
                 wire::get32(event.payload.data() + 4) != 1 ||
                 wire::get32(event.payload.data() + 8) != ui_.generation()) return false;
             const auto kind = wire::get16(event.payload.data() + 12);
+            if constexpr (Inputs::axes) {
+                if (kind == ui::protocol::event_axes_kind) {
+                    auto axes = input::decode_controller_axes(event);
+                    if (!axes) return std::unexpected(axes.error());
+                    if (context_.foreground()) app_->on_controller_axes(context_,*axes);
+                    return true;
+                }
+            }
             if constexpr (Inputs::controller) {
                 if (kind == ui::protocol::event_controller_kind) {
                     auto state = input::decode_controller(event);

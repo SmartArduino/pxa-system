@@ -167,7 +167,7 @@ int main(int argc, char **argv) {
         goto done;
     }
     if (manifest == NULL ||
-        manifest->publisher_key_id == NULL ||
+        manifest->management_key_id == NULL ||
         manifest->app_id.size != strlen(options.expected_id) ||
         memcmp(manifest->app_id.data, options.expected_id,
                manifest->app_id.size) != 0) {
@@ -176,7 +176,7 @@ int main(int argc, char **argv) {
     }
     if (options.action != NULL) {
         status = pxsys_desktop_package_manage(packages, options.storage_root, options.expected_id,
-            manifest->publisher_key_id, action);
+            manifest->management_key_id, action);
         if (status != PXA_STATUS_OK) {
             fprintf(stderr, "package management failed (status=%d)\n", status); goto done;
         }
@@ -184,7 +184,7 @@ int main(int argc, char **argv) {
         result = 0; goto done;
     }
     expected.publisher_key_id =
-        (pxa_bytes_t){manifest->publisher_key_id, PXA_PACKAGE_DIGEST_BYTES};
+        (pxa_bytes_t){manifest->management_key_id, PXA_PACKAGE_DIGEST_BYTES};
     expected.app_id =
         (pxa_bytes_t){(const uint8_t *)options.expected_id,
                       strlen(options.expected_id)};

@@ -1144,8 +1144,8 @@ static bool managed_data_publisher(const simulator_catalog_t* catalog,
     uint8_t* encoded = NULL; void* workspace = NULL;
     pxa_package_manifest_t* manifest = NULL;
     bool valid = simulator_load_manifest(catalog, id, &encoded, &workspace, &manifest) &&
-                 manifest->publisher_key_id != NULL;
-    if (valid) memcpy(publisher, manifest->publisher_key_id, 32);
+                 manifest->management_key_id != NULL;
+    if (valid) memcpy(publisher, manifest->management_key_id, 32);
     free(workspace); free(encoded);
     return valid;
 }

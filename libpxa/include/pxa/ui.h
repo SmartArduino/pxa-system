@@ -259,6 +259,7 @@ typedef uint16_t pxa_ui_event_kind_t;
 #define PXA_UI_EVENT_POINTER ((pxa_ui_event_kind_t)7)
 #define PXA_UI_EVENT_ACCESSIBILITY ((pxa_ui_event_kind_t)8)
 #define PXA_UI_EVENT_VISIBLE_RANGE ((pxa_ui_event_kind_t)9)
+#define PXA_UI_EVENT_CONTROLLER_AXES ((pxa_ui_event_kind_t)11)
 #define PXA_UI_EVENT_CONTROLLER_STATE ((pxa_ui_event_kind_t)10)
 #define PXA_UI_EVENT_FLAG_RELIABLE UINT16_C(1)
 #define PXA_UI_EVENT_FLAG_COALESCIBLE UINT16_C(2)
@@ -268,6 +269,7 @@ typedef uint16_t pxa_ui_event_kind_t;
 #define PXA_UI_EVENT_MASK_KEY (UINT64_C(1) << 4)
 #define PXA_UI_EVENT_MASK_TEXT (UINT64_C(1) << 5)
 #define PXA_UI_EVENT_MASK_POINTER (UINT64_C(1) << 6)
+#define PXA_UI_EVENT_MASK_CONTROLLER_AXES (UINT64_C(1) << 10)
 #define PXA_UI_EVENT_MASK_CONTROLLER_STATE (UINT64_C(1) << 9)
 
 /* A text event payload is the current UTF-8 text of a text input, without a
@@ -292,6 +294,7 @@ typedef uint64_t pxa_ui_features_t;
 #define PXA_UI_FEATURE_MULTIPLE_SURFACES (UINT64_C(1) << 6)
 #define PXA_UI_FEATURE_SHARED_COMMAND_BUFFER (UINT64_C(1) << 7)
 #define PXA_UI_FEATURE_RGB565_BITMAP (UINT64_C(1) << 8)
+#define PXA_UI_FEATURE_CONTROLLER_AXES (UINT64_C(1) << 17)
 #define PXA_UI_FEATURE_CONTROLLER_INPUT (UINT64_C(1) << 9)
 #define PXA_UI_FEATURE_CANVAS_STREAM_IO (UINT64_C(1) << 10)
 #define PXA_UI_FEATURE_SIZED_TEXT (UINT64_C(1) << 11)

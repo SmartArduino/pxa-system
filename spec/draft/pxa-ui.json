@@ -86,6 +86,10 @@
     {
       "name": "image-sampling",
       "bit": 16
+    },
+    {
+      "name": "controller-axes",
+      "bit": 17
     }
   ],
   "opcodes": [
@@ -343,6 +347,11 @@
     "event-kind": "visible-range=9",
     "event-payload": "first-item:u32|item-count:u32",
     "policy": "Host reports a visible range including a backend-selected overscan window; Guest materializes only that range with stable item node IDs and updates it with PATCH or REPLACE_SUBTREE"
+  },
+  "controller_axes": {
+    "event-kind": "controller-axes=11",
+    "event-payload": "controller:u8|sticks:u8|reserved:u16|lx:i16|ly:i16|rx:i16|ry:i16",
+    "policy": "An opt-in full snapshot, coalesced per controller. Bits 0 and 1 indicate present left and right sticks. Positive Y points down. Missing sticks have zero axes. Raw axes do not synthesize digital directions for subscribed clients; older clients retain their digital stick translation."
   },
   "controller_input": {
     "event-kind": "controller-state=10",

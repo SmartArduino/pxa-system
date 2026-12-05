@@ -9,6 +9,8 @@ typedef struct {
     SDL_atomic_t keyboard;
     SDL_GameController *pad;
     uint32_t window_id, next_scan;
+    uint8_t sent_axes[12];
+    uint64_t axes_refresh;
 } desktop_controller_t;
 
 static uint32_t desktop_controller_key(SDL_Keycode key) {
@@ -45,7 +47,7 @@ static int SDLCALL desktop_controller_watch(void *context, SDL_Event *event) {
     }
     return 0;
 }
-static uint32_t desktop_controller_pad(SDL_GameController *pad) {
+static uint32_t desktop_controller_pad(SDL_GameController *pad, int digital_stick) {
     static const SDL_GameControllerButton sdl[] = {
         SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
         SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
@@ -59,6 +61,7 @@ static uint32_t desktop_controller_pad(SDL_GameController *pad) {
         if (SDL_GameControllerGetButton(pad, sdl[i])) buttons |= UINT32_C(1)<<i;
     /* Stick deflection becomes the same digital directions as the device.
      * A quarter-range dead zone prevents idle stick drift. */
+    if (!digital_stick) return buttons;
     const int x = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
     const int y = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
     if (x < -8192) buttons |= PXA_UI_CONTROLLER_LEFT;
@@ -73,7 +76,7 @@ static void desktop_controller_init(desktop_controller_t *c, uint32_t window) {
     SDL_AddEventWatch(desktop_controller_watch, c);
     fprintf(stderr, "PXA controller: arrows=direction Z=A X=B A=X S=Y Q=L W=R Enter=Start Tab=Select; SDL gamepad/left stick enabled\n");
 }
-static uint32_t desktop_controller_poll(desktop_controller_t *c, int focused) {
+static uint32_t desktop_controller_poll(desktop_controller_t *c, int focused, int digital_stick) {
     const uint32_t now = SDL_GetTicks();
     if (c->pad && !SDL_GameControllerGetAttached(c->pad)) {
         SDL_GameControllerClose(c->pad); c->pad = NULL; c->next_scan = now;
@@ -88,7 +91,7 @@ static uint32_t desktop_controller_poll(desktop_controller_t *c, int focused) {
     if (!focused) {SDL_AtomicSet(&c->keyboard, 0); return 0;}
     SDL_GameControllerUpdate();
     return (uint32_t)SDL_AtomicGet(&c->keyboard) |
-           (c->pad ? desktop_controller_pad(c->pad) : 0);
+           (c->pad ? desktop_controller_pad(c->pad, digital_stick) : 0);
 }
 static void desktop_controller_deinit(desktop_controller_t *c) {
     SDL_DelEventWatch(desktop_controller_watch, c);
