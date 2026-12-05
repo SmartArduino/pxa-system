@@ -948,10 +948,14 @@ void pxa_lvgl_ime_set_theme(pxa_lvgl_ime_t *ime, const pxa_lvgl_ui_theme_t *them
                 LV_FREETYPE_FONT_RENDER_MODE_BITMAP,size,LV_FREETYPE_FONT_STYLE_NORMAL);
             ime->sized_font_px=size;
         }
-        if (ime->sized_font) font=ime->sized_font;
+        if (ime->sized_font) {
+            ime->sized_font->fallback=font;
+            font=ime->sized_font;
+        }
     }
 #endif
-    ime->font = *font; ime->font.fallback = LV_FONT_DEFAULT;
+    ime->font = *font;
+    if (!ime->font.fallback) ime->font.fallback = LV_FONT_DEFAULT;
     /* CJK faces include generous ascent/descent leading. A private compact
      * face keeps its glyphs and trims only that leading, not the glyph bitmap. */
     if (font==ime->sized_font && ime->font.line_height>(int)ime->sized_font_px+2) {

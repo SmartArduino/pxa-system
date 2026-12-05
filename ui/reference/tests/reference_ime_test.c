@@ -38,6 +38,11 @@ static void protect_after_edit(lv_event_t *event) {
 }
 static void on_submit(lv_event_t *event) { (void)event; ++submitted; }
 static void on_close(void *context) { ++*(unsigned *)context; }
+/* Stand in for a character provided only by the theme's external face. */
+static bool candidate_glyph(const lv_font_t *font, lv_font_glyph_dsc_t *out,
+                            uint32_t cp, uint32_t next) {
+    return cp == 0x9e64 && lv_font_get_glyph_dsc_fmt_txt(font, out, 'A', next);
+}
 static void flush(lv_display_t *d,const lv_area_t *area,uint8_t *pixels) {
     (void)area; (void)pixels; lv_display_flush_ready(d);
 }
@@ -143,8 +148,11 @@ int main(void) {
     colors.colors[PXSYS_COLOR_SURFACE_CONTAINER_HIGHEST]=0x344454;
     colors.colors[PXSYS_COLOR_PRIMARY_CONTAINER]=0x1565c0;
     colors.colors[PXSYS_COLOR_ON_PRIMARY_CONTAINER]=0xffffff;
+    lv_font_t candidate_face=*LV_FONT_DEFAULT, system_face=*LV_FONT_DEFAULT;
+    candidate_face.get_glyph_dsc=candidate_glyph;
+    system_face.fallback=&candidate_face;
     pxsys_reference_ime_config_t config={.display=&profile,.theme=&colors,
-        .caption_font=LV_FONT_DEFAULT,.body_font=LV_FONT_DEFAULT,.icon_font=LV_FONT_DEFAULT,
+        .caption_font=&system_face,.body_font=&system_face,.icon_font=LV_FONT_DEFAULT,
         .closed=on_close,.context=&closed};
     lv_obj_t *input=lv_textarea_create(lv_screen_active());
     lv_obj_set_size(input,240,36); lv_textarea_set_text(input,"");
@@ -152,6 +160,11 @@ int main(void) {
     check_cursor_boundary(input);
     pxsys_reference_ime_t *ime=pxsys_reference_ime_create(lv_screen_active(),input,&config);
     assert(ime && pxsys_reference_ime_is_visible(ime));
+    const lv_font_t *keyboard_font=lv_obj_get_style_text_font(pxsys_reference_ime_get_root(ime),LV_PART_MAIN);
+    lv_font_glyph_dsc_t glyph;
+    assert(lv_font_get_glyph_dsc(keyboard_font,&glyph,0x9e64,0));
+    assert(!glyph.is_placeholder && glyph.resolved_font==&candidate_face);
+    lv_font_glyph_release_draw_data(&glyph);
     assert_docked_panel(pxsys_reference_ime_get_root(ime),&profile);
     if(!pxa_lvgl_ime_builtin_scripts()) {
         key(ime,"q");assert(!strcmp(lv_textarea_get_text(input),"q"));key(ime,"完成");
