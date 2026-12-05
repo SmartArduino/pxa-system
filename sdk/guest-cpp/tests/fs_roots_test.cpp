@@ -57,6 +57,17 @@ int main() {
     auto grant=complete(FilesystemService(t,requests).request_directory(permission,"Game data"),requests,grant_result);
     assert(grant && grant->rights==3 && grant->id[0]==std::byte{7});
     assert(wire::get16(captured.data()+2)==10 && wire::get32(captured.data()+28)==3);
+    std::array<std::byte,4> ok{};
+    for (bool choose : {false, true}) {
+        std::string path = "Pictures/a.png";
+        auto request = choose ? grant->root.open_with(path) : grant->root.open_default(path);
+        path.clear();
+        assert(complete(std::move(request),requests,ok));
+        assert(wire::get16(captured.data()+2)==(choose ? 24 : 25));
+        assert(wire::get64(captured.data()+20)==grant->root.handle());
+        assert(wire::get16(captured.data()+28)==14);
+        assert(!std::memcmp(captured.data()+30,"Pictures/a.png",14));
+    }
     std::array<std::byte,32> opened{};wire::put64(opened.data()+4,UINT64_C(0x100000002));
     opened[12]=std::byte{1};wire::put64(opened.data()+16,1);wire::put64(opened.data()+24,8192);
     auto pending=[&]{std::string path="pak0.pak";return grant->root.open(path);}();

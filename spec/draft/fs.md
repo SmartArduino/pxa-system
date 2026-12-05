@@ -162,7 +162,7 @@ All names are relative to the App private root and identify bytes, not a
 platform-normalized display name. The Host must not apply Unicode case folding
 or normalization.
 
-### Staged file creation in a selected directory
+### Staged file creation and replacement in a selected directory
 
 A read-write user-directory grant can request READ, ENUMERATE, WRITE and CREATE
 (15). QUERY_ROOT capability bit 1 advertises exclusive staged creation on that
@@ -175,6 +175,15 @@ length as one little-endian u64 and returns zero after publishing the complete
 file. Closing an unpublished handle discards its temporary data on an available
 volume. An occupied destination returns BUSY, including a concurrent create at
 publication. Applications must check write counts and publication status.
+QUERY_ROOT capability bit 2 advertises staged replacement. OPEN_AT with
+standalone flag 256 accepts one existing regular leaf and requires WRITE.
+A missing target returns NOT_FOUND. Write the complete new contents to the
+returned FILE and publish with operation 18. Until publication the original
+remains available. Closing or losing the handle before publication discards the
+staged contents. A provider may report BUSY if the target changed during staging.
+On native FAT the Host retains the old name in its reserved recovery directory
+during publication and recovers interrupted renames when the directory reopens.
+
 The size limit is set by the destination filesystem. The fixed app media root
 and private atomic-write API have their own rights and limits.
 
@@ -285,3 +294,11 @@ replaced file from disk quota usage after success. No body buffer is allocated.
 普通同步 FS 操作与后台写入共享后端保护锁，同一应用在保存期间调用同步打开、读取、关闭或目录操作仍可能等待后台 I/O。需要保持前台响应的应用应等待异步完成事件，避免在等待期间使用同步 FS 轮询保存状态。请求被接受后遵循 Core 的提交语义，取消请求不保证撤销已接受的操作；需要放弃一个空闲会话时使用 `atomic-abort`。
 
 Host 只在 Runtime 所在线程提交完成事件；工作线程不访问 Guest 内存、Runtime 或 Core 句柄表。取消、Component 停止后不交付迟到结果，尚未发布的数据会尝试清理；介质断开等原因可能保留临时文件，后续新会话可覆盖其临时路径；原子替换已经发生时，取消不能撤回它。激活销毁按“标记取消 → 排空执行器 → 关闭和清理 → 释放后端及工作区”执行。掉电时的介质持久性取决于底层文件系统，原子替换不等于跨文件系统事务。
+
+## 用其他应用打开（FS 0.7 / 0.8）
+
+可选能力 `open-with`（bit 10）的 `OPEN_WITH_AT`（24）接收一个本组件持有的可读 DIRECTORY 句柄和相对文件名。请求体为小端 u64 句柄、u16 字节长度及 UTF-8 路径。成功响应仅含状态码，表示系统已显示选择器。用户可以取消，也可以选择声明该文件类型的已安装应用。
+
+FS 0.8 增加可选的 `open-default`（bit 11）。`OPEN_DEFAULT_AT`（25）采用与 24 相同的请求格式、只读授权与挂载校验。有效默认或唯一候选直接启动，多候选无有效默认时显示同一选择器。无匹配（含未识别类型）返回 NOT_FOUND。成功仅表示请求启动已获接纳或选择器已显示。旧 Host 不识别此操作时返回 UNSUPPORTED，调用方可继续使用 24 或内置预览。
+
+ESP Host 在处理这次请求时验证目录权限、文件类型和前台调用方。系统选择器按需查询已安装清单，接收方通过既有 VIEW 事件取得单个只读文件句柄。挂载代次随请求传递，换卡后原请求失效。旧 Host 或缺少选择器的 Host 返回 UNSUPPORTED，未找到处理应用返回 NOT_FOUND。

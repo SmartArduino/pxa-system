@@ -14,7 +14,7 @@ extern "C" {
 
 #define PXA_FS_SERVICE_ID UINT16_C(5)
 #define PXA_FS_SERVICE_MAJOR UINT16_C(0)
-#define PXA_FS_SERVICE_MINOR UINT16_C(6)
+#define PXA_FS_SERVICE_MINOR UINT16_C(8)
 #define PXA_FS_SERVICE_PATCH UINT16_C(0)
 
 #define PXA_FS_OPEN UINT16_C(1)
@@ -36,6 +36,10 @@ extern "C" {
 #define PXA_FS_ATOMIC_WRITE UINT16_C(21)
 #define PXA_FS_ATOMIC_COMMIT UINT16_C(22)
 #define PXA_FS_ATOMIC_ABORT UINT16_C(23)
+#define PXA_FS_OPEN_WITH_AT UINT16_C(24)
+#define PXA_FS_FEATURE_OPEN_WITH UINT64_C(1024)
+#define PXA_FS_OPEN_DEFAULT_AT UINT16_C(25)
+#define PXA_FS_FEATURE_OPEN_DEFAULT UINT64_C(2048)
 #define PXA_FS_FEATURE_ASYNC_ATOMIC_WRITE UINT64_C(512)
 #define PXA_FS_ATOMIC_MAX_CHUNK 2048u
 #define PXA_FS_ATOMIC_MAX_FILE_BYTES (16u * 1024u * 1024u)
@@ -93,6 +97,7 @@ typedef struct {
 #define PXA_FS_OPEN_APPEND UINT32_C(32)
 #define PXA_FS_OPEN_DIRECTORY UINT32_C(64)
 #define PXA_FS_OPEN_STAGED UINT32_C(128) /* OPEN_AT only, create without replacement */
+#define PXA_FS_OPEN_STAGED_REPLACE UINT32_C(256) /* OPEN_AT only, replace an existing regular file */
 
 #define PXA_FS_KIND_REGULAR UINT8_C(1)
 #define PXA_FS_KIND_DIRECTORY UINT8_C(2)
@@ -107,6 +112,7 @@ typedef struct {
 #define PXA_FS_IO_CANCEL_READ_AT UINT32_C(17)
 #define PXA_FS_IO_PUBLISH UINT32_C(18)
 #define PXA_FS_ROOT_CAP_STAGED_CREATE UINT64_C(2)
+#define PXA_FS_ROOT_CAP_STAGED_REPLACE UINT64_C(4)
 #define PXA_FS_FILE_FEATURE_READ_AT UINT64_C(1)
 #define PXA_FS_READ_AT_HEADER_BYTES 24u
 #define PXA_FS_READ_AT_MAX_BYTES 32768u
@@ -205,6 +211,10 @@ typedef struct {
     void (*cancel_import)(void *,pxa_component_t,pxa_request_token_t);
     /* Uses files.context. Closing an unpublished FILE aborts it. */
     pxa_status_t (*publish)(void *,void *file,uint64_t expected_bytes);
+    /* Present the trusted application chooser for a readable regular file. */
+    pxa_status_t (*open_with_at)(void *,void *directory,pxa_bytes_t path);
+    /* Resolve the default or sole handler, showing the chooser when ambiguous. */
+    pxa_status_t (*open_default_at)(void *,void *directory,pxa_bytes_t path);
 } pxa_fs_roots_backend_t;
 
 typedef pxa_status_t (*pxa_fs_authorize_fn)(

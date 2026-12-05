@@ -14,7 +14,7 @@ namespace pxa {
 
 enum class OpenMode : std::uint32_t {
     read = 1, write = 2, create = 4, exclusive = 8,
-    truncate = 16, append = 32, directory = 64, staged_create = 128
+    truncate = 16, append = 32, directory = 64, staged_create = 128, staged_replace = 256
 };
 constexpr OpenMode operator|(OpenMode a, OpenMode b) noexcept {
     return static_cast<OpenMode>(static_cast<std::uint32_t>(a) |
@@ -95,9 +95,9 @@ inline void path_record(Payload<N>& payload, std::uint16_t tag,
     for (std::size_t i = 0; i < path.size(); ++i) out[4 + i] = std::byte(path[i]);
     payload.size += 4 + path.size();
 }
-template<std::size_t N>
+template<class Packet>
 Task<void> status(Transport& transport, RequestTable& requests,
-                   std::uint16_t opcode, Payload<N> payload) {
+                   std::uint16_t opcode, Packet payload) {
     auto event = co_await Response(transport, requests, 5, opcode,
                                    payload.packet());
     if (!event) co_return std::unexpected(event.error());
@@ -261,6 +261,7 @@ struct RootInfo {
     std::uint32_t rights=0,max_read_at_bytes=0;
     std::uint16_t max_path_bytes=0,max_segment_bytes=0,space_known=0;
     std::uint8_t naming=0,state=0;
+    bool supports_staged_replace() const noexcept { return (capabilities & 4u) != 0; }
     bool supports_staged_create() const noexcept { return (capabilities & 2u) != 0; }
 };
 class Directory {
@@ -271,7 +272,7 @@ public:
     Result<void> close() noexcept { return file_.close(); }
     Task<File> open(std::string_view path,OpenMode mode=OpenMode::read) const {
         if(!file_ || path.empty() || path.find('\0')!=path.npos ||
-            (mode!=OpenMode::staged_create && !fs_detail::valid_mode(mode))) return Task<File>::failed(Error::invalid_argument);
+            (mode!=OpenMode::staged_create && mode!=OpenMode::staged_replace && !fs_detail::valid_mode(mode))) return Task<File>::failed(Error::invalid_argument);
         if(path.size()>1024) return Task<File>::failed(Error::limit_exceeded);
         fs_detail::OwnedPayload payload{std::unique_ptr<std::byte[]>(
             new (std::nothrow) std::byte[14+path.size()]),14+path.size()};
@@ -284,6 +285,8 @@ public:
         return open_impl(*transport_,*requests_,std::move(payload),
             (static_cast<std::uint32_t>(mode)&64)!=0);
     }
+    Task<void> open_with(std::string_view path) const { return request_view(24, path); }
+    Task<void> open_default(std::string_view path) const { return request_view(25, path); }
     Task<std::optional<DirectoryEntry>> next() { return file_.next(); }
     Task<RootInfo> info() const {
         if(!file_) return Task<RootInfo>::failed(Error::bad_state);
@@ -293,7 +296,7 @@ public:
     // slot. Keep packet unchanged and alive through completion/cancellation.
     Task<File> open(std::string_view path,OpenMode mode,std::span<std::byte> packet) const {
         if(!file_ || path.empty() || path.size()>1024 || path.find('\0')!=path.npos ||
-            (mode!=OpenMode::staged_create && !fs_detail::valid_mode(mode)) || packet.size()<14+path.size())
+            (mode!=OpenMode::staged_create && mode!=OpenMode::staged_replace && !fs_detail::valid_mode(mode)) || packet.size()<14+path.size())
             return Task<File>::failed(Error::invalid_argument);
         wire::put64(packet.data(),handle());
         wire::put32(packet.data()+8,static_cast<std::uint32_t>(mode));
@@ -303,6 +306,18 @@ public:
             packet.first(14+path.size())},(static_cast<std::uint32_t>(mode)&64)!=0);
     }
 private:
+    Task<void> request_view(std::uint16_t opcode, std::string_view path) const {
+        if (!file_ || path.empty() || path.find('\0') != path.npos)
+            return Task<void>::failed(Error::invalid_argument);
+        if (path.size() > 1024) return Task<void>::failed(Error::limit_exceeded);
+        fs_detail::OwnedPayload payload{std::unique_ptr<std::byte[]>(
+            new (std::nothrow) std::byte[10 + path.size()]), 10 + path.size()};
+        if (!payload.bytes) return Task<void>::failed(Error::resource_limit);
+        wire::put64(payload.bytes.get(), handle());
+        wire::put16(payload.bytes.get() + 8, static_cast<std::uint16_t>(path.size()));
+        for (std::size_t i = 0; i < path.size(); ++i) payload.bytes[10+i] = std::byte(path[i]);
+        return fs_detail::status(*transport_, *requests_, opcode, std::move(payload));
+    }
     friend class FilesystemService;
     Directory(Transport& t,RequestTable& r,std::uint64_t h):file_(t,r,h,true),transport_(&t),requests_(&r){}
     template<class Packet> static Task<File> open_impl(Transport& t,RequestTable& r,

@@ -31,6 +31,10 @@ static inline int32_t pxa_fs_cancel_read_at(uint64_t handle,uint64_t cookie) {
 #define PXA_FS_REQUEST_ACCESS 10u
 #define PXA_FS_OPEN_AT 11u
 #define PXA_FS_STAT_AT 16u
+#define PXA_FS_OPEN_WITH_AT 24u
+#define PXA_FS_FEATURE_OPEN_WITH UINT64_C(1024)
+#define PXA_FS_OPEN_DEFAULT_AT 25u
+#define PXA_FS_FEATURE_OPEN_DEFAULT UINT64_C(2048)
 #define PXA_FS_QUERY_ROOT 17u
 #define PXA_FS_APP_MEDIA_PATH 18u
 #define PXA_FS_IMPORT_FILES 19u
@@ -74,8 +78,10 @@ static inline int pxa_fs_parse_import(const pxa_event_t *event,uint64_t token,px
 #define PXA_FS_RIGHT_READ 1u
 #define PXA_FS_RIGHT_ENUMERATE 2u
 #define PXA_FS_OPEN_STAGED 128u
+#define PXA_FS_OPEN_STAGED_REPLACE 256u /* OPEN_AT only, replace an existing regular file */
 #define PXA_FS_IO_PUBLISH 18u
 #define PXA_FS_ROOT_CAP_STAGED_CREATE 2u
+#define PXA_FS_ROOT_CAP_STAGED_REPLACE 4u
 static inline int32_t pxa_fs_publish(uint64_t file,uint64_t expected_bytes) {
     uint8_t size[8];
     pxa_store_u64(size,expected_bytes);
@@ -148,11 +154,29 @@ static inline int32_t pxa_fs_request_directory(uint64_t token,uint64_t permissio
     pxa_store_u32(p+12,persistent?1:0); pxa_store_u16(p+16,(uint16_t)length);
     return pxa_control_call(PXA_FS_SERVICE,PXA_FS_REQUEST_ACCESS,token,p,(uint32_t)(18+length));
 }
+/* Both VIEW policies share the bounded directory-relative path payload. */
+static inline int32_t pxa_fs_request_view_at(uint16_t opcode,uint64_t token,uint64_t directory,
+    const char *path,uint16_t length) {
+    uint8_t packet[10+PXA_FS_SCOPED_MAX_PATH];
+    if(!token || !(directory>>32) || !path || !length || length>PXA_FS_SCOPED_MAX_PATH)
+        return -1;
+    pxa_store_u64(packet,directory);pxa_store_u16(packet+8,length);
+    for (size_t i=0;i<length;++i) { if (!path[i]) return -1; packet[10+i]=(uint8_t)path[i]; }
+    return pxa_control_call(PXA_FS_SERVICE,opcode,token,packet,10u+length);
+}
+static inline int32_t pxa_fs_request_open_with_at(uint64_t token,uint64_t directory,
+    const char *path,uint16_t length) {
+    return pxa_fs_request_view_at(PXA_FS_OPEN_WITH_AT,token,directory,path,length);
+}
+static inline int32_t pxa_fs_request_open_default_at(uint64_t token,uint64_t directory,
+    const char *path,uint16_t length) {
+    return pxa_fs_request_view_at(PXA_FS_OPEN_DEFAULT_AT,token,directory,path,length);
+}
 static inline int32_t pxa_fs_request_open_at(uint64_t token,uint64_t directory,
     const char *path,size_t length,uint32_t flags) {
     uint8_t p[14+PXA_FS_SCOPED_MAX_PATH];
     if(!token || !(directory>>32) || !path || !length || length>PXA_FS_SCOPED_MAX_PATH ||
-        (flags!=PXA_FS_OPEN_STAGED && !pxa_fs_flags_valid(flags))) return -1;
+        (flags!=PXA_FS_OPEN_STAGED && flags!=PXA_FS_OPEN_STAGED_REPLACE && !pxa_fs_flags_valid(flags))) return -1;
     for(size_t i=0;i<length;++i) { if(!path[i]) return -1; p[14+i]=(uint8_t)path[i]; }
     pxa_store_u64(p,directory); pxa_store_u32(p+8,flags); pxa_store_u16(p+12,(uint16_t)length);
     return pxa_control_call(PXA_FS_SERVICE,PXA_FS_OPEN_AT,token,p,(uint32_t)(14+length));

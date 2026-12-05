@@ -514,6 +514,12 @@ int32_t pxsys_reference_lvgl_covered_top(const pxsys_reference_lvgl_t* ui);
 pxsys_status_t pxsys_reference_lvgl_back(pxsys_reference_lvgl_t* ui);
 pxsys_status_t pxsys_reference_lvgl_show_recents(pxsys_reference_lvgl_t* ui);
 /* Called on the LVGL owner when an external runtime has foregrounded a task. */
+/* Called with the UI locked after the Host resolved a readable public file.
+ * Success presents a chooser. Launch is deferred until the user selects a handler. */
+pxsys_status_t pxsys_reference_lvgl_view_file(pxsys_reference_lvgl_t* ui,
+    pxsys_instance_ref_t source,const char* path,uint64_t mount_epoch,bool choose);
+pxsys_status_t pxsys_reference_lvgl_open_with(pxsys_reference_lvgl_t* ui,
+    pxsys_instance_ref_t source,const char* path,uint64_t mount_epoch);
 void pxsys_reference_lvgl_task_foregrounded(pxsys_reference_lvgl_t* ui,
     const pxsys_app_identity_t* app, pxsys_instance_ref_t instance);
 /* Release the thumbnail and refresh an open switcher after runtime teardown. */

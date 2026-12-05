@@ -1,14 +1,29 @@
 {
-  "schema": "pxa-fs-spec-0.6",
+  "schema": "pxa-fs-spec-0.8",
   "status": "draft",
   "service": {
     "name": "fs",
     "id": 5,
     "major": 0,
-    "minor": 6,
+    "minor": 8,
     "patch": 0
   },
   "opcodes": [
+    {
+      "id": 25,
+      "name": "open-default-at",
+      "feature": "open-default",
+      "direction": "bidirectional-result",
+      "payload": "directory:u64|path-length:u16|relative-path:UTF-8",
+      "result": "status only; success means a launch was accepted or the chooser is visible"
+    },
+    {
+      "id": 24,
+      "name": "open-with-at",
+      "direction": "bidirectional-result",
+      "payload": "directory:u64|path-length:u16|relative-path:UTF-8",
+      "result": "status only; success means the Host presented its chooser"
+    },
     {
       "name": "open",
       "id": 1,
@@ -197,6 +212,10 @@
     {
       "name": "staged-create",
       "value": 128
+    },
+    {
+      "name": "staged-replace",
+      "value": 256
     }
   ],
   "record_tags": [
@@ -274,7 +293,7 @@
     "atomic_max_chunk_bytes": 2048,
     "atomic_max_file_bytes": 16777216
   },
-  "protocol_version": "0.6.0",
+  "protocol_version": "0.8.0",
   "features": [
     {
       "name": "scoped-roots",
@@ -303,14 +322,16 @@
     {
       "name": "async-atomic-write",
       "bit": 9
-    }
+    },
+    {"name": "open-with", "bit": 10},
+    {"name": "open-default", "bit": 11}
   ],
   "root_info": {
     "bytes": 72,
     "fields": "volume-id:16|mount-epoch:u64|rights:u32|capabilities:u64|max-path:u16|max-segment:u16|max-read-at:u32|naming:u8|state:u8|space-known:u16|total:u64|free:u64|quota:u64",
     "space_known": "bit0 total, bit1 free, bit2 quota; zero means unknown",
     "naming": "1 byte-exact; 2 native case-insensitive",
-    "capabilities": "bit 0 READ_AT; bit 1 STAGED_CREATE; max-read-at is 4096 only for positional-read providers"
+    "capabilities": "bit 0 READ_AT; bit 1 STAGED_CREATE; bit 2 STAGED_REPLACE (WRITE right, existing regular leaf); max-read-at is 4096 only for positional-read providers"
   },
   "roots_rules": [
     "Core 2 only; old operations 1..8 unchanged",
@@ -342,7 +363,7 @@
       "return": "0; idempotently retire cookies up to this value; reject zero",
       "inflight": "current synchronous profile has no pending operation"
     },
-    "publish": {"operation": 18, "fields": "expected-bytes:u64", "return": "0 on exclusive publication; valid only for an OPEN_AT staged-create FILE"},
+    "publish": {"operation": 18, "fields": "expected-bytes:u64", "return": "0 on publication of an OPEN_AT staged-create (new leaf) or staged-replace (existing regular leaf) FILE; closing without publication discards the staged bytes"},
     "file_features": {
       "read-at": 0
     }

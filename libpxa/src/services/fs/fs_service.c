@@ -50,7 +50,8 @@ struct pxa_fs_resource_slot {
     uint8_t occupied;
     uint64_t retired_read_cookie;
     pxa_fs_entry_t pending_entry;
-    uint8_t directory_pending, directory_end, scoped_rights, scoped_flags;
+    uint8_t directory_pending, directory_end, scoped_rights;
+    uint16_t scoped_flags;
 };
 
 typedef struct {
@@ -425,8 +426,9 @@ static int32_t file_io_sync(void *context, uint32_t operation, uint8_t *data,
         if ((operation == PXA_FS_IO_READ || operation == PXA_FS_IO_READ_AT) &&
             !(slot->scoped_flags & PXA_FS_OPEN_READ)) return PXA_STATUS_DENIED;
         if (operation == PXA_FS_IO_WRITE &&
-            !(slot->scoped_flags & (PXA_FS_OPEN_WRITE | PXA_FS_OPEN_STAGED))) return PXA_STATUS_DENIED;
-        if (operation == PXA_FS_IO_PUBLISH && slot->scoped_flags != PXA_FS_OPEN_STAGED)
+            !(slot->scoped_flags & (PXA_FS_OPEN_WRITE | PXA_FS_OPEN_STAGED | PXA_FS_OPEN_STAGED_REPLACE))) return PXA_STATUS_DENIED;
+        if (operation == PXA_FS_IO_PUBLISH && slot->scoped_flags != PXA_FS_OPEN_STAGED &&
+            slot->scoped_flags != PXA_FS_OPEN_STAGED_REPLACE)
             return PXA_STATUS_DENIED;
     }
     if(operation==PXA_FS_IO_PUBLISH) {
@@ -849,6 +851,14 @@ static void clear_picker(pxa_fs_service_t *s) {
     s->picker_authority = 0; s->picker_rights = 0;
     s->picker_persistent = 0;
 }
+static int has_open_default(const pxa_fs_roots_backend_t *r) {
+    return r && r->struct_size >= offsetof(pxa_fs_roots_backend_t,open_default_at)+sizeof(r->open_default_at)
+        && r->open_default_at;
+}
+static int has_open_with(const pxa_fs_roots_backend_t *r) {
+    return r && r->struct_size >= offsetof(pxa_fs_roots_backend_t,open_with_at)+sizeof(r->open_with_at)
+        && r->open_with_at;
+}
 static int has_import(const pxa_fs_roots_backend_t *r) {
     return r && r->struct_size >= offsetof(pxa_fs_roots_backend_t,cancel_import)+sizeof(r->cancel_import)
         && r->request_import && r->cancel_import;
@@ -1040,6 +1050,8 @@ static pxa_status_t scoped_control(pxa_fs_service_t *s, pxa_component_t c,
                 const uint32_t create_rights = PXA_FS_RIGHT_WRITE | PXA_FS_RIGHT_CREATE;
                 if ((info.rights & create_rights) != create_rights)
                     info.capabilities &= ~(uint64_t)PXA_FS_ROOT_CAP_STAGED_CREATE;
+                if (!(info.rights & PXA_FS_RIGHT_WRITE))
+                    info.capabilities &= ~(uint64_t)PXA_FS_ROOT_CAP_STAGED_REPLACE;
                 memcpy(result,info.volume_id.bytes,16);
                 pxa_write_u64(result+16,info.mount_epoch);
                 pxa_write_u32(result+24,info.rights);
@@ -1065,7 +1077,15 @@ static pxa_status_t scoped_control(pxa_fs_service_t *s, pxa_component_t c,
         else {
             path = (pxa_bytes_t){p+prefix,m->payload.size-prefix};
             if (!pxa_fs_scoped_path_is_valid(path)) status = PXA_STATUS_INVALID_ARGUMENT;
-            else if (m->opcode == PXA_FS_STAT_AT) {
+            else if (m->opcode == PXA_FS_OPEN_WITH_AT || m->opcode == PXA_FS_OPEN_DEFAULT_AT) {
+                if (!(parent->scoped_rights & PXA_FS_RIGHT_READ)) status = PXA_STATUS_DENIED;
+                else if (m->opcode == PXA_FS_OPEN_DEFAULT_AT)
+                    status = has_open_default(s->roots) ? pxa_status_normalize(s->roots->open_default_at(
+                        s->roots->context,parent->backend_resource,path)) : PXA_STATUS_UNSUPPORTED;
+                else if (!has_open_with(s->roots)) status = PXA_STATUS_UNSUPPORTED;
+                else status = pxa_status_normalize(s->roots->open_with_at(
+                    s->roots->context,parent->backend_resource,path));
+            } else if (m->opcode == PXA_FS_STAT_AT) {
                 status = s->roots->stat_at ? pxa_status_normalize(s->roots->stat_at(
                     s->roots->context,parent->backend_resource,path,&info)) : PXA_STATUS_UNSUPPORTED;
                 if (status == PXA_STATUS_OK) {
@@ -1077,14 +1097,14 @@ static pxa_status_t scoped_control(pxa_fs_service_t *s, pxa_component_t c,
                 pxa_fs_resource_slot_t *slot;
                 uint32_t needed = 0;
                 if (flags & PXA_FS_OPEN_READ) needed |= PXA_FS_RIGHT_READ;
-                if (flags & (PXA_FS_OPEN_WRITE | PXA_FS_OPEN_STAGED)) needed |= PXA_FS_RIGHT_WRITE;
+                if (flags & (PXA_FS_OPEN_WRITE | PXA_FS_OPEN_STAGED | PXA_FS_OPEN_STAGED_REPLACE)) needed |= PXA_FS_RIGHT_WRITE;
                 if (flags & (PXA_FS_OPEN_CREATE | PXA_FS_OPEN_STAGED)) needed |= PXA_FS_RIGHT_CREATE;
-                if (flags!=PXA_FS_OPEN_STAGED && !open_flags_valid(flags)) status = PXA_STATUS_INVALID_ARGUMENT;
+                if (flags!=PXA_FS_OPEN_STAGED && flags!=PXA_FS_OPEN_STAGED_REPLACE && !open_flags_valid(flags)) status = PXA_STATUS_INVALID_ARGUMENT;
                 else if ((parent->scoped_rights & needed) != needed) status = PXA_STATUS_DENIED;
                 else if (!(slot=allocate_resource(s))) status = PXA_STATUS_RESOURCE_LIMIT;
                 else {
                     slot->scoped_rights = parent->scoped_rights;
-                    slot->scoped_flags = (uint8_t)flags;
+                    slot->scoped_flags = (uint16_t)flags;
                     slot->backend = &s->roots->files;
                     status = pxa_status_normalize(s->roots->open_at(s->roots->context,
                         parent->backend_resource,path,flags,&slot->backend_resource,
@@ -1158,6 +1178,7 @@ static pxa_status_t fs_control_sync(void *context, pxa_runtime_t *runtime,
     if (message->opcode == PXA_FS_OPEN_ROOT ||
         message->opcode == PXA_FS_REQUEST_ACCESS ||
         message->opcode == PXA_FS_OPEN_AT || message->opcode == PXA_FS_STAT_AT ||
+        message->opcode == PXA_FS_OPEN_WITH_AT || message->opcode == PXA_FS_OPEN_DEFAULT_AT ||
         message->opcode == PXA_FS_QUERY_ROOT)
         return scoped_control(service,component,message);
     if (message->opcode < PXA_FS_OPEN ||
@@ -1259,6 +1280,8 @@ pxa_status_t pxa_fs_service_register(pxa_fs_service_t *service) {
     if (service->roots && service->roots->struct_size >= offsetof(pxa_fs_roots_backend_t,features)+sizeof(service->roots->features))
         operations.features |= service->roots->features & PXA_FS_FEATURE_APP_MEDIA_ROOT;
     if(service->atomic)operations.features |= PXA_FS_FEATURE_ASYNC_ATOMIC_WRITE;
+    if(has_open_default(service->roots))operations.features |= PXA_FS_FEATURE_OPEN_DEFAULT;
+    if(has_open_with(service->roots))operations.features |= PXA_FS_FEATURE_OPEN_WITH;
     operations.context = service;
     if(has_media_path(service->roots))operations.features|=PXA_FS_FEATURE_APP_MEDIA_PATH;
     if(has_import(service->roots))operations.features|=PXA_FS_FEATURE_FILE_IMPORT;

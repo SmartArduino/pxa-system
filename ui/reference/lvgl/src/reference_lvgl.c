@@ -1007,6 +1007,8 @@ struct pxsys_reference_lvgl {
 #endif
     pxsys_reference_file_entry_t* file_entries;
     pxsys_reference_file_entry_t file_selected;
+    uint64_t chooser_epoch;
+    pxsys_instance_ref_t chooser_source;
     size_t file_entry_count;
     char file_path[PXSYS_REFERENCE_FILE_PATH_MAX];
     char file_clipboard[PXSYS_REFERENCE_FILE_PATH_MAX];
@@ -1063,6 +1065,7 @@ static int idle_policy_valid(const pxsys_reference_idle_policy_t* policy);
 static void show_page_confirm(pxsys_reference_lvgl_t* ui,
                               const char* message);
 #endif
+static int instance_same(pxsys_instance_ref_t a, pxsys_instance_ref_t b);
 static void navigation_back(pxsys_reference_lvgl_t* ui);
 #if REFERENCE_BT_SETTINGS
 static bool bluetooth_cancel_edit(pxsys_reference_lvgl_t* ui);
@@ -1132,7 +1135,7 @@ static void update_system_overlay(pxsys_reference_lvgl_t* ui) {
     if (!ui_valid(ui)) return;
     ui->notification_overlay_pending = 0;
     if (ui->system_overlay_objects_changed != NULL) {
-        lv_obj_t* objects[8];
+        lv_obj_t* objects[9];
         size_t count = 0;
         if (ui->status_bar != NULL &&
             status_bar_is_visible(ui) &&
@@ -1159,11 +1162,12 @@ static void update_system_overlay(pxsys_reference_lvgl_t* ui) {
         if (ui->navigation_back_indicator != NULL &&
             !lv_obj_is_hidden(ui->navigation_back_indicator))
             objects[count++] = ui->navigation_back_indicator;
+        if (ui->chooser_epoch && ui->app_dialog) objects[count++] = ui->app_dialog;
         ui->system_overlay_objects_changed(
             ui->system_overlay_objects_context, objects, count);
     }
     if (ui->system_overlay_changed == NULL) return;
-    visible = ui->status_bar != NULL || ui->navigation_handle != NULL ||
+    visible = ui->chooser_epoch || ui->status_bar != NULL || ui->navigation_handle != NULL ||
               (ui->navigation_mode == PXSYS_NAVIGATION_BUTTONS &&
                ui->navigation_bar != NULL) ||
               ui->navigation_back_indicator != NULL || ui->toast_visible ||
@@ -1780,6 +1784,9 @@ static bool content_back(pxsys_reference_lvgl_t* ui) {
 }
 
 static void navigation_back(pxsys_reference_lvgl_t* ui) {
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+    if (ui->chooser_epoch) { page_close_dialogs(ui); return; }
+#endif
     pxsys_back_result_t result;
     if (!ui_valid(ui)) return;
     /* A committed edge swipe is an explicit Back action. Do not consume it
@@ -3293,6 +3300,9 @@ static int task_switcher_is_open(const pxsys_reference_lvgl_t* ui) {
 void pxsys_reference_lvgl_task_foregrounded(pxsys_reference_lvgl_t* ui,
     const pxsys_app_identity_t* app, pxsys_instance_ref_t instance) {
     if (!ui_valid(ui) || app == NULL || app->app_id.data == NULL) return;
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+    if (ui->chooser_epoch && !instance_same(instance,ui->chooser_source)) page_close_dialogs(ui);
+#endif
     record_recent_history(ui, app);
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
     const task_preview_t* preview = find_task_preview(ui, app);
@@ -3435,6 +3445,9 @@ void pxsys_reference_lvgl_task_destroyed(pxsys_reference_lvgl_t* ui,
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
     if (instance_equal(ui->task_preview_target, instance))
         stop_task_preview_timer(ui);
+#endif
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+    if (ui->chooser_epoch && instance_same(instance,ui->chooser_source)) page_close_dialogs(ui);
 #endif
     for (size_t i = 0; i < ui->pending_dismissal_count; ++i) {
         if (!instance_same(ui->pending_dismissals[i], instance)) continue;
@@ -8021,6 +8034,10 @@ static void page_close_dialogs(pxsys_reference_lvgl_t* ui) {
         lv_obj_delete(ui->confirm_dialog);
         ui->confirm_dialog = NULL;
     }
+    if (ui->chooser_epoch) {
+        ui->chooser_epoch=0;
+        update_system_overlay(ui);
+    }
     if (ui->app_dialog != NULL) {
         lv_obj_delete(ui->app_dialog);
         ui->app_dialog = NULL;
@@ -10033,25 +10050,32 @@ static const pxsys_app_descriptor_t* file_view_find(pxsys_reference_lvgl_t* ui,
     return file_view_candidate(app, type) ? app : NULL;
 }
 
-static bool file_view_launch(pxsys_reference_lvgl_t* ui, const pxsys_app_descriptor_t* app,
-    const file_view_type_t* type, const char* path) {
+static pxsys_status_t file_view_launch(pxsys_reference_lvgl_t* ui, const pxsys_app_descriptor_t* app,
+    const file_view_type_t* type, const char* path, uint64_t epoch) {
+    uint8_t scoped[PXSYS_REFERENCE_FILE_PATH_MAX+9];
+    const size_t bytes=strlen(path);
+    if (epoch) {
+        scoped[0]=0;
+        for(unsigned i=0;i<8;++i) scoped[1+i]=(uint8_t)(epoch>>(i*8));
+        memcpy(scoped+9,path,bytes);
+    }
     const pxsys_intent_t intent = {
         .struct_size = sizeof(intent),
         .target = &app->identity,
         .action = pxsys_string_from_cstr(PXSYS_INTENT_ACTION_VIEW),
         .mime_type = pxsys_string_from_cstr(type->mime),
         .flags = PXSYS_INTENT_FLAG_OPEN_FILE,
-        .arguments = {(const uint8_t*)path, strlen(path)},
+        .arguments = {epoch ? scoped : (const uint8_t*)path, bytes+(epoch ? 9u : 0u)},
     };
     pxsys_instance_ref_t instance;
     ++ui->rebuild_suspended;
     const pxsys_status_t status = pxsys_task_manager_start(
         pxsys_standard_system_tasks(ui->system), &intent, &instance);
     rebuild_resume(ui);
-    if (status == PXSYS_STATUS_OK || status == PXSYS_STATUS_PENDING) return true;
+    if (status == PXSYS_STATUS_OK || status == PXSYS_STATUS_PENDING) return PXSYS_STATUS_OK;
     settings_message(ui, translated(ui, "files.open_failed", "Could not open this file"),
                  PXSYS_TOAST_WARNING);
-    return false;
+    return status;
 }
 
 typedef struct {
@@ -10071,6 +10095,16 @@ static void file_open_choice_clicked(lv_event_t* event) {
     if (!type) return;
     const pxsys_reference_file_handler_key_t key = choice->key;
     const bool save = choice->always && lv_obj_has_state(choice->always, LV_STATE_CHECKED);
+    const uint64_t epoch=ui->chooser_epoch;
+    if (epoch) {
+        pxsys_instance_ref_t current;
+        pxsys_instance_snapshot_t snapshot={.struct_size=sizeof(snapshot)};
+        if (ui->locked || pxsys_task_manager_task(pxsys_standard_system_tasks(ui->system),
+            0,&current,&snapshot)!=PXSYS_STATUS_OK || !instance_same(current,ui->chooser_source)) {
+            page_close_dialogs(ui);
+            return;
+        }
+    }
     const pxsys_app_descriptor_t* app = file_view_find(ui, type->mask, &key);
     page_close_dialogs(ui);
     if (!app) {
@@ -10078,7 +10112,7 @@ static void file_open_choice_clicked(lv_event_t* event) {
                      PXSYS_TOAST_WARNING);
         return;
     }
-    if (file_view_launch(ui, app, type, ui->file_selected.path) && save &&
+    if (file_view_launch(ui, app, type, ui->file_selected.path,epoch) == PXSYS_STATUS_OK && save &&
         !ui->file_default_save(ui->file_manager_context, type->mask, &key))
         settings_message(ui, translated(ui, "files.default_failed", "Could not save the default"),
                      PXSYS_TOAST_WARNING);
@@ -10093,21 +10127,21 @@ static void file_clear_default_clicked(lv_event_t* event) {
                      PXSYS_TOAST_WARNING);
 }
 
-static void open_file(pxsys_reference_lvgl_t* ui, const pxsys_reference_file_entry_t* entry,
-                      bool choose) {
+static pxsys_status_t open_file(pxsys_reference_lvgl_t* ui, const pxsys_reference_file_entry_t* entry,
+                                bool choose, uint64_t epoch) {
     const file_view_type_t* type = get_file_view_type(entry->name);
     if (!type) goto unsupported;
     pxsys_reference_file_handler_key_t key = {0};
     const bool has_default = ui->file_default_load &&
         ui->file_default_load(ui->file_manager_context, type->mask, &key);
-    const pxsys_app_descriptor_t* app = has_default ? file_view_find(ui, type->mask, &key) : NULL;
-    if (!choose && app) {
-        (void)file_view_launch(ui, app, type, entry->path);
-        return;
+    const pxsys_app_descriptor_t* preferred = has_default ? file_view_find(ui, type->mask, &key) : NULL;
+    if (!choose && preferred) {
+        return file_view_launch(ui, preferred, type, entry->path, epoch);
     }
 
     pxsys_app_registry_t* registry = pxsys_standard_system_apps(ui->system);
     size_t cursor = 0;
+    const pxsys_app_descriptor_t* app;
     const pxsys_app_descriptor_t* first = NULL;
     while ((app = pxsys_app_registry_next(registry, &cursor)) != NULL) {
         if (!file_view_candidate(app, type->mask)) continue;
@@ -10116,13 +10150,13 @@ static void open_file(pxsys_reference_lvgl_t* ui, const pxsys_reference_file_ent
     }
     if (!app) {
         if (first) {
-            (void)file_view_launch(ui, first, type, entry->path);
-            return;
+            return file_view_launch(ui, first, type, entry->path, epoch);
         }
         goto unsupported;
     }
     pxsys_reference_layout_t layout;
-    if (pxsys_reference_layout_compute(&ui->display, &layout) != PXSYS_STATUS_OK) return;
+    if (pxsys_reference_layout_compute(&ui->display, &layout) != PXSYS_STATUS_OK)
+        return PXSYS_STATUS_BAD_STATE;
     if (entry != &ui->file_selected) ui->file_selected = *entry;
     page_close_dialogs(ui);
     lv_obj_t* panel;
@@ -10142,14 +10176,29 @@ static void open_file(pxsys_reference_lvgl_t* ui, const pxsys_reference_file_ent
     while ((app = pxsys_app_registry_next(registry, &cursor)) != NULL) {
         if (!file_view_candidate(app, type->mask)) continue;
         file_open_choice_t* choice = lv_malloc(sizeof(*choice));
-        if (!choice) break;
+        if (!choice) {
+            page_close_dialogs(ui);
+            return PXSYS_STATUS_NO_MEMORY;
+        }
         *choice = (file_open_choice_t){.ui = ui, .always = always};
         memcpy(choice->key.publisher_root, app->identity.publisher_root,
                sizeof(choice->key.publisher_root));
         memcpy(choice->key.app_id, app->identity.app_id.data, app->identity.app_id.size);
         const pxsys_string_t name = localized_app_name(ui, app);
-        lv_obj_t* row = make_page_button(ui, panel, borrowed_text(ui, name),
-            PXA_LVGL_ACTION_SECONDARY, file_open_choice_clicked, choice);
+        const char* title = borrowed_text(ui, name);
+        char caption[2 * REFERENCE_TRANSLATION_SCRATCH_BYTES + 8];
+        if (app->version.size) {
+            snprintf(caption, sizeof(caption), "%s · %s", title, borrowed_text(ui, app->version));
+            title = caption;
+        }
+        lv_obj_t* row = make_page_button(ui, panel, title,
+            app == preferred ? PXA_LVGL_ACTION_PRIMARY : PXA_LVGL_ACTION_SECONDARY,
+            file_open_choice_clicked, choice);
+        if (!row) {
+            lv_free(choice);
+            page_close_dialogs(ui);
+            return PXSYS_STATUS_NO_MEMORY;
+        }
         lv_obj_set_width(row, LV_PCT(100));
         lv_obj_add_event_cb(row, file_open_choice_deleted, LV_EVENT_DELETE, choice);
     }
@@ -10159,16 +10208,18 @@ static void open_file(pxsys_reference_lvgl_t* ui, const pxsys_reference_file_ent
             PXA_LVGL_ACTION_SECONDARY, file_clear_default_clicked, ui);
         lv_obj_set_width(clear, LV_PCT(100));
     }
-    return;
+    return PXSYS_STATUS_PENDING; /* The caller can attach the source to this chooser. */
 
 unsupported:
-    settings_message(ui, translated(ui, "files.unsupported", "No app can open this file"),
-                 PXSYS_TOAST_WARNING);
+    if (!epoch)
+        settings_message(ui, translated(ui, "files.unsupported", "No app can open this file"),
+                         PXSYS_TOAST_WARNING);
+    return type || !choose ? PXSYS_STATUS_NOT_FOUND : PXSYS_STATUS_UNSUPPORTED;
 }
 
 static void file_open_with_clicked(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
-    open_file(ui, &ui->file_selected, true);
+    (void)open_file(ui, &ui->file_selected, true, 0);
 }
 
 static void file_property_action(lv_event_t* event) {
@@ -10343,7 +10394,7 @@ static void file_entry_clicked(lv_event_t* event) {
                  entry->name);
         show_page_confirm(ui, prompt);
     } else {
-        open_file(ui, entry, false);
+        (void)open_file(ui, entry, false, 0);
     }
 }
 
@@ -10669,6 +10720,9 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
         ui->notification_volume = NULL;
         ui->notification_brightness = NULL;
     }
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+    if (ui->chooser_epoch) page_close_dialogs(ui);
+#endif
     /* Dialogs are children of root and are deleted by lv_obj_clean(). */
     ui->language_dialog = NULL;
     ui->app_dialog = NULL;
@@ -12327,6 +12381,37 @@ bool pxsys_reference_lvgl_dismiss_overlay(pxsys_reference_lvgl_t* ui) {
     return false;
 }
 
+pxsys_status_t pxsys_reference_lvgl_open_with(pxsys_reference_lvgl_t* ui,
+    pxsys_instance_ref_t source,const char* path,uint64_t epoch) {
+    return pxsys_reference_lvgl_view_file(ui,source,path,epoch,true);
+}
+
+pxsys_status_t pxsys_reference_lvgl_view_file(pxsys_reference_lvgl_t* ui,
+    pxsys_instance_ref_t source,const char* path,uint64_t epoch,bool choose) {
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+    if (!ui_valid(ui) || !path || path[0]!='/' || !epoch) return PXSYS_STATUS_INVALID_ARGUMENT;
+    if (ui->locked || ui->content_active || task_switcher_is_open(ui) || ui->power_menu ||
+        ui->notification_shade_open || ui->app_ime) return PXSYS_STATUS_DENIED;
+    if (ui->app_dialog || ui->confirm_dialog) return PXSYS_STATUS_BUSY;
+    const char* leaf=strrchr(path,'/')+1;
+    if (!*leaf || strlen(leaf)>=sizeof(ui->file_selected.name) ||
+        strlen(path)>=sizeof(ui->file_selected.path)) return PXSYS_STATUS_INVALID_ARGUMENT;
+    strcpy(ui->file_selected.name,leaf);
+    strcpy(ui->file_selected.path,path);
+    const pxsys_status_t status = open_file(ui,&ui->file_selected,choose,epoch);
+    if (status != PXSYS_STATUS_PENDING) return status;
+    ui->chooser_source=source;
+    ui->chooser_epoch=epoch;
+    lv_obj_set_parent(ui->app_dialog,lv_layer_top());
+    lv_obj_move_foreground(ui->app_dialog);
+    update_system_overlay(ui);
+    return PXSYS_STATUS_OK;
+#else
+    (void)ui; (void)source; (void)path; (void)epoch; (void)choose;
+    return PXSYS_STATUS_UNSUPPORTED;
+#endif
+}
+
 pxsys_status_t pxsys_reference_lvgl_back(pxsys_reference_lvgl_t* ui) {
     if (!ui_valid(ui)) return PXSYS_STATUS_INVALID_ARGUMENT;
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
@@ -12526,6 +12611,9 @@ pxsys_status_t pxsys_reference_lvgl_destroy(pxsys_reference_lvgl_t* ui) {
     application_scale_reset(ui);
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     if (ui->app_ime != NULL) app_input_method_close(ui);
+#endif
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+    if (ui->chooser_epoch) page_close_dialogs(ui);
 #endif
     if (ui->idle_timer != NULL) lv_timer_delete(ui->idle_timer);
     if (ui->idle_dimmed && ui->idle_dim != NULL)

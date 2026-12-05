@@ -294,7 +294,7 @@ def validate_specs() -> tuple[int, int]:
 
     expected_services = {
         "window": (2, "0.5.0"), "ui": (3, "0.11.0"),
-        "clock": (4, "0.3.0"), "fs": (5, "0.6.0"),
+        "clock": (4, "0.3.0"), "fs": (5, "0.8.0"),
         "storage": (6, "0.1.0"), "ipc": (7, "0.1.0"),
         "sensor": (8, "0.1.0"), "net": (9, "0.8.0"),
         "audio": (10, "0.17.0"), "permission": (11, "0.1.0"),

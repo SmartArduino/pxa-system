@@ -57,6 +57,9 @@ void pxa_scoped_fs_deinit(pxa_scoped_fs_t *fs);
  * means the volume root. Does not create or modify the directory. */
 pxa_status_t pxa_scoped_fs_validate_grant(pxa_scoped_fs_t *fs,
     const pxa_scoped_fs_grant_t *grant);
+/* Owner-only location of a live read grant. Native path never crosses the wire. */
+pxa_status_t pxa_scoped_fs_file_location(pxa_scoped_fs_t *,void *resource,
+    uint64_t *epoch,char *native,size_t capacity);
 /* Trusted Host browser/import only. This never accepts a Guest request or
  * creates a persistent grant. The resource retains the exact mount epoch,
  * uses the same no-link/protected-path checks, and is closed through files.

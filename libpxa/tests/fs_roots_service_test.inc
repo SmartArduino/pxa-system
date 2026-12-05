@@ -1,6 +1,6 @@
 /* Included by core_test.c to reuse the real Core wire/pressure harness. */
 typedef struct { unsigned opens,closes,prompts,cancels,directory_reads;
-    unsigned imports,import_cancels;
+    unsigned imports,import_cancels,choosers,default_requests;
     int directory,file,private_denied,grant_revoked,volume_unavailable;
     pxa_bytes_t directory_name;
 } roots_test_t;
@@ -25,7 +25,7 @@ static pxa_status_t roots_test_open(void *c,uint8_t kind,const uint8_t id[16],vo
 static pxa_status_t roots_test_at(void *c,void *d,pxa_bytes_t path,uint32_t flags,
     void **p,pxa_fs_entry_t *info,uint64_t *features) {
     roots_test_t *r=c; assert(d==&r->directory && path.size);
-    assert(flags != PXA_FS_OPEN_STAGED); /* narrowed authority is checked by the service */
+    assert(flags != PXA_FS_OPEN_STAGED && flags != PXA_FS_OPEN_STAGED_REPLACE); /* narrowed authority */
     if(flags!=1) return PXA_STATUS_DENIED;
     ++r->opens; *p=&r->file; info->kind=1; info->size=123; *features=0; return 0;
 }
@@ -73,6 +73,18 @@ static pxa_status_t roots_test_import(void *context,pxa_component_t c,pxa_reques
     assert(flags==PXA_FS_IMPORT_MULTIPLE && filter.size==6 && !memcmp(filter.data,"gb,gbc",6));
     assert(purpose.size==4);++state->imports;return PXA_STATUS_OK;
 }
+static pxa_status_t roots_test_choose(void *context,void *directory,pxa_bytes_t path) {
+    roots_test_t *state=context;
+    assert(directory==&state->directory && path.size==1 && path.data[0]=='x');
+    ++state->choosers;
+    return PXA_STATUS_OK;
+}
+static pxa_status_t roots_test_default(void *context,void *directory,pxa_bytes_t path) {
+    roots_test_t *state=context;
+    assert(directory==&state->directory && path.size==1 && path.data[0]=='x');
+    ++state->default_requests;
+    return PXA_STATUS_OK;
+}
 static void roots_test_cancel_import(void *context,pxa_component_t c,pxa_request_token_t token) {
     (void)c;(void)token;++((roots_test_t *)context)->import_cancels;
 }
@@ -110,7 +122,8 @@ static void test_fs_scoped_service(void) {
     roots.open_root=roots_test_open;roots.open_at=roots_test_at;roots.query_root=roots_test_info;
     roots.request_access=roots_test_picker;roots.cancel_access=roots_test_cancel;
     roots.features=PXA_FS_FEATURE_APP_MEDIA_ROOT|PXA_FS_FEATURE_APP_MEDIA_PATH;
-    roots.app_media_path=roots_test_media_path;
+    roots.app_media_path=roots_test_media_path;roots.open_with_at=roots_test_choose;
+    roots.open_default_at=roots_test_default;
     roots.read_at=roots_test_read_at;
     roots.request_import=roots_test_import;roots.cancel_import=roots_test_cancel_import;
     fc.struct_size=sizeof(fc);fc.max_open_resources=4;fc.roots=&roots;fc.permissions=permissions;
@@ -147,11 +160,43 @@ static void test_fs_scoped_service(void) {
     assert(!pxa_writer_message(&writer,5,PXA_FS_OPEN_AT,155,p,15));
     dispatch_control_completion(test.runtime,c,command,writer.size,event_bytes,sizeof(event_bytes),&event);
     assert(event.payload.size==4 && (int32_t)pxa_read_u32(event.payload.data)==PXA_STATUS_DENIED);
+    pxa_write_u32(p+8,PXA_FS_OPEN_STAGED_REPLACE);
+    pxa_writer_init(&writer,command,sizeof(command));
+    assert(!pxa_writer_message(&writer,5,PXA_FS_OPEN_AT,156,p,15));
+    dispatch_control_completion(test.runtime,c,command,writer.size,event_bytes,sizeof(event_bytes),&event);
+    assert(event.payload.size==4 && (int32_t)pxa_read_u32(event.payload.data)==PXA_STATUS_DENIED);
     pxa_write_u32(p+8,1);
     pxa_writer_init(&writer,command,sizeof(command));assert(!pxa_writer_message(&writer,5,11,4,p,15));
     dispatch_control_completion(test.runtime,c,command,writer.size,event_bytes,sizeof(event_bytes),&event);
     assert(event.payload.size==32 && !pxa_read_u32(event.payload.data));
     file=pxa_read_u64(event.payload.data+4);assert(pxa_read_u64(event.payload.data+24)==123);
+    {
+        uint8_t request[13];
+        const uint64_t handles[]={root,root,file,root};
+        const char *paths[]={"x","../","x","x"};
+        for(unsigned i=0;i<4;++i) {
+            size_t length=strlen(paths[i]);
+            pxa_write_u64(request,handles[i]);pxa_write_u16(request+8,(uint16_t)length);
+            memcpy(request+10,paths[i],length);
+            if(i==3)roots.struct_size=offsetof(pxa_fs_roots_backend_t,open_with_at);
+            pxa_writer_init(&writer,command,sizeof(command));
+            assert(!pxa_writer_message(&writer,5,PXA_FS_OPEN_WITH_AT,300+i,request,10+length));
+            dispatch_control_completion(test.runtime,c,command,writer.size,event_bytes,sizeof(event_bytes),&event);
+            assert(event.payload.size==4);
+            assert(i ? (int32_t)pxa_read_u32(event.payload.data)<0 : !pxa_read_u32(event.payload.data));
+            assert(state.choosers==1);
+        }
+        pxa_writer_init(&writer,command,sizeof(command));
+        assert(!pxa_writer_message(&writer,5,PXA_FS_OPEN_DEFAULT_AT,304,request,11));
+        dispatch_control_completion(test.runtime,c,command,writer.size,event_bytes,sizeof(event_bytes),&event);
+        assert((int32_t)pxa_read_u32(event.payload.data)==PXA_STATUS_UNSUPPORTED && !state.default_requests);
+        roots.struct_size=sizeof(roots);
+        pxa_writer_init(&writer,command,sizeof(command));
+        assert(!pxa_writer_message(&writer,5,PXA_FS_OPEN_DEFAULT_AT,305,request,11));
+        dispatch_control_completion(test.runtime,c,command,writer.size,event_bytes,sizeof(event_bytes),&event);
+        assert(event.payload.size==4 && !pxa_read_u32(event.payload.data));
+        assert(state.default_requests==1 && state.choosers==1);
+    }
     assert(dispatch_io64(test.runtime,c,file,1,&byte,1)==1 && byte==42);
     assert(dispatch_io64(test.runtime,c,file,2,&byte,1)==PXA_STATUS_DENIED);
     {

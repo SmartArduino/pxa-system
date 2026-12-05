@@ -19,7 +19,8 @@
 #include "sdkconfig.h"
 #endif
 typedef struct {
-    int parent, owned;
+    int parent, owned, replace;
+    struct stat original;
     uint64_t written;
     char temp[32];
 #ifdef ESP_PLATFORM
@@ -232,6 +233,56 @@ static pxa_status_t literal_fat_path(pxa_scoped_fs_t *fs,
     }
     return PXA_STATUS_OK;
 }
+/* FatFs only renames to an unused name. Keep the old leaf under its own
+ * name in a Host-reserved sibling directory until the new name is visible.
+ * Reopening the directory after an interrupted commit restores any missing
+ * destination. Normal enumeration checks the directory once, never per row. */
+#define RESTORE_DIR ".pxa-restore"
+static char *child_path(const char *parent,const char *leaf) {
+    size_t n=strlen(parent), k=strlen(leaf);
+    char *path=malloc(n+k+2);
+    if (path) {
+        memcpy(path,parent,n); path[n]='/'; memcpy(path+n+1,leaf,k+1);
+    }
+    return path;
+}
+static pxa_status_t recover_fat_directory(pxa_scoped_fs_t *fs,const pxa_scoped_fs_mount_t *mount,
+    const char *relative,const char *parent) {
+    char *saved=child_path(parent,RESTORE_DIR);
+    if (!saved) return PXA_STATUS_RESOURCE_LIMIT;
+    DIR *dir=opendir(saved);
+    if (!dir) {
+        pxa_status_t status=errno==ENOENT ? PXA_STATUS_OK : os_error();
+        free(saved); return status;
+    }
+    pxa_volume_info_t volume;
+    pxa_status_t status=ready(fs,mount->mount_epoch,&volume);
+    if (!status && (volume.capabilities&PXA_VOLUME_WRITE)) {
+        for (;;) {
+            errno=0;
+            struct dirent *ent=readdir(dir);
+            if (!ent) { if (errno) status=os_error(); break; }
+            const char *leaf=ent->d_name;
+            if (!pxa_fs_scoped_path_is_valid((pxa_bytes_t){(const uint8_t *)leaf,strlen(leaf)}))
+                continue;
+            char *sub=child_path(relative,leaf);
+            char *old=child_path(saved,leaf), *target=child_path(parent,leaf);
+            struct stat st;
+            if (!old || !target || !sub) status=PXA_STATUS_RESOURCE_LIMIT;
+            else if (location_allowed(fs,mount,sub+(!*relative)) && !stat(old,&st) && S_ISREG(st.st_mode)) {
+                if (stat(target,&st)) {
+                    if (errno!=ENOENT || rename(old,target)) status=os_error();
+                } else if (S_ISREG(st.st_mode) && unlink(old)) status=os_error();
+            }
+            free(target); free(old); free(sub);
+            if (status) break;
+        }
+    }
+    closedir(dir);
+    if (!status && (volume.capabilities&PXA_VOLUME_WRITE)) (void)rmdir(saved);
+    free(saved);
+    return status;
+}
 /* Open without directory descriptors on a registered link-free VFS. */
 static pxa_status_t open_native(pxa_scoped_fs_t *fs,const pxa_scoped_fs_mount_t *m,const char *path,
     int directory,int *fd,DIR **stream,struct stat *info) {
@@ -247,7 +298,25 @@ static pxa_status_t open_native(pxa_scoped_fs_t *fs,const pxa_scoped_fs_mount_t 
         }
         n=snprintf(full,sizeof(fs->native_path),"%s%s%s",m->host_path,*path?"/":"",path);
         if (n<0 || (size_t)n>=sizeof(fs->native_path)) return PXA_STATUS_LIMIT_EXCEEDED;
-        if (stat(full,info)!=0) return os_error();
+        if (directory) {
+            pxa_status_t recovered=recover_fat_directory(fs,m,path,full);
+            if (recovered) return recovered;
+        }
+        if (stat(full,info)!=0) {
+            if (directory || errno!=ENOENT) return os_error();
+            /* A direct nested open can precede enumeration of its parent. */
+            char *slash=strrchr(full,'/');
+            const char *leaf=strrchr(path,'/');
+            size_t length=leaf ? (size_t)(leaf-path) : 0;
+            char *relative=malloc(length+1);
+            if (!relative) return PXA_STATUS_RESOURCE_LIMIT;
+            memcpy(relative,path,length); relative[length]=0;
+            *slash=0;
+            pxa_status_t recovered=recover_fat_directory(fs,m,relative,full);
+            *slash='/'; free(relative);
+            if (recovered) return recovered;
+            if (stat(full,info)!=0) return os_error();
+        }
         if (directory) {
             if (!S_ISDIR(info->st_mode)) return PXA_STATUS_INVALID_ARGUMENT;
             *stream=opendir(full);
@@ -317,12 +386,11 @@ static pxa_status_t open_root(void *context,uint8_t kind,const uint8_t id[16],
     return PXA_STATUS_DENIED;
 }
 
-/* A staged file is a single new child of an already-authorized DIRECTORY.
- * Keep the directory pinned on descriptor-based hosts. FAT publication uses
- * FatFs's no-replace rename on the original mount epoch. */
+/* Stage one leaf in its authorized parent. Descriptor-based mounts pin the
+ * parent, and native FAT operations recheck the original mount epoch. */
 static pxa_status_t begin_staged(pxa_scoped_fs_t *fs, scoped_entry_t *parent,
-    const pxa_scoped_fs_mount_t *mount, scoped_entry_t *e, pxa_bytes_t leaf) {
-    const unsigned rights=PXA_FS_RIGHT_WRITE|PXA_FS_RIGHT_CREATE;
+    const pxa_scoped_fs_mount_t *mount, scoped_entry_t *e, pxa_bytes_t leaf,int replace) {
+    const unsigned rights=PXA_FS_RIGHT_WRITE | (replace ? 0 : PXA_FS_RIGHT_CREATE);
     pxa_volume_info_t volume;
     if (parent->grant_index==UINT16_MAX ||
         (fs->config.grants[parent->grant_index].rights & rights)!=rights ||
@@ -330,12 +398,17 @@ static pxa_status_t begin_staged(pxa_scoped_fs_t *fs, scoped_entry_t *parent,
         return PXA_STATUS_DENIED;
     if (memchr(leaf.data,'/',leaf.size)) return PXA_STATUS_INVALID_ARGUMENT;
     if (mount->native_fat) {
+        if (replace && strchr(e->relative,'~')) {
+            pxa_status_t status=literal_fat_path(fs,mount,e->relative);
+            if (status) return status;
+        }
         for (size_t i=0;i<leaf.size;++i)
             if (leaf.data[i]<32 || strchr("\"*?<>|",leaf.data[i])) return PXA_STATUS_INVALID_ARGUMENT;
     }
     staged_file_t *w=calloc(1,sizeof(*w));
     if (!w) return PXA_STATUS_RESOURCE_LIMIT;
     e->stage=w;
+    w->replace=replace;
     e->epoch=parent->epoch;
     w->parent=-1;
     struct stat st;
@@ -349,15 +422,23 @@ static pxa_status_t begin_staged(pxa_scoped_fs_t *fs, scoped_entry_t *parent,
     w->temp_path=malloc(prefix+strlen(parent->relative)+2+sizeof(w->temp));
     if (!w->target || !w->temp_path) return PXA_STATUS_RESOURCE_LIMIT;
     sprintf(w->target,"%s/%s",mount->host_path,e->relative);
-    if (!stat(w->target,&st)) return PXA_STATUS_BUSY;
+    int exists=!stat(w->target,&st);
 #else
     const char *name=strrchr(e->relative,'/');
     name=name?name+1:e->relative;
     w->parent=dup(dirfd(parent->directory));
     if (w->parent<0) return os_error();
-    if (!fstatat(w->parent,name,&st,AT_SYMLINK_NOFOLLOW)) return PXA_STATUS_BUSY;
+    int exists=!fstatat(w->parent,name,&st,AT_SYMLINK_NOFOLLOW);
 #endif
-    if (errno!=ENOENT) return os_error();
+    if (!exists && errno!=ENOENT) return os_error();
+    if (replace) {
+        if (!exists) return PXA_STATUS_NOT_FOUND;
+        if (!S_ISREG(st.st_mode)) return PXA_STATUS_DENIED;
+#ifndef ESP_PLATFORM
+        if (st.st_nlink!=1) return PXA_STATUS_DENIED;
+#endif
+        w->original=st;
+    } else if (exists) return PXA_STATUS_BUSY;
     for (unsigned attempt=0;attempt<32;++attempt) {
         snprintf(w->temp, sizeof(w->temp), ".pxa-stage-%08" PRIx32, ++fs->next_stage);
 #ifdef ESP_PLATFORM
@@ -385,6 +466,42 @@ static pxa_status_t write_file(void *context,void *resource,const uint8_t *input
     e->stage->written+=(size_t)n;
     return PXA_STATUS_OK;
 }
+static int same_original(const struct stat *old,const struct stat *current) {
+    if (!S_ISREG(current->st_mode) || old->st_dev!=current->st_dev || old->st_ino!=current->st_ino ||
+        old->st_size!=current->st_size || old->st_mtime!=current->st_mtime)
+        return 0;
+#if (defined(__linux__) && !defined(ESP_PLATFORM)) || defined(_WIN32)
+    return current->st_nlink==1 && old->st_ctim.tv_sec==current->st_ctim.tv_sec &&
+        old->st_ctim.tv_nsec==current->st_ctim.tv_nsec;
+#elif defined(__APPLE__)
+    return current->st_nlink==1 && old->st_ctimespec.tv_sec==current->st_ctimespec.tv_sec &&
+        old->st_ctimespec.tv_nsec==current->st_ctimespec.tv_nsec;
+#else
+    return old->st_ctime==current->st_ctime;
+#endif
+}
+#ifdef ESP_PLATFORM
+static pxa_status_t replace_fat(staged_file_t *w) {
+    char *slash=strrchr(w->target,'/');
+    *slash=0;
+    char *dir=child_path(w->target,RESTORE_DIR);
+    *slash='/';
+    if (!dir) return PXA_STATUS_RESOURCE_LIMIT;
+    char *old=child_path(dir,slash+1);
+    pxa_status_t status=PXA_STATUS_OK;
+    if (!old) status=PXA_STATUS_RESOURCE_LIMIT;
+    else if (mkdir(dir,0700) && errno!=EEXIST) status=os_error();
+    else if (rename(w->target,old)) status=os_error();
+    else if (rename(w->temp_path,w->target)) {
+        status=os_error();
+        /* If media disappeared, recovery resumes when this directory reopens. */
+        (void)rename(old,w->target);
+    } else (void)unlink(old);
+    (void)rmdir(dir);
+    free(old); free(dir);
+    return status;
+}
+#endif
 static pxa_status_t publish(void *context,void *resource,uint64_t expected) {
     pxa_scoped_fs_t *fs=context; scoped_entry_t *e=resource;
     pxa_status_t status=check_entry(fs,e);
@@ -396,10 +513,24 @@ static pxa_status_t publish(void *context,void *resource,uint64_t expected) {
     e->fd=-1;
     if (close(fd)) return os_error();
 #ifdef ESP_PLATFORM
-    if (rename(w->temp_path,w->target)) return os_error();
+    if (w->replace) {
+        struct stat current;
+        if (stat(w->target,&current)) return os_error();
+        if (!same_original(&w->original,&current)) return PXA_STATUS_BUSY;
+        status=replace_fat(w);
+        if (status) return status;
+    } else if (rename(w->temp_path,w->target)) return os_error();
 #else
     const char *name=strrchr(e->relative,'/');
     name=name?name+1:e->relative;
+    if (w->replace) {
+        struct stat current;
+        if (fstatat(w->parent,name,&current,AT_SYMLINK_NOFOLLOW)) return os_error();
+        if (!same_original(&w->original,&current)) return PXA_STATUS_BUSY;
+        if (renameat(w->parent,w->temp,w->parent,name)) return os_error();
+        w->owned=0;
+        return PXA_STATUS_OK;
+    }
 #if defined(_WIN32)
     if (pxa_win_rename_noreplace(w->parent,w->temp,w->parent,name)) return os_error();
 #elif defined(__linux__)
@@ -423,9 +554,10 @@ static pxa_status_t open_at(void *context,void *directory,pxa_bytes_t path,
     if (s!=PXA_STATUS_OK) return s;
     if (parent->kind!=PXA_FS_KIND_DIRECTORY ||
         !pxa_fs_scoped_path_is_valid(path)) return PXA_STATUS_INVALID_ARGUMENT;
-    if (flags!=PXA_FS_OPEN_STAGED && flags!=PXA_FS_OPEN_READ && flags!=(PXA_FS_OPEN_READ|PXA_FS_OPEN_DIRECTORY))
+    int staged=flags==PXA_FS_OPEN_STAGED || flags==PXA_FS_OPEN_STAGED_REPLACE;
+    if (!staged && flags!=PXA_FS_OPEN_READ && flags!=(PXA_FS_OPEN_READ|PXA_FS_OPEN_DIRECTORY))
         return PXA_STATUS_DENIED;
-    if (parent->grant_index!=UINT16_MAX && !(fs->config.grants[parent->grant_index].rights & PXA_FS_RIGHT_READ))
+    if (!staged && parent->grant_index!=UINT16_MAX && !(fs->config.grants[parent->grant_index].rights & PXA_FS_RIGHT_READ))
         return PXA_STATUS_DENIED;
     m=mount_for(fs,parent->epoch); if (!m) return PXA_STATUS_UNAVAILABLE;
     e=allocate_entry(fs); if (!e) return PXA_STATUS_RESOURCE_LIMIT;
@@ -436,9 +568,9 @@ static pxa_status_t open_at(void *context,void *directory,pxa_bytes_t path,
     }
     if (!location_allowed(fs,m,e->relative)) {close_entry(fs,e,0);return PXA_STATUS_DENIED;}
     e->kind=flags & PXA_FS_OPEN_DIRECTORY ? PXA_FS_KIND_DIRECTORY : PXA_FS_KIND_REGULAR;
-    if (flags==PXA_FS_OPEN_STAGED) {
+    if (staged) {
         memset(&st,0,sizeof(st));
-        s=begin_staged(fs,parent,m,e,path);
+        s=begin_staged(fs,parent,m,e,path,flags==PXA_FS_OPEN_STAGED_REPLACE);
     } else
 #if !defined(ESP_PLATFORM)
     if (!m->native_fat) {
@@ -525,6 +657,7 @@ static pxa_status_t query_root(void *context,void *directory,pxa_fs_root_info_t 
     out->max_segment_bytes=PXA_SCOPED_FS_PATH_BYTES-1;
     out->capabilities=PXA_FS_FILE_FEATURE_READ_AT;
 #if defined(__linux__) || defined(_WIN32) || defined(__APPLE__) || (defined(ESP_PLATFORM) && !defined(CONFIG_FATFS_VFS_RENAME_REPLACES_DESTINATION))
+    if (out->rights & PXA_FS_RIGHT_WRITE) out->capabilities |= PXA_FS_ROOT_CAP_STAGED_REPLACE;
     const uint32_t create_rights = PXA_FS_RIGHT_WRITE | PXA_FS_RIGHT_CREATE;
     if ((out->rights & create_rights) == create_rights) out->capabilities |= PXA_FS_ROOT_CAP_STAGED_CREATE;
 #endif
@@ -596,6 +729,25 @@ static void enter_inventory(pxa_scoped_fs_t *fs) {
 }
 static void leave_inventory(pxa_scoped_fs_t *fs) {
     if(fs->config.leave_inventory)fs->config.leave_inventory(fs->config.inventory_context);
+}
+pxa_status_t pxa_scoped_fs_file_location(pxa_scoped_fs_t *fs,void *resource,
+    uint64_t *epoch,char *native,size_t capacity) {
+    scoped_entry_t *e=resource;
+    if (!fs || !e || !epoch || !native || !capacity) return PXA_STATUS_INVALID_ARGUMENT;
+    enter_inventory(fs);
+    pxa_status_t status=check_entry(fs,e);
+    if (status==PXA_STATUS_OK) {
+        const pxa_scoped_fs_mount_t *m=mount_for(fs,e->epoch);
+        if (!m || e->stage || e->kind!=PXA_FS_KIND_REGULAR || e->grant_index==UINT16_MAX ||
+            !location_allowed(fs,m,e->relative)) status=PXA_STATUS_DENIED;
+        else {
+            int n=snprintf(native,capacity,"%s/%s",m->host_path,e->relative);
+            if(n<0 || (size_t)n>=capacity) status=PXA_STATUS_LIMIT_EXCEEDED;
+            else *epoch=e->epoch;
+        }
+    }
+    leave_inventory(fs);
+    return status;
 }
 pxa_status_t pxa_scoped_fs_open_trusted(pxa_scoped_fs_t *fs,uint64_t epoch,
     const char *relative,uint8_t kind,void **resource,pxa_fs_entry_t *info) {
