@@ -148,8 +148,21 @@ typedef bool (*pxsys_reference_lvgl_performance_set_fn)(
 typedef struct {
     char ssid[PXSYS_REFERENCE_WIFI_SSID_MAX];
     int8_t rssi;
-    uint8_t secured;
+    uint8_t secured; /* 0 open, 1 protected, 2 unknown */
 } pxsys_reference_wifi_network_t;
+
+typedef struct {
+    char ssid[PXSYS_REFERENCE_WIFI_SSID_MAX];
+    uint8_t bssid[6];
+    uint8_t channel;
+    int8_t rssi;
+    char security[24]; /* Protocol name, e.g. WPA2-Personal. Empty if unknown. */
+    char ipv4[16]; /* Present only for the associated network. */
+    uint8_t bssid_from_scan; /* Unique SSID/channel match when association address is unavailable. */
+} pxsys_reference_wifi_details_t;
+
+typedef bool (*pxsys_reference_wifi_details_fn)(
+    void* context, const char* ssid, pxsys_reference_wifi_details_t* out);
 
 typedef size_t (*pxsys_reference_lvgl_wifi_scan_fn)(
     void* context, pxsys_reference_wifi_network_t* networks, size_t capacity);
@@ -484,6 +497,10 @@ typedef struct {
     bool (*wifi_connect_saved)(void* context, const char* ssid);
     /* Borrowed optional native Settings provider; must outlive the UI. */
     const pxsys_bt_provider_t* bluetooth;
+    /* Opening may reuse a fresh survey. wifi_scan_start explicitly refreshes. */
+    pxsys_reference_lvgl_wifi_scan_start_fn wifi_scan_on_open;
+    /* NULL SSID requests the associated BSSID, otherwise the scanned AP. */
+    pxsys_reference_wifi_details_fn wifi_details;
 } pxsys_reference_lvgl_config_t;
 
 typedef struct pxsys_reference_lvgl pxsys_reference_lvgl_t;

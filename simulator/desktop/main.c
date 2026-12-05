@@ -1057,18 +1057,43 @@ static pxsys_status_t simulator_bluetooth_disconnect(void* ctx) {
     return PXSYS_STATUS_PENDING;
 }
 
+static const pxsys_reference_wifi_details_t simulator_access_points[] = {
+    {.ssid = "PXA Simulator", .bssid = {2, 0, 0, 0, 0, 1}, .channel = 36,
+     .rssi = -46, .security = "WPA2-Personal"},
+    {.ssid = "PXA Guest", .bssid = {2, 0, 0, 0, 0, 2}, .channel = 6,
+     .rssi = -68, .security = "Open"},
+};
+
+static bool simulator_wifi_details(void* context, const char* ssid,
+                                   pxsys_reference_wifi_details_t* out) {
+    const simulator_wifi_t* wifi = context;
+    if (!wifi || !out || (!ssid && !wifi->connected)) return false;
+    const char* name = ssid ? ssid : wifi->ssid;
+    *out = (pxsys_reference_wifi_details_t){0};
+    for (size_t i = 0; i < sizeof(simulator_access_points) / sizeof(simulator_access_points[0]); ++i) {
+        if (strcmp(name, simulator_access_points[i].ssid) == 0) {
+            *out = simulator_access_points[i];
+            break;
+        }
+    }
+    if (ssid) return out->ssid[0] != 0;
+    snprintf(out->ssid, sizeof(out->ssid), "%s", name);
+    snprintf(out->ipv4, sizeof(out->ipv4), "192.0.2.2");
+    return true;
+}
+
 static size_t simulator_wifi_scan(void* context,
                                   pxsys_reference_wifi_network_t* networks,
                                   size_t capacity) {
-    static const pxsys_reference_wifi_network_t available[] = {
-        {.ssid = "PXA Simulator", .rssi = -46, .secured = 1},
-        {.ssid = "PXA Guest", .rssi = -68, .secured = 0},
-    };
-    size_t count = sizeof(available) / sizeof(available[0]);
+    size_t count = sizeof(simulator_access_points) / sizeof(simulator_access_points[0]);
     (void)context;
     if (count > capacity) count = capacity;
-    if (count != 0 && networks != NULL)
-        memcpy(networks, available, count * sizeof(*networks));
+    for (size_t i = 0; networks && i < count; ++i) {
+        const pxsys_reference_wifi_details_t* ap = &simulator_access_points[i];
+        snprintf(networks[i].ssid, sizeof(networks[i].ssid), "%s", ap->ssid);
+        networks[i].rssi = ap->rssi;
+        networks[i].secured = strcmp(ap->security, "Open") != 0;
+    }
     return count;
 }
 
@@ -2267,6 +2292,7 @@ static int run_simulator(const simulator_options_t* options) {
     ui_config.wifi_connect = simulator_wifi_connect;
     ui_config.wifi_connect_saved = simulator_wifi_connect_saved;
     ui_config.wifi_current = simulator_wifi_current;
+    ui_config.wifi_details = simulator_wifi_details;
     ui_config.wifi_saved_list = simulator_wifi_saved_list;
     ui_config.wifi_forget = simulator_wifi_forget;
     /* The standard system UI lives on the top layer, matching the product

@@ -195,6 +195,17 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("settings.wifi.invalid_ssid", "Enter an SSID of 1–32 bytes"),
     RESOURCE_ENTRY("settings.wifi.connect_failed", "Could not start connection"),
     RESOURCE_ENTRY("settings.wifi.open", "Open network"),
+    RESOURCE_ENTRY("settings.wifi.properties", "Network properties"),
+    RESOURCE_ENTRY("settings.wifi.band", "Band"),
+    RESOURCE_ENTRY("settings.wifi.scan_bssid", "BSSID (scan match)"),
+    RESOURCE_ENTRY("settings.wifi.protected_unknown", "Secured (type unknown)"),
+    RESOURCE_ENTRY("settings.wifi.unknown_security", "Security unknown"),
+    RESOURCE_ENTRY("settings.wifi.channel", "Channel"),
+    RESOURCE_ENTRY("settings.wifi.security", "Security"),
+    RESOURCE_ENTRY("settings.wifi.signal", "Signal"),
+    RESOURCE_ENTRY("settings.wifi.unavailable", "No longer available"),
+    RESOURCE_ENTRY("settings.wifi.done", "Done"),
+    RESOURCE_ENTRY("settings.wifi.unknown", "Unknown"),
     RESOURCE_ENTRY("settings.wifi.secured", "Secured"),
     RESOURCE_ENTRY("language.title", "Language"),
     RESOURCE_ENTRY("input-method.title", "Input method"),
@@ -418,6 +429,17 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("settings.wifi.invalid_ssid", "请输入 1–32 字节的网络名称"),
     RESOURCE_ENTRY("settings.wifi.connect_failed", "无法发起连接"),
     RESOURCE_ENTRY("settings.wifi.open", "开放网络"),
+    RESOURCE_ENTRY("settings.wifi.properties", "网络属性"),
+    RESOURCE_ENTRY("settings.wifi.band", "频段"),
+    RESOURCE_ENTRY("settings.wifi.scan_bssid", "BSSID（扫描匹配）"),
+    RESOURCE_ENTRY("settings.wifi.protected_unknown", "已加密（类型未知）"),
+    RESOURCE_ENTRY("settings.wifi.unknown_security", "安全类型未知"),
+    RESOURCE_ENTRY("settings.wifi.channel", "信道"),
+    RESOURCE_ENTRY("settings.wifi.security", "安全类型"),
+    RESOURCE_ENTRY("settings.wifi.signal", "信号"),
+    RESOURCE_ENTRY("settings.wifi.unavailable", "网络已不可用"),
+    RESOURCE_ENTRY("settings.wifi.done", "完成"),
+    RESOURCE_ENTRY("settings.wifi.unknown", "未知"),
     RESOURCE_ENTRY("settings.wifi.secured", "已加密"),
     RESOURCE_ENTRY("language.title", "语言"),
     RESOURCE_ENTRY("input-method.title", "输入法"),
@@ -954,6 +976,9 @@ struct pxsys_reference_lvgl {
     pxsys_reference_lvgl_wifi_connect_fn wifi_connect;
     bool (*wifi_connect_saved)(void*, const char*);
     pxsys_reference_lvgl_wifi_scan_start_fn wifi_scan_start;
+    pxsys_reference_lvgl_wifi_scan_start_fn wifi_scan_on_open;
+    pxsys_reference_wifi_details_fn wifi_details;
+    wifi_network_control_t wifi_current_control;
     pxsys_reference_lvgl_wifi_current_fn wifi_current;
     pxsys_reference_lvgl_wifi_saved_list_fn wifi_saved_list;
     pxsys_reference_lvgl_wifi_forget_fn wifi_forget;
@@ -983,6 +1008,7 @@ struct pxsys_reference_lvgl {
     lv_obj_t* wifi_input_ssid;
     lv_obj_t* wifi_input_error;
     lv_obj_t* wifi_network_list;
+    lv_obj_t* wifi_live_icon;
     void* lock_changed_context;
     pxsys_reference_lvgl_lock_changed_fn lock_changed;
     void* power_action_context;
@@ -4573,7 +4599,7 @@ static int radio_connected(const pxsys_reference_lvgl_t* ui,
            ui->system_status.network_connected;
 }
 
-#if PXSYS_REFERENCE_UI_WIFI || PXSYS_REFERENCE_UI_CELLULAR
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS || PXSYS_REFERENCE_UI_WIFI || PXSYS_REFERENCE_UI_CELLULAR
 static uint8_t radio_signal_level(const pxsys_reference_lvgl_t* ui,
                                   pxsys_network_type_t network) {
     if (radio_has_explicit_capabilities(&ui->system_status)) {
@@ -4584,7 +4610,6 @@ static uint8_t radio_signal_level(const pxsys_reference_lvgl_t* ui,
     return ui->system_status.network_type == network
                ? ui->system_status.network_signal_level : 0;
 }
-
 #endif
 
 static int settings_role_available(pxsys_reference_lvgl_t* ui,
@@ -4847,7 +4872,7 @@ static lv_obj_t* make_settings_row(pxsys_reference_lvgl_t* ui,
     } else if (symbol != NULL) {
         const lv_font_t* font = title_font ? title_font : LV_FONT_DEFAULT;
         icon_background = make_label(row, symbol, font, color_token(ui, icon_color));
-        center_settings_symbol(icon_background, symbol, icon_size);
+        if (*symbol) center_settings_symbol(icon_background, symbol, icon_size);
     } else if (ui->active_page != REFERENCE_PAGE_DEVICE_INFO) {
         icon_background = lv_obj_create(row);
         style_plain(icon_background);
@@ -4979,6 +5004,10 @@ static void network_switch_changed(lv_event_t* event) {
     }
 }
 
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+static void set_live_wifi_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* row);
+#endif
+
 static void make_network_setting(pxsys_reference_lvgl_t* ui,
                                  const pxsys_reference_layout_t* layout,
                                  lv_obj_t* section,
@@ -5011,8 +5040,11 @@ static void make_network_setting(pxsys_reference_lvgl_t* ui,
 #endif
     row = make_settings_row(
         ui, layout, section,
-        network == PXSYS_NETWORK_WIFI ? LV_SYMBOL_WIFI : NULL,
+        network == PXSYS_NETWORK_WIFI ? (PXSYS_REFERENCE_UI_BUILTIN_SETTINGS ? "" : LV_SYMBOL_WIFI) : NULL,
         PXSYS_COLOR_ACCENT, title, state, clicked, clicked_context);
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+    if (network == PXSYS_NETWORK_WIFI) set_live_wifi_icon(ui, row);
+#endif
     navigation_tag_focus(row, network == PXSYS_NETWORK_WIFI ? "settings.wifi" : "settings.mobile");
     toggle = make_settings_switch(ui, row);
     if (radio_enabled(ui, network))
@@ -7187,21 +7219,13 @@ static void make_signal_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* parent,
 }
 #endif
 
-#if PXSYS_REFERENCE_UI_WIFI
-static void wifi_icon_draw(lv_event_t* event) {
-    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
-    lv_obj_t* icon = lv_event_get_target(event);
-    lv_layer_t* layer = lv_event_get_layer(event);
-    lv_area_t area;
-    lv_obj_get_coords(icon, &area);
-    const int connected = radio_connected(ui, PXSYS_NETWORK_WIFI);
-    const uint8_t level = connected ? radio_signal_level(ui, PXSYS_NETWORK_WIFI) : 0;
-    const lv_color_t active = bar_icon_color(ui, 0, PXSYS_COLOR_TEXT_PRIMARY);
-    const lv_color_t inactive = bar_icon_color(ui, 0, PXSYS_COLOR_BORDER);
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS || PXSYS_REFERENCE_UI_WIFI
+static void draw_wifi_strength(lv_layer_t* layer, int32_t x, int32_t y, uint8_t level,
+                               lv_color_t active, lv_color_t inactive) {
     lv_draw_arc_dsc_t arc;
     lv_draw_arc_dsc_init(&arc);
-    arc.center.x = area.x1 + 8;
-    arc.center.y = area.y1 + 13;
+    arc.center.x = x + 8;
+    arc.center.y = y + 13;
     arc.start_angle = 225;
     arc.end_angle = 315;
     arc.width = 2;
@@ -7220,8 +7244,23 @@ static void wifi_icon_draw(lv_event_t* event) {
     dot.radius = LV_RADIUS_CIRCLE;
     /* Arc rasterization is centered between pixels on this even-sized canvas.
      * A 2x2 dot shares that center; an odd 3x3 dot drifts half a pixel right. */
-    const lv_area_t dot_area = {area.x1 + 7, area.y1 + 12, area.x1 + 8, area.y1 + 13};
+    const lv_area_t dot_area = {x + 7, y + 12, x + 8, y + 13};
     lv_draw_rect(layer, &dot, &dot_area);
+}
+#endif
+
+#if PXSYS_REFERENCE_UI_WIFI
+static void wifi_icon_draw(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    lv_obj_t* icon = lv_event_get_target(event);
+    lv_layer_t* layer = lv_event_get_layer(event);
+    lv_area_t area;
+    lv_obj_get_coords(icon, &area);
+    const int connected = radio_connected(ui, PXSYS_NETWORK_WIFI);
+    const uint8_t level = connected ? radio_signal_level(ui, PXSYS_NETWORK_WIFI) : 0;
+    const lv_color_t active = bar_icon_color(ui, 0, PXSYS_COLOR_TEXT_PRIMARY);
+    const lv_color_t inactive = bar_icon_color(ui, 0, PXSYS_COLOR_BORDER);
+    draw_wifi_strength(layer, area.x1, area.y1, level, active, inactive);
     if (!connected) {
         lv_draw_line_dsc_t slash;
         lv_draw_line_dsc_init(&slash);
@@ -8682,6 +8721,93 @@ static void wifi_saved_clicked(lv_event_t* event) {
     show_page_confirm(ui, message);
 }
 
+static void draw_wifi_row(lv_event_t* event, uint8_t level) {
+    lv_obj_t* icon = lv_event_get_current_target(event);
+    lv_area_t box;
+    lv_obj_get_coords(icon, &box);
+    const lv_color_t ink = lv_obj_get_style_text_color(icon, 0);
+    draw_wifi_strength(lv_event_get_layer(event), box.x1 + (lv_area_get_width(&box) - 16) / 2,
+                       box.y1 + (lv_area_get_height(&box) - 16) / 2,
+                       level, ink,
+                       lv_color_mix(ink, lv_obj_get_style_bg_color(icon, 0), LV_OPA_30));
+}
+
+static void wifi_row_icon_draw(lv_event_t* event) {
+    draw_wifi_row(event, (uint8_t)(uintptr_t)lv_event_get_user_data(event));
+}
+
+static void live_wifi_icon_event(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    if (lv_event_get_code(event) == LV_EVENT_DRAW_MAIN_END) {
+        const uint8_t level = radio_connected(ui, PXSYS_NETWORK_WIFI)
+                            ? radio_signal_level(ui, PXSYS_NETWORK_WIFI) : 0;
+        draw_wifi_row(event, level);
+    } else if (lv_event_get_code(event) == LV_EVENT_DELETE &&
+               ui->wifi_live_icon == lv_event_get_current_target(event)) {
+        ui->wifi_live_icon = NULL;
+    }
+}
+
+static void set_live_wifi_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* row) {
+    ui->wifi_live_icon = lv_obj_get_child(row, 0);
+    lv_obj_add_event_cb(ui->wifi_live_icon, live_wifi_icon_event, LV_EVENT_DRAW_MAIN_END, ui);
+    lv_obj_add_event_cb(ui->wifi_live_icon, live_wifi_icon_event, LV_EVENT_DELETE, ui);
+}
+
+static void set_wifi_row_level(lv_obj_t* row, uint8_t level) {
+    lv_obj_add_event_cb(lv_obj_get_child(row, 0), wifi_row_icon_draw, LV_EVENT_DRAW_MAIN_END,
+                        (void*)(uintptr_t)level);
+}
+
+static void wifi_details_clicked(lv_event_t* event) {
+    wifi_network_control_t* control = lv_event_get_user_data(event);
+    pxsys_reference_lvgl_t* ui = control->ui;
+    pxsys_reference_layout_t layout;
+    if (!ui_valid(ui) || !ui->wifi_details || ui->app_dialog ||
+        pxsys_reference_layout_compute(&ui->display, &layout) != PXSYS_STATUS_OK) return;
+    const bool current = control == &ui->wifi_current_control;
+    if (!current && control->index >= ui->wifi_network_count) return;
+    const char* ssid = current ? NULL : ui->wifi_networks[control->index].ssid;
+    pxsys_reference_wifi_details_t ap = {0};
+    if (!ui->wifi_details(ui->wifi_context, ssid, &ap)) {
+        settings_message(ui, translated(ui, "settings.wifi.unavailable", "No longer available"), PXSYS_TOAST_WARNING);
+        return;
+    }
+    lv_obj_t* panel;
+    ui->app_dialog = make_page_dialog(ui, &layout, &panel);
+    lv_obj_add_event_cb(ui->app_dialog, page_dialog_scrim_clicked, LV_EVENT_CLICKED, ui);
+    lv_obj_t* title = make_label(panel, ap.ssid, typography_font(ui, PXSYS_TYPOGRAPHY_TITLE),
+                                 color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
+    lv_obj_set_width(title, LV_PCT(100));
+    char bssid[18], channel[8], signal[16], text[384];
+    const char* unknown = translated(ui, "settings.wifi.unknown", "Unknown");
+    snprintf(bssid, sizeof(bssid), "%02X:%02X:%02X:%02X:%02X:%02X",
+             ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3], ap.bssid[4], ap.bssid[5]);
+    snprintf(channel, sizeof(channel), "%u", ap.channel);
+    snprintf(signal, sizeof(signal), "%d dBm", ap.rssi);
+    const char* band = ap.channel >= 1 && ap.channel <= 14 ? "2.4 GHz" :
+                       ap.channel >= 32 && ap.channel <= 177 ? "5 GHz" : unknown;
+    const char* security = strcmp(ap.security, "Open") == 0
+        ? translated(ui, "settings.wifi.open", "Open network") : ap.security;
+    if (strcmp(security, "Secured") == 0)
+        security = translated(ui, "settings.wifi.protected_unknown", "Secured (type unknown)");
+    snprintf(text, sizeof(text), "%s  %s\n%s  %s\n%s  %s\n%s  %s\n%s  %s%s%s",
+             ap.bssid_from_scan ? translated(ui, "settings.wifi.scan_bssid", "BSSID (scan match)") : "BSSID",
+             memcmp(ap.bssid, (const uint8_t[6]){0}, 6) ? bssid : unknown,
+             translated(ui, "settings.wifi.band", "Band"), band,
+             translated(ui, "settings.wifi.channel", "Channel"), ap.channel ? channel : unknown,
+             translated(ui, "settings.wifi.security", "Security"), security[0] ? security : unknown,
+             translated(ui, "settings.wifi.signal", "Signal"), ap.rssi ? signal : unknown,
+             ap.ipv4[0] ? "\nIPv4  " : "", ap.ipv4);
+    lv_obj_t* body = make_label(panel, text, typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
+                                color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
+    lv_obj_set_width(body, LV_PCT(100));
+    lv_label_set_long_mode(body, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_line_space(body, ui_px(ui, 6), 0);
+    make_page_button(ui, panel, translated(ui, "settings.wifi.done", "Done"),
+                     PXA_LVGL_ACTION_SECONDARY, page_dialog_scrim_clicked, ui);
+}
+
 static void wifi_render_networks(pxsys_reference_lvgl_t* ui, size_t count) {
     lv_obj_t* label;
     pxsys_reference_layout_t layout;
@@ -8694,10 +8820,10 @@ static void wifi_render_networks(pxsys_reference_lvgl_t* ui, size_t count) {
         (void)ui->wifi_current(ui->wifi_context, connected_ssid,
                                sizeof(connected_ssid));
     lv_obj_clean(ui->wifi_network_list);
-    if (scan_failed || scanning) count = 0;
+    if (scan_failed || scanning) count = ui->wifi_network_count;
     if (count > PXSYS_REFERENCE_WIFI_NETWORK_MAX) count = PXSYS_REFERENCE_WIFI_NETWORK_MAX;
     ui->wifi_network_count = count;
-    if (count == 0) {
+    if (count == 0 || scanning || scan_failed) {
         const char* key = scanning ? "settings.wifi.searching" :
                           scan_failed ? "settings.wifi.failed" : "settings.wifi.none";
         const char* fallback = scanning ? "Searching…" :
@@ -8719,14 +8845,28 @@ static void wifi_render_networks(pxsys_reference_lvgl_t* ui, size_t count) {
             snprintf(detail, sizeof(detail), "%d dBm  %s", network->rssi,
                      wifi_network_saved(ui, network->ssid)
                          ? translated(ui, "settings.wifi.saved_network", "Saved")
+                         : network->secured == 2 ? translated(ui, "settings.wifi.unknown_security", "Security unknown")
                          : translated(ui, network->secured ? "settings.wifi.secured" :
                                                             "settings.wifi.open",
                                       network->secured ? "Secured" : "Open network"));
         ui->wifi_network_controls[index].ui = ui;
         ui->wifi_network_controls[index].index = index;
-        (void)make_settings_row(ui, &layout, ui->wifi_network_list, LV_SYMBOL_WIFI,
-                                PXSYS_COLOR_ACCENT, network->ssid, detail,
-                                wifi_network_clicked, &ui->wifi_network_controls[index]);
+        lv_obj_t* row = make_settings_row(ui, &layout, ui->wifi_network_list, "",
+            PXSYS_COLOR_ACCENT, network->ssid, detail, wifi_network_clicked, &ui->wifi_network_controls[index]);
+        const int rssi = network->rssi;
+        set_wifi_row_level(row, rssi == 0 ? 0 : rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -75 ? 2 : 1);
+        if (ui->wifi_details) {
+            lv_obj_t* info = pxa_lvgl_button_create(row);
+            pxsys_lvgl_remove_flags(info, LV_OBJ_FLAG_EVENT_BUBBLE);
+            const pxa_lvgl_dialog_style_t style = dialog_style(ui);
+            pxa_lvgl_dialog_action_style(info, &style, PXA_LVGL_ACTION_SECONDARY);
+            lv_obj_set_size(info, ui_px(ui, 40), ui_px(ui, 36));
+            lv_obj_t* eye = make_label(info, LV_SYMBOL_EYE_OPEN, typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
+                                       color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
+            lv_obj_center(eye);
+            navigation_tag_focus(info, translated(ui, "settings.wifi.properties", "Network properties"));
+            lv_obj_add_event_cb(info, wifi_details_clicked, LV_EVENT_CLICKED, &ui->wifi_network_controls[index]);
+        }
     }
 }
 
@@ -8755,7 +8895,8 @@ static void show_wifi_networks(pxsys_reference_lvgl_t* ui) {
     ui->wifi_input_stage = 0;
     ui->wifi_forget_failed = 0;
     ui->wifi_scan_state = PXSYS_REFERENCE_WIFI_SCANNING;
-    if (ui->wifi_scan_start != NULL) ui->wifi_scan_start(ui->wifi_context);
+    if (ui->wifi_scan_on_open != NULL) ui->wifi_scan_on_open(ui->wifi_context);
+    else if (ui->wifi_scan_start != NULL) ui->wifi_scan_start(ui->wifi_context);
     else ui->wifi_scan_state = ui->wifi_scan(ui->wifi_context, ui->wifi_networks,
                                              PXSYS_REFERENCE_WIFI_NETWORK_MAX);
     rebuild(ui);
@@ -8823,10 +8964,12 @@ static void build_wifi_page(pxsys_reference_lvgl_t* ui,
                          sizeof(connected_ssid)) && connected_ssid[0] != '\0') {
         lv_obj_t* connected = make_settings_section(
             ui, ui->content, translated(ui, "settings.wifi.connected", "Connected network"));
-        (void)make_settings_row(ui, layout, connected, LV_SYMBOL_WIFI,
-                                PXSYS_COLOR_SUCCESS, connected_ssid,
-                                translated(ui, "state.connected", "Connected"),
-                                NULL, NULL);
+        ui->wifi_current_control.ui = ui;
+        lv_obj_t* row = make_settings_row(ui, layout, connected, "", PXSYS_COLOR_SUCCESS, connected_ssid,
+            translated(ui, "state.connected", "Connected"), ui->wifi_details ? wifi_details_clicked : NULL,
+            &ui->wifi_current_control);
+        set_live_wifi_icon(ui, row);
+        if (ui->wifi_details) add_settings_chevron(ui, row);
     }
     if (ui->wifi_saved_list != NULL) {
         ui->wifi_saved_count = ui->wifi_saved_list(
@@ -8859,7 +9002,7 @@ static void build_wifi_page(pxsys_reference_lvgl_t* ui,
             ui->wifi_saved_controls[index].ui = ui;
             ui->wifi_saved_controls[index].index = index;
             (void)make_settings_row(
-                ui, layout, saved, LV_SYMBOL_WIFI, PXSYS_COLOR_ACCENT,
+                ui, layout, saved, LV_SYMBOL_SAVE, PXSYS_COLOR_ACCENT,
                 ui->wifi_saved[index].ssid,
                 connected_ssid[0] != '\0' &&
                         strcmp(ui->wifi_saved[index].ssid, connected_ssid) == 0
@@ -11563,6 +11706,9 @@ static void status_refresh_poll(lv_timer_t* timer) {
     }
     if (status_interaction_active(ui)) return;
     ui->status_refresh_pending = 0;
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+    if (ui->wifi_live_icon && ui->status_bar_rebuild_pending) lv_obj_invalidate(ui->wifi_live_icon);
+#endif
     const unsigned pending = ui->status_settings_pending;
     ui->status_settings_pending = 0;
     if (ui->content_active &&
@@ -12098,7 +12244,7 @@ pxsys_status_t pxsys_reference_lvgl_create(
     }
     ui->file_manager_context = config->file_manager_context;
     ui->file_list = config->file_list;
-    if (config->struct_size >= sizeof(*config)) {
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, file_default_save) + sizeof(config->file_default_save)) {
         ui->file_default_load = config->file_default_load;
         ui->file_default_save = config->file_default_save;
     }
@@ -12135,6 +12281,10 @@ pxsys_status_t pxsys_reference_lvgl_create(
     ui->wifi_context = config->wifi_context;
     ui->wifi_scan = config->wifi_scan;
     ui->wifi_scan_start = config->wifi_scan_start;
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, wifi_details) + sizeof(config->wifi_details)) {
+        ui->wifi_scan_on_open = config->wifi_scan_on_open;
+        ui->wifi_details = config->wifi_details;
+    }
     ui->wifi_connect = config->wifi_connect;
 #if REFERENCE_BT_SETTINGS
     if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, bluetooth) + sizeof(config->bluetooth) &&
@@ -12172,7 +12322,7 @@ pxsys_status_t pxsys_reference_lvgl_create(
     if (idle_policy_valid(&ui->idle_policy))
         ui->idle_timer = lv_timer_create(idle_policy_poll, 500, ui);
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
-    ui->wifi_scan_timer = lv_timer_create(wifi_scan_poll, 250, ui);
+    ui->wifi_scan_timer = lv_timer_create(wifi_scan_poll, 125, ui);
     if (ui->wifi_scan_timer != NULL) lv_timer_pause(ui->wifi_scan_timer);
 #endif
     /* The transparent system-chrome root sits above application surfaces.

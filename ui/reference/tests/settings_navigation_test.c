@@ -19,6 +19,7 @@ typedef struct {
     unsigned retired_trees;
     unsigned loaded_icons;
     unsigned released_icons;
+    unsigned wifi_opens;
     unsigned wifi_scans;
     unsigned wifi_saved_joins;
     unsigned wifi_password_joins;
@@ -148,6 +149,19 @@ static size_t wifi_scan(void* context, pxsys_reference_wifi_network_t* output, s
     output[0] = (pxsys_reference_wifi_network_t){.ssid = "Saved secure", .rssi = -51, .secured = 1};
     output[1] = (pxsys_reference_wifi_network_t){.ssid = "New secure", .rssi = -65, .secured = 1};
     return 2;
+}
+static void wifi_scan_open(void* context) {
+    ++((fixture_t*)context)->wifi_opens;
+}
+static bool wifi_details(void* context, const char* ssid, pxsys_reference_wifi_details_t* out) {
+    (void)context;
+    *out = (pxsys_reference_wifi_details_t){
+        .channel = ssid ? 6 : 36, .rssi = -51, .security = "WPA2-Personal",
+        .bssid = {2, 0, 0, 0, 0, 1}
+    };
+    if (!ssid) snprintf(out->ipv4, sizeof(out->ipv4), "192.0.2.2");
+    snprintf(out->ssid, sizeof(out->ssid), "%s", ssid ? ssid : "Studio LAN");
+    return true;
 }
 static void wifi_scan_start(void* context) {
     fixture_t* f = context;
@@ -958,7 +972,7 @@ static void check_file_view(fixture_t* f) {
     assert(open_role(ui, PXSYS_ROLE_FILE_MANAGER) == PXSYS_STATUS_OK);
     assert(ui->file_entry_count == 2 && preferences.loads == 0);
 
-    open_file(ui, &ui->file_entries[0], false);
+    open_file(ui, &ui->file_entries[0], false, 0);
     lv_obj_t* candidate = control(ui->app_dialog, file_open_choice_clicked, NULL);
     assert(candidate && preferences.loads == 1);
     lv_obj_t* checkbox = lv_obj_get_child(lv_obj_get_parent(candidate), 1);
@@ -971,15 +985,15 @@ static void check_file_view(fixture_t* f) {
 
     assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
     assert(open_role(ui, PXSYS_ROLE_FILE_MANAGER) == PXSYS_STATUS_OK);
-    open_file(ui, &ui->file_entries[0], false);
+    open_file(ui, &ui->file_entries[0], false, 0);
     assert(selected->calls == 2 && selected->deliveries == 1);
     assert(preferences.saves == 1 && ui->app_dialog == NULL);
     assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
-    open_file(ui, &ui->file_entries[0], true);
+    open_file(ui, &ui->file_entries[0], true, 0);
     click(control(ui->app_dialog, file_clear_default_clicked, NULL));
     assert(!preferences.key.app_id[0] && preferences.saves == 2);
     const unsigned player_calls = player.calls;
-    open_file(ui, &ui->file_entries[1], false);
+    open_file(ui, &ui->file_entries[1], false, 0);
     assert(player.calls == player_calls + 1 && !strcmp(player.path, "/b.avi"));
     assert(!strcmp(player.mime, "video/x-msvideo"));
     assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
@@ -1157,13 +1171,7 @@ static void check_connected_wifi(fixture_t* f) {
     lv_obj_t* wifi_row = control(ui->content, wifi_settings_clicked, NULL);
     assert(wifi_row != NULL && has_label(wifi_row, "Studio LAN"));
     lv_obj_t* icon = lv_obj_get_child(wifi_row, 0);
-    const lv_font_t* font = lv_obj_get_style_text_font(icon, 0);
-    lv_font_glyph_dsc_t glyph;
-    assert(lv_font_get_glyph_dsc(font, &glyph, 0xF1EB, 0));
-    const int32_t ink_top = lv_obj_get_style_pad_top(icon, 0) +
-        font->line_height - font->base_line - glyph.box_h - glyph.ofs_y;
-    lv_obj_update_layout(icon);
-    assert(abs(2 * ink_top + glyph.box_h - lv_obj_get_height(icon)) <= 1);
+    assert(icon == ui->wifi_live_icon && control(icon, live_wifi_icon_event, NULL) == icon);
     build_notification_shade(ui, 256);
     assert(has_label(ui->notification_content, "Studio LAN"));
     close_notification_shade(ui);
@@ -1176,7 +1184,29 @@ static void check_saved_wifi_selection(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     f->wifi_test_switch = true;
     ui->wifi_scan_start = wifi_scan_start;
+    ui->wifi_scan_on_open = wifi_scan_open;
+    ui->wifi_details = wifi_details;
     show_wifi_networks(ui);
+    settle(ui);
+    assert(f->wifi_opens == 1 && f->wifi_scans == 0 && ui->wifi_network_count == 2);
+    click(control(ui->content, wifi_details_clicked, NULL));
+    assert(ui->app_dialog && has_label(ui->app_dialog, "Studio LAN"));
+    lv_obj_t* panel = lv_obj_get_child(ui->app_dialog, 0);
+    const char* text = lv_label_get_text(lv_obj_get_child(panel, 1));
+    assert(strstr(text, "5 GHz") && strstr(text, "192.0.2.2") && strstr(text, "WPA2-Personal"));
+    click(ui->app_dialog);
+    settle(ui);
+    click(control(ui->wifi_network_list, wifi_details_clicked, NULL));
+    assert(ui->app_dialog && has_label(ui->app_dialog, "Saved secure") && f->wifi_saved_joins == 0);
+    panel = lv_obj_get_child(ui->app_dialog, 0);
+    text = lv_label_get_text(lv_obj_get_child(panel, 1));
+    assert(strstr(text, "02:00:00:00:00:01") && strstr(text, "2.4 GHz") && strstr(text, "-51 dBm"));
+    assert(!strstr(text, "IPv4"));
+    click(ui->app_dialog);
+    settle(ui);
+    click(control(ui->content, wifi_scan_clicked, NULL));
+    assert(ui->wifi_scan_state == PXSYS_REFERENCE_WIFI_SCANNING);
+    assert(has_label(ui->wifi_network_list, "Saved secure"));
     settle(ui);
     assert(f->wifi_scans == 1 && ui->wifi_network_count == 2);
     assert(has_label(ui->content, "Studio LAN"));
@@ -1204,6 +1234,8 @@ static void check_saved_wifi_selection(fixture_t* f) {
     f->wifi_test_switch = false;
     f->wifi_ssid = NULL;
     ui->wifi_scan_start = NULL;
+    ui->wifi_scan_on_open = NULL;
+    ui->wifi_details = NULL;
     assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
     settle(ui);
 }
