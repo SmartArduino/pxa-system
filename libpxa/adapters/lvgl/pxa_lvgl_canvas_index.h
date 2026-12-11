@@ -184,8 +184,9 @@ static int canvas_index_build(pxa_lvgl_ui_t *ui, pxa_lvgl_canvas_index_t *index,
             r->type = type; r->flags = flags; r->clip = clip; r->bounds = clip;
             r->resource = type == PXA_UI_CANVAS_BITMAP_RGB565 ? (uint32_t)bitmap++ :
                           type == PXA_UI_CANVAS_IMAGE_HANDLE ? (uint32_t)image++ : 0;
-            if (((type == PXA_UI_CANVAS_RECT || type == PXA_UI_CANVAS_ELLIPSE) && length >= 26) ||
-                ((type == PXA_UI_CANVAS_IMAGE || type == PXA_UI_CANVAS_IMAGE_HANDLE) && length >= 18) ||
+            if ((type == PXA_UI_CANVAS_IMAGE || type == PXA_UI_CANVAS_IMAGE_HANDLE) && length >= 18) {
+                r->bounds = canvas_image_box(ui, value);
+            } else if (((type == PXA_UI_CANVAS_RECT || type == PXA_UI_CANVAS_ELLIPSE) && length >= 26) ||
                 (type == PXA_UI_CANVAS_BITMAP_RGB565 && length >= 20)) {
                 r->bounds = canvas_index_box(ui, value);
             } else if (type == PXA_UI_CANVAS_LINE && length == 22) {

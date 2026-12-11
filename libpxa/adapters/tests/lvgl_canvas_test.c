@@ -280,6 +280,46 @@ static uint16_t rgb565_at(unsigned x, unsigned y) {
     return pixel;
 }
 
+static void verify_canvas_preflight(lv_display_t *display) {
+    canvas_fixture_t fixture = {0};
+    setup_canvas(&fixture, 0, 65536);
+    const unsigned release_before = releases;
+    frame_t current = {0}, next = {0};
+    rectangle(&current, 0, 0, WIDTH, HEIGHT, 0xff0000ff);
+    pxa_ui_canvas_view_t view = {
+        .surface = 1, .node = 2, .frame = 1, .node_handle = fixture.node,
+        .display_list = {current.data, current.size},
+    };
+    assert(!fixture.backend.present_canvas(fixture.backend.context, &view,
+                                           release_frame, NULL));
+
+    rectangle(&next, 0, 0, WIDTH, HEIGHT, 0x0000ffff);
+    const size_t background_size = next.size;
+    record(&next, PXA_UI_CANVAS_IMAGE_HANDLE, 25);
+    view.frame = 2;
+    view.display_list = (pxa_bytes_t){next.data, next.size};
+    assert(fixture.backend.present_canvas(fixture.backend.context, &view,
+             release_frame, NULL) == PXA_STATUS_INVALID_ARGUMENT);
+
+    /* The fixture has no sized font provider. Discovering a sized text
+     * command must still trigger font preflight and preserve the old frame. */
+    next.size = background_size;
+    uint8_t *text = record(&next, PXA_UI_CANVAS_TEXT_SIZED, 25);
+    box(text, 4, 4, 80, 24);
+    pxa_write_u32(text + 16, 0xffffffffu);
+    pxa_write_u16(text + 20, 14);
+    text[24] = 'A';
+    view.display_list.size = next.size;
+    assert(fixture.backend.present_canvas(fixture.backend.context, &view,
+             release_frame, NULL) == PXA_STATUS_UNSUPPORTED);
+    assert(releases == release_before);
+    lv_obj_invalidate(fixture.object);
+    lv_refr_now(display);
+    assert(rgb565_at(0, 0) == 0xf800);
+    finish_canvas(&fixture);
+    assert(releases == release_before + 1);
+}
+
 static void verify_ellipse(lv_display_t *display) {
     canvas_fixture_t fixture = {0};
     setup_canvas(&fixture,0,65536);
@@ -387,6 +427,7 @@ int main(void) {
             assert(pxa_asset_object_reference_count(asset)==1);
         }
 #ifndef PXA_CANVAS_TEST_REFERENCE_ONLY
+    verify_canvas_preflight(display);
     verify_ellipse(display);
     verify_index_budget();
 #endif

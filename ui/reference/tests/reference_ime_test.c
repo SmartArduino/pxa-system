@@ -100,6 +100,63 @@ static void tool_cursor(pxsys_reference_ime_t *ime,bool right) {
 static void ignore_focus(void *context,uint64_t generation,bool active,bool provider) {
     (void)context;(void)generation;(void)active;(void)provider;
 }
+typedef struct {
+    bool loading;
+    unsigned keys;
+} provider_probe_t;
+static void provider_focus(void *context,uint64_t generation,bool active,bool required) {
+    (void)generation;
+    ((provider_probe_t *)context)->loading=active && required;
+}
+static pxa_status_t provider_input(void *context,uint64_t generation,uint16_t action,
+    uint8_t layout,uint8_t language,uint32_t value,pxa_bytes_t text) {
+    (void)generation; (void)value;
+    assert(action==PXA_IME_TEXT && layout==PXA_IME_K26 && language==PXA_IME_CHINESE);
+    assert(text.size==1 && text.data[0]=='n');
+    ++((provider_probe_t *)context)->keys;
+    return PXA_STATUS_OK;
+}
+static void check_provider_loading(lv_obj_t *input) {
+    provider_probe_t probe={0};
+    pxa_lvgl_ime_config_t config={.struct_size=sizeof(config),.parent=lv_screen_active(),
+        .environment={.width=296,.height=240,.density_q16=65536},
+        .theme={.body_font=LV_FONT_DEFAULT,.icon_font=LV_FONT_DEFAULT},
+        .preferences={.layout=PXA_IME_LAYOUT_FULL},.context=&probe,
+        .input=provider_input,.focus=provider_focus};
+    pxa_lvgl_ime_t *ime=pxa_lvgl_ime_create(&config); assert(ime);
+    assert(pxa_lvgl_ime_focus(ime,input)==PXA_STATUS_OK);
+    uint64_t generation=pxa_lvgl_ime_generation(ime);
+    root_key(pxa_lvgl_ime_root(ime),"n");
+    lv_tick_inc(6000); lv_timer_handler();
+    pxa_lvgl_ime_provider_progress(ime,generation,false);
+    lv_tick_inc(6000); lv_timer_handler();
+    assert(probe.loading && probe.keys==0);
+    pxa_lvgl_ime_provider_progress(ime,generation,true);
+    lv_tick_inc(14000); lv_timer_handler();
+    assert(probe.loading && probe.keys==0);
+    pxa_ime_frame_t reset={.sequence=1};
+    assert(pxa_lvgl_ime_present(ime,generation,&reset)==PXA_STATUS_OK);
+    assert(probe.keys==1);
+
+    pxa_lvgl_ime_close(ime);
+    assert(pxa_lvgl_ime_focus(ime,input)==PXA_STATUS_OK);
+    lv_tick_inc(6000); lv_timer_handler();
+    pxa_lvgl_ime_provider_progress(ime,generation,true);
+    lv_tick_inc(5000); lv_timer_handler();
+    assert(!probe.loading); /* An old editor cannot keep this load alive. */
+
+    pxa_lvgl_ime_close(ime);
+    assert(pxa_lvgl_ime_focus(ime,input)==PXA_STATUS_OK);
+    generation=pxa_lvgl_ime_generation(ime);
+    for (unsigned i=0;i<5;++i) {
+        lv_tick_inc(8000); lv_timer_handler();
+        assert(probe.loading);
+        pxa_lvgl_ime_provider_progress(ime,generation,false);
+    }
+    lv_tick_inc(6000); lv_timer_handler();
+    assert(!probe.loading); /* Progress cannot extend the overall budget. */
+    pxa_lvgl_ime_destroy(ime);
+}
 static void check_cursor_boundary(lv_obj_t *input) {
     pxa_lvgl_ime_config_t config={.struct_size=sizeof(config),.parent=lv_screen_active(),
         .environment={.width=296,.height=240,.density_q16=65536},
@@ -158,6 +215,7 @@ int main(void) {
     lv_obj_set_size(input,240,36); lv_textarea_set_text(input,"");
     lv_textarea_set_one_line(input,true); lv_obj_add_event_cb(input,on_submit,LV_EVENT_READY,NULL);
     check_cursor_boundary(input);
+    check_provider_loading(input);
     pxsys_reference_ime_t *ime=pxsys_reference_ime_create(lv_screen_active(),input,&config);
     assert(ime && pxsys_reference_ime_is_visible(ime));
     const lv_font_t *keyboard_font=lv_obj_get_style_text_font(pxsys_reference_ime_get_root(ime),LV_PART_MAIN);

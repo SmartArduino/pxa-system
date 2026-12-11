@@ -517,6 +517,33 @@ static void check_features(uint32_t features) {
     build_task_switcher(ui);
     assert(ui->task_switcher != NULL);
     assert(pxsys_reference_lvgl_key_navigation_scope(ui) == ui->task_switcher);
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+    lv_obj_t* switcher = ui->task_switcher;
+#endif
+    for (int scheme = PXSYS_COLOR_SCHEME_DARK; scheme >= PXSYS_COLOR_SCHEME_LIGHT; --scheme) {
+        pxsys_theme_snapshot_init(&theme, (pxsys_color_scheme_t)scheme);
+        assert(pxsys_theme_service_update(pxsys_standard_system_theme(system), &theme) == PXSYS_STATUS_OK);
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+        assert(ui->task_switcher == switcher && task_switcher_is_open(ui));
+        assert(lv_color_eq(lv_obj_get_style_bg_color(switcher, 0), color_token(ui, PXSYS_COLOR_BACKGROUND)));
+        const lv_color_t primary = color_token(ui, PXSYS_COLOR_TEXT_PRIMARY);
+        const lv_color_t secondary = color_token(ui, PXSYS_COLOR_TEXT_SECONDARY);
+        lv_obj_t* strip = lv_obj_get_child(lv_obj_get_child(switcher, 0), 0);
+        for (uint32_t i = 0; i < lv_obj_get_child_count(strip); ++i) {
+            lv_obj_t* card = lv_obj_get_child(strip, i);
+            lv_obj_t* preview = lv_obj_get_child(card, 0);
+            assert(lv_color_eq(lv_obj_get_style_text_color(lv_obj_get_child(card, 1), 0), primary));
+            assert(lv_color_eq(lv_obj_get_style_bg_color(preview, 0), color_token(ui, PXSYS_COLOR_SURFACE)));
+            assert(lv_color_eq(lv_obj_get_style_text_color(lv_obj_get_child(preview, 1), 0), secondary));
+        }
+        if (ui->task_switcher_empty)
+            assert(lv_color_eq(lv_obj_get_style_text_color(ui->task_switcher_empty, 0), secondary));
+#else
+        lv_timer_handler();
+        assert(task_switcher_is_open(ui));
+        assert(lv_color_eq(lv_obj_get_style_bg_color(ui->task_switcher, 0), color_token(ui, PXSYS_COLOR_BACKGROUND)));
+#endif
+    }
     assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
     assert(!task_switcher_is_open(ui));
     close_task_switcher(ui);

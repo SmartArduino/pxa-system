@@ -80,6 +80,26 @@ static pxsys_rect_t inset_rect(pxsys_rect_t rect, uint32_t horizontal_inset,
     return rect;
 }
 
+pxsys_rect_t pxsys_reference_circle_band(uint32_t diameter, uint32_t y,
+                                         uint32_t height, uint32_t padding) {
+    if (diameter > INT32_MAX || y >= diameter || !height || height > diameter - y)
+        return (pxsys_rect_t){0};
+    /* Pixel centres use the same doubled coordinates as display_contains_point.
+     * The end of the band farthest from the equator determines its width. */
+    uint32_t edge = minimum(y, diameter - y - height);
+    int64_t dy = (int64_t)diameter - 2 * (int64_t)edge - 1;
+    int64_t chord_squared = (int64_t)diameter * diameter - dy * dy;
+    uint32_t lo = 0, hi = diameter / 2;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        int64_t dx = (int64_t)diameter - 2 * (int64_t)mid - 1;
+        if (dx * dx <= chord_squared) hi = mid;
+        else lo = mid + 1;
+    }
+    lo += minimum(padding, (diameter - 2 * lo - 1) / 2);
+    return (pxsys_rect_t){(int32_t)lo, (int32_t)y, diameter - 2 * lo, height};
+}
+
 pxsys_status_t pxsys_reference_layout_compute(
     const pxsys_display_profile_t* display,
     pxsys_reference_layout_t* output) {
@@ -101,22 +121,33 @@ pxsys_status_t pxsys_reference_layout_compute(
         display->safe_insets.top == 0 && display->safe_insets.right == 0 &&
         display->safe_insets.bottom == 0 && display->safe_insets.left == 0) {
         uint32_t diameter = minimum(display->width, display->height);
-        uint32_t square = (diameter * 707u) / 1000u;
+        uint32_t square = (uint32_t)((uint64_t)diameter * 707u / 1000u);
         safe.x = (int32_t)((display->width - square) / 2u);
         safe.y = (int32_t)((display->height - square) / 2u);
         safe.width = square;
         safe.height = square;
     }
+    /* Some boards publish the inscribed square for rectangular application
+     * windows. The shell can use the surrounding arcs for individual rows.
+     * Respect custom reservations and cutouts on other profiles. */
+    if (display->shape == PXSYS_DISPLAY_SHAPE_CIRCLE &&
+        display->width == display->height && display->width >= 128 && !display->cutout_count) {
+        uint32_t inset = (display->width - (uint32_t)((uint64_t)display->width * 707 / 1000)) / 2;
+        const pxsys_insets_t i = display->safe_insets;
+        output->round_bands = i.top == i.left && i.top == i.bottom && i.top == i.right &&
+                              (i.top == 0 || i.top == inset);
+    }
     output->safe_area = safe;
     shortest = minimum(safe.width, safe.height);
-    if (shortest <= 240u) {
+    /* Use the same scale as the controls when checking what fits. */
+    if (shortest <= pxsys_reference_display_scale_px(display, 240u)) {
         output->size_class = PXSYS_UI_SIZE_COMPACT;
         output->outer_padding = 8;
         output->item_gap = 8;
         output->tile_min_width = 118;
         status_height = 20;
         navigation_height = 30;
-    } else if (shortest <= 480u) {
+    } else if (shortest <= pxsys_reference_display_scale_px(display, 480u)) {
         output->size_class = PXSYS_UI_SIZE_REGULAR;
         output->outer_padding = 12;
         output->item_gap = 10;
@@ -149,6 +180,11 @@ pxsys_status_t pxsys_reference_layout_compute(
                                (int32_t)navigation_height;
     output->navigation_bar.height = display->height -
                                     (uint32_t)output->navigation_bar.y;
+    if (output->round_bands) {
+        output->status_bar.height = display->height / 20 + status_height;
+        output->navigation_bar.height = display->height / 18 + navigation_height;
+        output->navigation_bar.y = display->height - output->navigation_bar.height;
+    }
     output->content = safe;
     output->content.y += (int32_t)status_height;
     output->content.height -= status_height + navigation_height;
@@ -182,6 +218,13 @@ pxsys_status_t pxsys_reference_layout_status_content_rect(
         layout->viewport.width != display->width ||
         layout->viewport.height != display->height)
         return PXSYS_STATUS_INVALID_ARGUMENT;
+    if (layout->round_bands) {
+        uint32_t crown = display->height / 20;
+        uint32_t center = (crown + layout->status_bar.height) / 2;
+        uint32_t y = center - content_height / 2;
+        *output = pxsys_reference_circle_band(display->width, y, content_height, 0);
+        return PXSYS_STATUS_OK;
+    }
     center_y = layout->safe_area.y +
                ((int32_t)layout->status_bar.height - layout->safe_area.y) / 2;
     top = center_y - (int32_t)content_height / 2;
@@ -214,3 +257,14 @@ uint32_t pxsys_reference_layout_gesture_strip_height(
 }
 
 uint32_t pxsys_reference_layout_back_gesture_width(void) { return 8u; }
+
+uint32_t pxsys_reference_layout_back_gesture_inset(const pxsys_reference_layout_t* layout,
+                                                   uint32_t edge_width) {
+    /* Round apps use the arcs outside the inscribed square. Keep Back
+     * reachable at the left edge without covering those interactive rows. */
+    if (layout->round_bands) {
+        uint32_t strip = pxsys_reference_layout_gesture_strip_height(layout->size_class);
+        return edge_width > strip ? edge_width : strip;
+    }
+    return edge_width + (uint32_t)layout->safe_area.x;
+}

@@ -35,8 +35,9 @@ struct pxa_lvgl_ime {
     struct { uint32_t value; uint16_t action; uint8_t layout, language; char text[8]; } queue[16];
     uint8_t queue_head, queue_count;
     lv_point_t gesture_start;
-    uint32_t awaiting_since, started_since;
+    uint32_t awaiting_since, started_since, progress_since;
     uint32_t opened_since, first_draw_ms, ready_ms;
+    uint32_t english_since;
     uint8_t footer_weights;
     /* UI-thread-owned flags: no atomic or concurrent bitfield updates. Keep
      * state compact without a separate allocation or cached keyboard maps. */
@@ -44,7 +45,8 @@ struct pxa_lvgl_ime {
     bool editing:1, sensitive:1, uppercase:1, caps_lock:1, more:1, held:1;
     bool ready:1, awaiting:1, expanded:1, gesture_swiped:1, drawn:1, provider_ready:1;
     bool waiting_release:1, arc_toolbar:1, local:1, dispatching:1, traditional:1;
-    bool layout_valid:1, layout_composing:1, layout_expanded:1;
+    bool layout_valid:1, layout_composing:1, layout_expanded:1, provider_starting:1;
+    bool retain_provider:1, first_provider_reply:1;
 
 };
 /* One set of immutable maps serves both rectangular and contoured displays.
@@ -52,6 +54,8 @@ struct pxa_lvgl_ime {
 enum { PANEL_LETTERS, PANEL_NUMBERS, PANEL_SYMBOLS, PANEL_TOOLS };
 enum { SWITCH_NONE, SWITCH_LANGUAGE, SWITCH_LAYOUT, SWITCH_CLOSE, SWITCH_SCRIPT, MOVE_LEFT, MOVE_RIGHT };
 enum { MAX_VISIBLE_CANDIDATES = 12, MAX_VISIBLE_SPELLINGS = 32 };
+enum { PROVIDER_IDLE_MS = 10000, PROVIDER_START_IDLE_MS = 20000, PROVIDER_LOAD_MAX_MS = 45000 };
+enum { ENGLISH_REUSE_MS = 30000 };
 typedef struct {
     const char *const *map;
     const char *const *row[4];
@@ -286,16 +290,25 @@ static void flush_input(pxa_lvgl_ime_t *ime) {
     } else if (status != PXA_STATUS_WOULD_BLOCK) (void)fallback(ime);
     update_interactivity(ime);
 }
+static void expire_retained_provider(pxa_lvgl_ime_t *ime) {
+    if (ime->retain_provider && lv_tick_elaps(ime->english_since) >= ENGLISH_REUSE_MS) {
+        ime->retain_provider=false;
+        ime->config.focus(ime->config.context,ime->generation,true,false);
+    }
+}
 static void retry_input(lv_timer_t *timer) {
     pxa_lvgl_ime_t *ime = lv_timer_get_user_data(timer);
     (void)sync_sensitive_mode(ime);
+    expire_retained_provider(ime);
     if (ime->multi_key && lv_tick_elaps(ime->multi_since)>=650) {
         ime->multi_key=0;
         if (ime->uppercase && !ime->caps_lock) { ime->uppercase=false; rebuild_keys(ime); }
     }
-    // Full inventory verification precedes RESET and can take seconds on flash.
-    // Queue early taps until RESET is acknowledged; do not lose the first key.
-    if (!ime->ready && lv_tick_elaps(ime->started_since) > 10000) (void)fallback(ime);
+    /* Large dictionaries can take longer than the idle budget to initialize from SD.
+     * Keep queued keystrokes until RESET or until loading stops making progress. */
+    if (!ime->ready &&
+        (lv_tick_elaps(ime->progress_since) >= (ime->provider_starting ? PROVIDER_START_IDLE_MS : PROVIDER_IDLE_MS) ||
+         lv_tick_elaps(ime->started_since) >= PROVIDER_LOAD_MAX_MS)) (void)fallback(ime);
     if (ime->awaiting && lv_tick_elaps(ime->awaiting_since) > 3000) (void)fallback(ime);
     flush_input(ime);
     if (ime->target) {
@@ -414,7 +427,8 @@ static void restart_session(pxa_lvgl_ime_t *ime) {
         ime->provider_ready=ime->builtin!=NULL;
         ime->ready_ms=0;
     }
-    ime->started_since = lv_tick_get(); clear_presentation(ime);
+    ime->started_since = ime->progress_since = lv_tick_get(); ime->provider_starting=false;
+    clear_presentation(ime);
     if (local_fallback) layout(ime,false);
     update_interactivity(ime);
     ime->config.focus(ime->config.context, ime->generation, true, needs_provider(ime));
@@ -482,13 +496,16 @@ static void finish_switch(pxa_lvgl_ime_t *ime) {
     ime->multi_key=0; ime->expanded=false;
     if (action==SWITCH_LAYOUT || ime->panel==PANEL_TOOLS) ime->panel=PANEL_LETTERS;
     if (action==SWITCH_LANGUAGE) {
+        expire_retained_provider(ime);
+        ime->retain_provider=release;
+        if (release) ime->english_since=lv_tick_get();
         if (!ime->language) { ime->chinese_layout=ime->layout; ime->layout=PXA_IME_K26; }
         else ime->layout=ime->chinese_layout;
         ime->language^=1;
     } else if (action==SWITCH_SCRIPT) ime->traditional=!ime->traditional;
     else { ime->layout^=1; if (!ime->language) ime->chinese_layout=ime->layout; }
-    /* The runtime owner unloads outside LVGL's lock. Rebuilding a full keymap
-     * before its acknowledgement would overlap it with the live dictionary. */
+    /* The owner ends the Chinese session and can reclaim its memory before
+     * we build the wider English keymap. */
     ime->waiting_release=release;
     restart_session(ime);
     if (!release) layout(ime,false);
@@ -501,7 +518,8 @@ void pxa_lvgl_ime_provider_released(pxa_lvgl_ime_t *ime,uint64_t generation) {
 }
 static bool sync_sensitive_mode(pxa_lvgl_ime_t *ime) {
     if (!ime->target || ime->sensitive==lv_textarea_get_password_mode(ime->target)) return false;
-    bool release=(needs_provider(ime) && ime->provider_ready) || ime->waiting_release;
+    bool release=(needs_provider(ime) && ime->provider_ready) || ime->waiting_release || ime->retain_provider;
+    ime->retain_provider=false;
     ime->sensitive=lv_textarea_get_password_mode(ime->target);
     ime->language=ime->sensitive?PXA_IME_ENGLISH:ime->config.preferences.language;
     ime->panel=PANEL_LETTERS; ime->pending_switch=SWITCH_NONE; ime->expanded=false;
@@ -830,6 +848,7 @@ bool pxa_lvgl_ime_owns_textarea(const void *textarea) {
 }
 void pxa_lvgl_ime_close(pxa_lvgl_ime_t *ime) {
     if (!ime) return;
+    ime->retain_provider=false;
     ime->queue_count = 0; ime->awaiting = false; ime->ready = true;
     ime->pending_switch=0; ime->multi_key=0; ime->expanded=false; ime->waiting_release=false;
     ime->held=false;
@@ -1482,6 +1501,7 @@ pxa_status_t pxa_lvgl_ime_focus(pxa_lvgl_ime_t *ime, void *textarea) {
     if (!ime || !textarea || !lv_obj_check_type(textarea,&lv_textarea_class)) return PXA_STATUS_INVALID_ARGUMENT;
     if (ime->target == textarea) { (void)sync_sensitive_mode(ime); return PXA_STATUS_OK; }
     pxa_lvgl_ime_close(ime); ime->target = textarea;
+    ime->first_provider_reply=false;
     ime->drawn=false; ime->opened_since=lv_tick_get(); ime->first_draw_ms=ime->ready_ms=0;
     ime->sensitive = lv_textarea_get_password_mode(textarea);
     ime->language = ime->sensitive ? PXA_IME_ENGLISH : ime->config.preferences.language;
@@ -1614,6 +1634,7 @@ static void pack_spellings(pxa_lvgl_ime_t *ime) {
 }
 static pxa_status_t fallback(pxa_lvgl_ime_t *ime) {
     if (ime->local) return PXA_STATUS_OK;
+    ime->retain_provider=false;
     ime->queue_count=0; ime->awaiting=false; ime->waiting_release=false;
     ime->local=true;
     if (!ime->builtin) ime->builtin=pxa_lvgl_ime_builtin_create(ime->root);
@@ -1630,7 +1651,13 @@ pxa_status_t pxa_lvgl_ime_present(pxa_lvgl_ime_t *ime, uint64_t generation, cons
     if (ime) (void)sync_sensitive_mode(ime);
     if (!ime || !ime->target || generation != ime->generation) return PXA_STATUS_BAD_STATE;
     if (!frame) return fallback(ime);
-    if (frame->sequence == 1 && !ime->local) { ime->ready=ime->provider_ready=true; ime->ready_ms=lv_tick_elaps(ime->opened_since); }
+    if (frame->sequence == 1 && !ime->local) {
+        ime->ready=ime->provider_ready=true;
+        if (!ime->first_provider_reply) {
+            ime->ready_ms=lv_tick_elaps(ime->opened_since);
+            ime->first_provider_reply=true;
+        }
+    }
     if (frame->sequence > 1) ime->awaiting = false; // sequence 1 acknowledges Host RESET
     unsigned count=LV_MIN(frame->candidate_count,MAX_VISIBLE_CANDIDATES);
     unsigned spellings=LV_MIN(frame->pinyin_count,MAX_VISIBLE_SPELLINGS);
@@ -1728,6 +1755,13 @@ void *pxa_lvgl_ime_root(const pxa_lvgl_ime_t *ime) { return ime ? ime->root : NU
 void *pxa_lvgl_ime_editor_view(const pxa_lvgl_ime_t *ime) { return ime && ime->target && ime->view_visible ? ime->editor_view : NULL; }
 bool pxa_lvgl_ime_active(const pxa_lvgl_ime_t *ime) { return ime && ime->target; }
 bool pxa_lvgl_ime_loading_allowed(const pxa_lvgl_ime_t *ime) { return ime && ime->target && ime->drawn; }
+bool pxa_lvgl_ime_may_retain_provider(const pxa_lvgl_ime_t *ime) {
+    return ime && ime->retain_provider;
+}
+void pxa_lvgl_ime_provider_progress(pxa_lvgl_ime_t *ime, uint64_t generation, bool starting) {
+    if (!ime || ime->generation!=generation || ime->ready || !needs_provider(ime)) return;
+    ime->progress_since=lv_tick_get(); ime->provider_starting=starting;
+}
 void pxa_lvgl_ime_timing(const pxa_lvgl_ime_t *ime,pxa_lvgl_ime_timing_t *output) {
     if (!output) return;
     *output=(pxa_lvgl_ime_timing_t){0};

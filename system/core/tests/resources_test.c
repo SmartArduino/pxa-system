@@ -55,6 +55,26 @@ static void expect(pxsys_resource_service_t* service, const char* key,
     assert(memcmp(value.data, expected, value.size) == 0);
 }
 
+static void check_catalog_keys(pxsys_resource_service_t* service) {
+    pxsys_resource_entry_t entries[256];
+    char keys[256][12];
+    pxsys_resource_catalog_t catalog = catalogs[0];
+    catalog.entries = entries;
+    for (unsigned i = 0; i < 256; ++i) {
+        snprintf(keys[i], sizeof(keys[i]), "label.%u", i);
+        entries[i].key = pxsys_string_from_cstr(keys[i]);
+        entries[i].value = pxsys_string_from_cstr("label");
+    }
+    for (size_t n = 255; n <= 256; ++n) {
+        catalog.entry_count = n;
+        assert(pxsys_resource_catalog_register(service, &catalog) == PXSYS_STATUS_OK);
+        assert(pxsys_resource_catalog_unregister(service, &catalog) == PXSYS_STATUS_OK);
+        entries[n - 1].key = entries[3].key;
+        assert(pxsys_resource_catalog_register(service, &catalog) == PXSYS_STATUS_INVALID_ARGUMENT);
+        entries[n - 1].key = pxsys_string_from_cstr(keys[n - 1]);
+    }
+}
+
 int main(void) {
     size_t allocations = 0;
     size_t index;
@@ -69,6 +89,7 @@ int main(void) {
     for (index = 0; index < sizeof(catalogs) / sizeof(catalogs[0]); ++index)
         assert(pxsys_resource_catalog_register(service, &catalogs[index]) ==
                PXSYS_STATUS_OK);
+    check_catalog_keys(service);
     expect(service, "screen.title", "en-US", "Settings");
     expect(service, "screen.title", "zh-Hans-CN", "设置");
     expect(service, "screen.title", "zh-CN", "设备设置");

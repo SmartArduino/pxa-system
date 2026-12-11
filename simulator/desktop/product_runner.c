@@ -357,7 +357,7 @@ typedef struct {
     const pxa_package_host_profile_t *ime_profile;
     char *ime_directory;
     uint64_t ime_generation, ime_bound_generation, ime_session;
-    uint8_t ime_wanted, ime_required, ime_failed, ime_dirty;
+    uint8_t ime_wanted, ime_required, ime_failed, ime_dirty, ime_discard_provider;
     pxa_component_t active_component;
     pxa_component_t service_components[PRODUCT_COMPONENTS];
     uint16_t service_component_count;
@@ -2050,6 +2050,8 @@ static pxa_status_t ime_input(void *context, uint64_t generation,
 }
 static void ime_focus_changed(void *context, uint64_t generation, bool active, bool required) {
     product_host_t *host = context;
+    if (!required && (!active || !pxa_lvgl_ime_may_retain_provider(host->ime_keyboard)))
+        host->ime_discard_provider=1;
     host->ime_generation = generation; host->ime_wanted = active;
     host->ime_required = required; host->ime_dirty = 1;
 }
@@ -2074,12 +2076,16 @@ static void ime_pump(product_host_t *host) {
     if (host->ime_wanted && !host->ime_failed && host->ime_required &&
         !pxa_lvgl_ime_loading_allowed(host->ime_keyboard)) return;
     bool dirty=host->ime_dirty; host->ime_dirty=0;
-    if (!host->ime_wanted || host->ime_failed || !host->ime_required) {
+    if (host->ime_discard_provider || host->ime_failed) {
         ime_stop(host);
+        host->ime_discard_provider=0;
+    }
+    if (!host->ime_wanted || host->ime_failed || !host->ime_required) {
+        if (host->ime_session) pxa_ime_end(host->ime_service,host->ime_session);
+        host->ime_session=0;
         pxa_lvgl_ime_provider_released(host->ime_keyboard,host->ime_generation);
         if (host->ime_keyboard && !pxa_lvgl_ime_active(host->ime_keyboard)) {
             pxa_lvgl_ime_destroy(host->ime_keyboard); host->ime_keyboard=NULL;
-            host->ime_dirty=0;
         }
         return;
     }
@@ -2100,13 +2106,17 @@ static void ime_pump(product_host_t *host) {
     if (!host->ime_provider) {
         status=pxa_posix_ime_provider_open_begin(host->ime_installer,host->ime_directory,
             host->runtime,&host->engine_ops,host->ime_capabilities,host->ime_profile,&host->ime_provider);
-        if (status==PXA_STATUS_OK) return;
+        if (status==PXA_STATUS_OK) {
+            pxa_lvgl_ime_provider_progress(host->ime_keyboard,host->ime_bound_generation,false);
+            return;
+        }
     }
     if (status==PXA_STATUS_OK && pxa_posix_ime_provider_loading(host->ime_provider)) {
-        status=pxa_posix_ime_provider_open_step(host->ime_provider,16384);
-        if (status==PXA_STATUS_WOULD_BLOCK) return;
-        if (status==PXA_STATUS_OK) status=pxa_posix_ime_provider_start(
-            host->ime_provider,++host->next_instance_id,&host->ime_component);
+        status=pxa_posix_ime_provider_finish_open(host->ime_provider);
+        if (status==PXA_STATUS_OK) {
+            pxa_lvgl_ime_provider_progress(host->ime_keyboard,host->ime_bound_generation,true);
+            status=pxa_posix_ime_provider_start(host->ime_provider,++host->next_instance_id,&host->ime_component);
+        }
         fprintf(stderr,"PXA IME load status=%d metadata_bytes=%zu\n",status,
             pxa_posix_ime_provider_metadata_bytes(host->ime_provider));
     }
@@ -2169,7 +2179,7 @@ static void dispatch_component_events(product_host_t *host) {
     for (unsigned round = 0; round < 64; ++round) {
         int delivered = 0;
         pxa_status_t foreground_status;
-        if (host->ime_component != PXA_COMPONENT_INVALID) {
+        if (host->ime_session && host->ime_component != PXA_COMPONENT_INVALID) {
             pxa_status_t ime_status=pxa_wamr_engine_deliver_event_result(
                 host->engine,host->runtime,host->ime_component,&result);
             if (ime_status==PXA_STATUS_OK) delivered=1;
@@ -3661,7 +3671,7 @@ static int run_product_simulator(const options_t *input,
     pxa_package_activation_profile_t activation = {0};
     pxa_package_host_profile_t profile = {0};
     pxa_activation_plan_t *plan = NULL;
-    void *installer_workspace = NULL, *manifest_workspace = NULL;
+    void *installer_workspace = NULL;
     void *runtime_workspace = NULL, *window_workspace = NULL, *ui_workspace = NULL;
     void *permission_workspace = NULL, *audio_workspace = NULL, *storage_workspace = NULL;
     void *storage_service_workspace = NULL, *lvgl_workspace = NULL, *engine_workspace = NULL;
@@ -3678,8 +3688,8 @@ static int run_product_simulator(const options_t *input,
     void *video_workspace = NULL;
     void *log_workspace = NULL, *assets_workspace = NULL;
     void *plan_workspace = NULL, *coordinator_workspace = NULL;
-    uint8_t *encoded = NULL, *public_key = NULL;
-    size_t manifest_size = 0, public_key_size = 0;
+    uint8_t *public_key = NULL;
+    size_t public_key_size = 0;
     char root[1024] = {0};
     char *default_state_root = NULL;
     char *storage_parent = NULL;
@@ -3776,22 +3786,14 @@ static int run_product_simulator(const options_t *input,
     if (installer_workspace == NULL ||
         pxa_posix_installer_init(installer_workspace,
             pxa_posix_installer_workspace_size(&installer_config), &installer_config,
-            &installer) != PXA_STATUS_OK ||
-        pxa_posix_installer_source_manifest_size(installer, options.package_path,
-                                                  &manifest_size) != PXA_STATUS_OK)
+            &installer) != PXA_STATUS_OK)
         goto done;
-    encoded = malloc(manifest_size);
-    manifest_workspace = malloc(pxa_package_manifest_workspace_size(&limits));
-    if (encoded == NULL || manifest_workspace == NULL) goto done;
     package_result.struct_size = sizeof(package_result);
-    package_result.manifest_workspace = manifest_workspace;
-    package_result.manifest_workspace_size = pxa_package_manifest_workspace_size(&limits);
-    package_result.encoded = encoded; package_result.encoded_capacity = manifest_size;
     package_result.manifest = &manifest; package_result.root = root;
     package_result.root_capacity = sizeof(root);
     stage = "installed package manifest";
-    if (pxa_posix_installer_load_directory(installer, options.package_path,
-                                          &package_result) != PXA_STATUS_OK)
+    if (pxa_posix_installer_load_directory_owned(installer, options.package_path,
+                                                &package_result) != PXA_STATUS_OK)
         goto done;
     stage = "display";
     if (strlen(root) >= sizeof(host.package_root)) goto done;
@@ -4870,13 +4872,13 @@ done:
     free(sensor_workspace);
     free(bluetooth_workspace);
     free(haptics_workspace); free(video_workspace);
-    free(ui_workspace); free(window_workspace); free(permission_workspace); free(runtime_workspace); free(manifest_workspace);
+    free(ui_workspace); free(window_workspace); free(permission_workspace); free(runtime_workspace); free(package_result.manifest_workspace);
     free(fs_service_workspace); free(fs_backend_workspace); free(fs_path); free(fs_parent);
     free(ipc_workspace);
     free(scheduler_workspace);
     free(scheduler_store_workspace);
     free(storage_service_workspace); free(storage_workspace); free(storage_path); free(storage_parent); free(default_state_root);
-    free(encoded); free(installer_workspace); free(public_key);
+    free(package_result.encoded); free(installer_workspace); free(public_key);
     if (owns_display && display != NULL && lv_display_get_default() != NULL) {
         lv_display_delete(display);
         // SDL retains its init flag and event timer outside LVGL's globals.

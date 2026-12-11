@@ -81,6 +81,7 @@ typedef struct {
     wasm_function_inst_t stop_fn;
     uint32_t event_buffer;
     uint32_t event_capacity;
+    uint32_t start_timeout_us;
     uint64_t event_port;
     uint8_t cooperative_cancelled;
     uint8_t config[PXA_WAMR_ENGINE_MAX_CONFIG_BYTES];
@@ -96,6 +97,7 @@ typedef union {
 } pxa_wamr_allocation_header_t;
 
 struct pxa_wamr_engine {
+    pxa_wamr_memory_failure_t memory_failure;
     uint32_t magic;
     pxa_runtime_t *runtime;
     void *host_context;
@@ -906,14 +908,15 @@ static int32_t native_io(void *opaque_exec_env, uint64_t handle,
 }
 
 static int call(pxa_wamr_engine_t *engine, pxa_wamr_entry_t *entry,
-                wasm_function_inst_t fn, uint32_t argc, uint32_t *values) {
+                wasm_function_inst_t fn, uint32_t argc, uint32_t *values,
+                uint64_t timeout_us) {
     uint64_t deadline = 0;
     int success;
-    if (engine->call_timeout_us != 0 && engine->now_us != NULL) {
+    if (timeout_us != 0 && engine->now_us != NULL) {
         uint64_t now = engine->now_us(engine->host_context);
-        deadline = now > UINT64_MAX - engine->call_timeout_us
+        deadline = now > UINT64_MAX - timeout_us
                        ? UINT64_MAX
-                       : now + engine->call_timeout_us;
+                       : now + timeout_us;
     }
     engine_enter_critical(engine);
     if (engine->busy) {
@@ -1270,6 +1273,25 @@ pxa_status_t pxa_wamr_engine_set_config(pxa_wamr_engine_t *engine,
     return PXA_STATUS_OK;
 }
 
+pxa_status_t pxa_wamr_engine_set_start_timeout(pxa_wamr_engine_t *engine,
+    pxa_component_t component, uint32_t timeout_us) {
+    if (engine == NULL || engine->magic != PXA_WAMR_ENGINE_MAGIC)
+        return PXA_STATUS_INVALID_ARGUMENT;
+    pxa_wamr_entry_t *entry = find_by_component(engine, component);
+    if (entry == NULL) return PXA_STATUS_NOT_FOUND;
+    entry->start_timeout_us = timeout_us;
+    return PXA_STATUS_OK;
+}
+
+pxa_wamr_memory_failure_t pxa_wamr_engine_take_memory_failure(pxa_wamr_engine_t *engine) {
+    pxa_wamr_memory_failure_t failure = {0};
+    if (engine) {
+        failure = engine->memory_failure;
+        engine->memory_failure = (pxa_wamr_memory_failure_t){0};
+    }
+    return failure;
+}
+
 int pxa_wamr_engine_busy(const pxa_wamr_engine_t *engine) {
     int busy;
     if (engine == NULL || engine->magic != PXA_WAMR_ENGINE_MAGIC) return 0;
@@ -1526,6 +1548,10 @@ static pxa_status_t engine_instantiate(void *context, pxa_bytes_t package_root,
         slot->module, engine->guest_stack_size, engine->host_managed_heap_size,
         error, sizeof(error));
 #ifdef ESP_PLATFORM
+    if (slot->module_instance == NULL) {
+        engine->memory_failure.requested_bytes = pxa_wamr_load_memory_failed_mapping(
+            &engine->memory_failure.largest_block_bytes);
+    }
     pxa_wamr_load_memory_end();
 #endif
 #if defined(WASM_LINEAR_MEMORY_RESERVE_MAX) && \
@@ -1605,7 +1631,7 @@ static pxa_status_t engine_start(void *context, pxa_component_t component) {
         wasm_func_get_param_types(select, entry->module_instance, &param);
         if (param != WASM_I32) return PXA_STATUS_UNSUPPORTED;
         uint32_t features = 1u; /* PXA_CPU_FEATURE_RV32_ZBB */
-        if (!call(engine, entry, select, 1, &features))
+        if (!call(engine, entry, select, 1, &features, engine->call_timeout_us))
             return PXA_STATUS_INTERNAL;
     }
 #endif
@@ -1617,7 +1643,8 @@ static pxa_status_t engine_start(void *context, pxa_component_t component) {
     }
     values[0] = offset;
     values[1] = entry->config_size;
-    if (!call(engine, entry, fn, 2, values)) {
+    uint64_t timeout_us = entry->start_timeout_us ? entry->start_timeout_us : engine->call_timeout_us;
+    if (!call(engine, entry, fn, 2, values, timeout_us)) {
         log_runtime_failure("call-start", NULL,
                             wasm_runtime_get_exception(entry->module_instance));
         if (offset != 0) {
@@ -1652,7 +1679,7 @@ static void engine_stop(void *context, pxa_component_t component,
     if (entry->cooperative_cancelled)
         wasm_runtime_clear_exception(entry->module_instance);
     values[0] = (uint32_t)reason;
-    (void)call(engine, entry, fn, 1, values);
+    (void)call(engine, entry, fn, 1, values, engine->call_timeout_us);
 }
 
 static void engine_destroy(void *context, pxa_component_t component) {
@@ -1741,7 +1768,7 @@ pxa_status_t pxa_wamr_engine_deliver_event_result(
     if (fn != NULL) {
         values[0] = offset;
         values[1] = (uint32_t)callback_size;
-        if (call(engine, entry, fn, 2, values)) {
+        if (call(engine, entry, fn, 2, values, engine->call_timeout_us)) {
             result = (int32_t)values[0];
         } else if (entry->cooperative_cancelled) {
             result = 0;

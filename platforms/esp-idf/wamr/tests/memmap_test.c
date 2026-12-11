@@ -14,6 +14,10 @@ static struct { void *pointer; void *origin; size_t capacity, reserved; } alloca
 static unsigned slow_calls,fail_next,raw_residue;
 static unsigned realloc_calls;
 static size_t adjacent_bytes;
+size_t heap_caps_get_largest_free_block(unsigned caps) {
+    assert(caps == MALLOC_CAP_8BIT);
+    return 32768;
+}
 void *heap_caps_malloc(size_t bytes,unsigned caps) {
     (void)caps;
     if(fail_next) { fail_next=0; return NULL; }
@@ -127,7 +131,12 @@ int main(void) {
     os_munmap(p,131072);
     assert(!pxa_wamr_load_memory_begin(0));
     assert(!pxa_wamr_load_memory_begin(SIZE_MAX));
+    size_t largest;
     fail_next=1;assert(!pxa_wamr_load_memory_begin(65536));
+    pxa_wamr_load_memory_ready(); /* Ignore the failed optional reservation. */
+    assert(pxa_wamr_load_memory_failed_mapping(&largest)==0 && largest==0);
+    fail_next=1;assert(!os_mmap(NULL,65536,MMAP_PROT_NONE,MMAP_MAP_NONE,0));
+    assert(pxa_wamr_load_memory_failed_mapping(&largest)==65536 && largest==32768);
     assert(pxa_wamr_load_memory_begin(65536));
     assert(!pxa_wamr_load_memory_begin(65536));
     assert(!pxa_wamr_load_memory_scratch(0));

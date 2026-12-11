@@ -20,9 +20,9 @@ static pxa_status_t execute(void *ctx, const pxa_raster_compute_t *b) {
 static void indexed_rect_cases(pxa_runtime_t *runtime,pxa_component_t component,uint64_t handle) {
     const size_t bytes=1000000;
     uint8_t *m=malloc(bytes),*expected=malloc(bytes);assert(m && expected);
-    const unsigned widths[]={256,199,320,511,1};
-    const unsigned heights[]={240,153,240,301,1};
-    for(unsigned c=0;c<5;++c)for(unsigned exact=0;exact<2;++exact)
+    const unsigned widths[]={256,199,320,511,512,513,1};
+    const unsigned heights[]={240,153,240,301,25,25,1};
+    for(unsigned c=0;c<sizeof(widths)/sizeof(widths[0]);++c)for(unsigned exact=0;exact<2;++exact)
     for(unsigned cursor=0;cursor<2;++cursor) {
         memset(m,0x9d,bytes);
         for(unsigned y=0;y<240;++y)for(unsigned x=0;x<256;++x)m[8+y*272+x]=(x*13+y*7)&255;
@@ -49,6 +49,11 @@ static void indexed_rect_cases(pxa_runtime_t *runtime,pxa_component_t component,
         pxa_raster_compute_t batch;
         assert(pxa_raster_blit_validate(packet,64,m,bytes,256,&batch)==0);
         batch.state.blit.exact_sampling=exact;
+        memset(m+b.target_offset,0x9d,b.target_bytes);
+        unsigned split=(b.target_bytes/2u)|1u;
+        pxa_raster_compute_execute_range(&batch,split,b.target_bytes);
+        pxa_raster_compute_execute_range(&batch,0,split);
+        assert(!memcmp(m,expected,bytes));
         memset(m+b.target_offset,0x9d,b.target_bytes);
         unsigned end=b.target_bytes;
         while(end){unsigned begin=end>67?end-67:0;pxa_raster_compute_execute_range(&batch,begin,end);end=begin;}

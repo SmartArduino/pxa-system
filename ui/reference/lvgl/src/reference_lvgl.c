@@ -1,13 +1,19 @@
 #include "pxsys/reference_lvgl.h"
 #include "pxa/lvgl/pxa_lvgl_default_app_icon.h"
+#include "pxa/lvgl/pxa_lvgl_file_icon.h"
+#include "pxa/lvgl/pxa_lvgl_symbol.h"
 #include "pxsys/reference_ime.h"
 #include "pxsys/lvgl_flags.h"
-#include "pxa/lvgl/pxa_lvgl_file_icon.h"
-#include "pxa/lvgl/pxa_lvgl_page_header.h"
-#include "pxa/lvgl/pxa_lvgl_symbol.h"
 #include "pxa/lvgl/pxa_lvgl_back_indicator.h"
+#include "pxa/lvgl/pxa_lvgl_button.h"
 #include "pxa/lvgl/pxa_lvgl_dialog_style.h"
+#include "pxa/lvgl/pxa_lvgl_label_motion.h"
+#include "pxa/lvgl/pxa_lvgl_motion.h"
+#include "pxa/lvgl/pxa_lvgl_motion_curves.h"
+#include "pxa/lvgl/pxa_lvgl_page_header.h"
 #include "reference_launcher_gear.h"
+#include "src/core/lv_obj_class_private.h"
+#include "src/core/lv_obj_private.h"
 #include "src/indev/lv_indev_scroll.h"
 #include "src/misc/lv_area_private.h"
 #include "src/misc/lv_text_private.h"
@@ -44,6 +50,7 @@ extern const lv_font_t pxsys_reference_lock_digits_72;
 #define CHROME_REVEALED_TRANSIENT 1u
 #define CHROME_REVEALED_HIDDEN_STATUS 2u
 #define CHROME_REVEALED_HIDDEN_NAVIGATION 4u
+#define SHADE_TOUCH_SLOP 8u
 #define NAVIGATION_GESTURE_COMMIT_DISTANCE 32
 #define NAVIGATION_GESTURE_HOLD_MS 180u
 #define NAVIGATION_GESTURE_MOTION_SLOP 4
@@ -80,6 +87,7 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("settings.mobile", "Mobile network"),
     RESOURCE_ENTRY("settings.appearance", "Appearance"),
     RESOURCE_ENTRY("settings.appearance.mode", "Display mode"),
+    RESOURCE_ENTRY("settings.appearance.contrast", "High contrast"),
     RESOURCE_ENTRY("settings.appearance.colors", "Color palette"),
     RESOURCE_ENTRY("settings.display", "Display"),
     RESOURCE_ENTRY("settings.section.connections", "Connections"),
@@ -114,6 +122,10 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("bt.connect", "Connect"),
     RESOURCE_ENTRY("bt.connecting", "Connecting…"),
     RESOURCE_ENTRY("bt.connected", "Connected"),
+    RESOURCE_ENTRY("bt.input_configuring", "Setting up gamepad…"),
+    RESOURCE_ENTRY("bt.input_ready", "Gamepad ready"),
+    RESOURCE_ENTRY("bt.input_unsupported", "Connected · No gamepad input"),
+    RESOURCE_ENTRY("bt.input_failed", "Connected · Gamepad setup failed"),
     RESOURCE_ENTRY("bt.disconnect", "Disconnect"),
     RESOURCE_ENTRY("bt.disconnecting", "Disconnecting…"),
     RESOURCE_ENTRY("bt.failed", "Bluetooth operation failed"),
@@ -136,6 +148,12 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("settings.language", "Language"),
     RESOURCE_ENTRY("settings.language.detail", "System display language"),
     RESOURCE_ENTRY("settings.apps", "Apps"),
+    RESOURCE_ENTRY("settings.apps.unavailable", "Unavailable"),
+    RESOURCE_ENTRY("settings.apps.storage", "Storage"),
+    RESOURCE_ENTRY("settings.apps.detail_title", "App details"),
+    RESOURCE_ENTRY("settings.apps.package_size", "App files"),
+    RESOURCE_ENTRY("settings.apps.data_size", "Private storage"),
+    RESOURCE_ENTRY("settings.apps.integrated", "Included in firmware"),
     RESOURCE_ENTRY("settings.apps.detail", "Disable, uninstall and clear data"),
     RESOURCE_ENTRY("settings.files", "Files & storage"),
     RESOURCE_ENTRY("settings.files.detail", "Browse and organize device files"),
@@ -189,6 +207,7 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("settings.wifi.saved", "Saved networks"),
     RESOURCE_ENTRY("settings.wifi.saved.none", "No saved networks"),
     RESOURCE_ENTRY("settings.wifi.saved.detail", "Tap to forget"),
+    RESOURCE_ENTRY("settings.wifi.saved.connect", "Tap to connect"),
     RESOURCE_ENTRY("settings.wifi.saved.connected_detail", "Connected · tap to forget"),
     RESOURCE_ENTRY("settings.wifi.forget.confirm", "Forget this network?"),
     RESOURCE_ENTRY("settings.wifi.forget.failed", "Could not forget network"),
@@ -197,6 +216,21 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("settings.wifi.open", "Open network"),
     RESOURCE_ENTRY("settings.wifi.properties", "Network properties"),
     RESOURCE_ENTRY("settings.wifi.connecting", "Connecting…"),
+    RESOURCE_ENTRY("settings.wifi.failure", "Last connection failure"),
+    RESOURCE_ENTRY("settings.wifi.failure.auth", "Authentication failed. Check the password."),
+    RESOURCE_ENTRY("settings.wifi.failure.handshake", "Key exchange timed out. Check the password and signal."),
+    RESOURCE_ENTRY("settings.wifi.failure.not_found", "Network not found. Check the name and range."),
+    RESOURCE_ENTRY("settings.wifi.failure.weak_signal", "The Wi-Fi signal is too weak."),
+    RESOURCE_ENTRY("settings.wifi.failure.security", "Security settings are incompatible."),
+    RESOURCE_ENTRY("settings.wifi.failure.ap_full", "The access point has reached its device limit."),
+    RESOURCE_ENTRY("settings.wifi.failure.association", "Could not establish a link with the access point."),
+    RESOURCE_ENTRY("settings.wifi.failure.timeout", "The access point did not respond in time."),
+    RESOURCE_ENTRY("settings.wifi.failure.dhcp", "Timed out obtaining an IP address (DHCP)."),
+    RESOURCE_ENTRY("settings.wifi.failure.switch", "Could not leave the previous network."),
+    RESOURCE_ENTRY("settings.wifi.failure.credentials", "Saved network details are unavailable."),
+    RESOURCE_ENTRY("settings.wifi.failure.configure", "Could not apply the Wi-Fi settings."),
+    RESOURCE_ENTRY("settings.wifi.failure.start", "Could not start the Wi-Fi connection."),
+    RESOURCE_ENTRY("settings.wifi.failure.other", "No further details from the Wi-Fi driver."),
     RESOURCE_ENTRY("settings.wifi.saved_network", "Saved"),
     RESOURCE_ENTRY("settings.wifi.band", "Band"),
     RESOURCE_ENTRY("settings.wifi.scan_bssid", "BSSID (scan match)"),
@@ -246,6 +280,12 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("control.focus", "Focus"),
     RESOURCE_ENTRY("control.light", "Flashlight"),
     RESOURCE_ENTRY("control.theme", "Dark mode"),
+    RESOURCE_ENTRY("control.theme.light", "Light mode"),
+    RESOURCE_ENTRY("control.screenshot", "Screenshot"),
+    RESOURCE_ENTRY("screenshot.saved", "Saved to Pictures / Screenshots"),
+    RESOURCE_ENTRY("screenshot.failed", "Couldn't save screenshot"),
+    RESOURCE_ENTRY("screenshot.no_space", "Not enough space for screenshot"),
+    RESOURCE_ENTRY("screenshot.no_memory", "Not enough memory for screenshot"),
     RESOURCE_ENTRY("app.system-home.name", "System Home"),
     RESOURCE_ENTRY("app.system-home.description", "Standard system launcher"),
     RESOURCE_ENTRY("app.system-settings.name", "Settings"),
@@ -257,14 +297,18 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("settings.sound.volume", "Volume"),
     RESOURCE_ENTRY("settings.sound.brightness", "Brightness"),
     RESOURCE_ENTRY("settings.sound.unsupported", "No adjustable levels"),
-    RESOURCE_ENTRY("settings.about.section.system", "System"),
+    RESOURCE_ENTRY("settings.about.section.hardware", "Hardware"),
     RESOURCE_ENTRY("settings.about.section.memory", "Memory & storage"),
+    RESOURCE_ENTRY("settings.about.section.firmware", "Firmware"),
+    RESOURCE_ENTRY("settings.about.model", "Device model"),
+    RESOURCE_ENTRY("settings.about.processor", "Processor"),
     RESOURCE_ENTRY("settings.about.firmware.name", "Firmware name"),
     RESOURCE_ENTRY("settings.about.firmware.version", "Firmware version"),
     RESOURCE_ENTRY("settings.about.system.version", "System version"),
     RESOURCE_ENTRY("settings.about.display", "Display"),
     RESOURCE_ENTRY("settings.about.memory", "Memory"),
     RESOURCE_ENTRY("settings.about.storage", "Internal storage"),
+    RESOURCE_ENTRY("settings.about.storage.removable", "Removable storage"),
     RESOURCE_ENTRY("settings.apps.empty", "No installed apps"),
     RESOURCE_ENTRY("settings.apps.system", "System app"),
     RESOURCE_ENTRY("settings.apps.user", "User app"),
@@ -299,17 +343,12 @@ static const pxsys_resource_entry_t reference_en_resources[] = {
     RESOURCE_ENTRY("settings.cancel", "Cancel"),
     RESOURCE_ENTRY("recents.memory.available", "Free"),
     RESOURCE_ENTRY("lock.swipe", "Swipe up to unlock"),
+    RESOURCE_ENTRY("lock.release", "Release to unlock"),
     RESOURCE_ENTRY("lock.time_unavailable", "Time unavailable"),
     RESOURCE_ENTRY("power.title", "Power menu"),
     RESOURCE_ENTRY("power.restart", "Restart"),
     RESOURCE_ENTRY("power.shutdown", "Power off"),
     RESOURCE_ENTRY("power.cancel", "Cancel"),
-    RESOURCE_ENTRY("settings.appearance.contrast", "High contrast"),
-    RESOURCE_ENTRY("settings.about.section.hardware", "Hardware"),
-    RESOURCE_ENTRY("settings.about.section.firmware", "Firmware"),
-    RESOURCE_ENTRY("settings.about.model", "Device model"),
-    RESOURCE_ENTRY("settings.about.processor", "Processor"),
-    RESOURCE_ENTRY("settings.about.storage.removable", "Removable storage"),
 };
 
 static const pxsys_resource_entry_t reference_zh_resources[] = {
@@ -322,6 +361,7 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("settings.mobile", "移动网络"),
     RESOURCE_ENTRY("settings.appearance", "外观"),
     RESOURCE_ENTRY("settings.appearance.mode", "显示模式"),
+    RESOURCE_ENTRY("settings.appearance.contrast", "高对比度"),
     RESOURCE_ENTRY("settings.appearance.colors", "主题配色"),
     RESOURCE_ENTRY("settings.display", "显示"),
     RESOURCE_ENTRY("settings.section.connections", "连接"),
@@ -356,6 +396,10 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("bt.connect", "连接"),
     RESOURCE_ENTRY("bt.connecting", "正在连接…"),
     RESOURCE_ENTRY("bt.connected", "已连接"),
+    RESOURCE_ENTRY("bt.input_configuring", "正在配置手柄…"),
+    RESOURCE_ENTRY("bt.input_ready", "手柄已就绪"),
+    RESOURCE_ENTRY("bt.input_unsupported", "已连接 · 无手柄输入"),
+    RESOURCE_ENTRY("bt.input_failed", "已连接 · 手柄配置失败"),
     RESOURCE_ENTRY("bt.disconnect", "断开连接"),
     RESOURCE_ENTRY("bt.disconnecting", "正在断开…"),
     RESOURCE_ENTRY("bt.failed", "蓝牙操作失败"),
@@ -378,6 +422,12 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("settings.language", "语言"),
     RESOURCE_ENTRY("settings.language.detail", "系统显示语言"),
     RESOURCE_ENTRY("settings.apps", "应用"),
+    RESOURCE_ENTRY("settings.apps.unavailable", "暂不可用"),
+    RESOURCE_ENTRY("settings.apps.storage", "空间占用"),
+    RESOURCE_ENTRY("settings.apps.detail_title", "应用详情"),
+    RESOURCE_ENTRY("settings.apps.package_size", "应用文件"),
+    RESOURCE_ENTRY("settings.apps.data_size", "专用数据"),
+    RESOURCE_ENTRY("settings.apps.integrated", "已集成到固件"),
     RESOURCE_ENTRY("settings.apps.detail", "停用、卸载与清除应用数据"),
     RESOURCE_ENTRY("settings.files", "文件与存储"),
     RESOURCE_ENTRY("settings.files.detail", "浏览和整理设备文件"),
@@ -431,6 +481,7 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("settings.wifi.saved", "已保存的网络"),
     RESOURCE_ENTRY("settings.wifi.saved.none", "没有已保存的网络"),
     RESOURCE_ENTRY("settings.wifi.saved.detail", "点击以删除保存信息"),
+    RESOURCE_ENTRY("settings.wifi.saved.connect", "点击连接"),
     RESOURCE_ENTRY("settings.wifi.saved.connected_detail", "已连接 · 点击删除"),
     RESOURCE_ENTRY("settings.wifi.forget.confirm", "删除此网络的保存信息？"),
     RESOURCE_ENTRY("settings.wifi.forget.failed", "无法删除保存的网络"),
@@ -439,6 +490,21 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("settings.wifi.open", "开放网络"),
     RESOURCE_ENTRY("settings.wifi.properties", "网络属性"),
     RESOURCE_ENTRY("settings.wifi.connecting", "正在连接…"),
+    RESOURCE_ENTRY("settings.wifi.failure", "上次连接失败"),
+    RESOURCE_ENTRY("settings.wifi.failure.auth", "认证失败，请检查密码。"),
+    RESOURCE_ENTRY("settings.wifi.failure.handshake", "密钥协商超时，请检查密码和信号。"),
+    RESOURCE_ENTRY("settings.wifi.failure.not_found", "找不到此网络，请检查名称和距离。"),
+    RESOURCE_ENTRY("settings.wifi.failure.weak_signal", "Wi-Fi 信号太弱。"),
+    RESOURCE_ENTRY("settings.wifi.failure.security", "网络安全设置不兼容。"),
+    RESOURCE_ENTRY("settings.wifi.failure.ap_full", "热点连接的设备已满。"),
+    RESOURCE_ENTRY("settings.wifi.failure.association", "未能与热点建立连接。"),
+    RESOURCE_ENTRY("settings.wifi.failure.timeout", "等待热点响应超时。"),
+    RESOURCE_ENTRY("settings.wifi.failure.dhcp", "获取 IP 地址超时（DHCP）。"),
+    RESOURCE_ENTRY("settings.wifi.failure.switch", "无法断开上一个网络。"),
+    RESOURCE_ENTRY("settings.wifi.failure.credentials", "无法读取已保存的网络信息。"),
+    RESOURCE_ENTRY("settings.wifi.failure.configure", "无法应用 Wi-Fi 配置。"),
+    RESOURCE_ENTRY("settings.wifi.failure.start", "无法启动 Wi-Fi 连接。"),
+    RESOURCE_ENTRY("settings.wifi.failure.other", "Wi-Fi 驱动未提供具体原因。"),
     RESOURCE_ENTRY("settings.wifi.saved_network", "已保存"),
     RESOURCE_ENTRY("settings.wifi.band", "频段"),
     RESOURCE_ENTRY("settings.wifi.scan_bssid", "BSSID（扫描匹配）"),
@@ -488,6 +554,12 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("control.focus", "勿扰"),
     RESOURCE_ENTRY("control.light", "手电筒"),
     RESOURCE_ENTRY("control.theme", "深色模式"),
+    RESOURCE_ENTRY("control.theme.light", "浅色模式"),
+    RESOURCE_ENTRY("control.screenshot", "截屏"),
+    RESOURCE_ENTRY("screenshot.saved", "已保存到图片 / 截屏"),
+    RESOURCE_ENTRY("screenshot.failed", "截屏保存失败"),
+    RESOURCE_ENTRY("screenshot.no_space", "存储空间不足，无法截屏"),
+    RESOURCE_ENTRY("screenshot.no_memory", "可用内存不足，无法截屏"),
     RESOURCE_ENTRY("app.system-home.name", "系统桌面"),
     RESOURCE_ENTRY("app.system-home.description", "标准系统桌面"),
     RESOURCE_ENTRY("app.system-settings.name", "设置"),
@@ -499,14 +571,18 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("settings.sound.volume", "音量"),
     RESOURCE_ENTRY("settings.sound.brightness", "亮度"),
     RESOURCE_ENTRY("settings.sound.unsupported", "暂无可调节项"),
-    RESOURCE_ENTRY("settings.about.section.system", "系统"),
+    RESOURCE_ENTRY("settings.about.section.hardware", "设备硬件"),
     RESOURCE_ENTRY("settings.about.section.memory", "内存与存储"),
+    RESOURCE_ENTRY("settings.about.section.firmware", "固件"),
+    RESOURCE_ENTRY("settings.about.model", "设备型号"),
+    RESOURCE_ENTRY("settings.about.processor", "处理器"),
     RESOURCE_ENTRY("settings.about.firmware.name", "固件名称"),
     RESOURCE_ENTRY("settings.about.firmware.version", "固件版本"),
     RESOURCE_ENTRY("settings.about.system.version", "系统版本"),
     RESOURCE_ENTRY("settings.about.display", "屏幕与界面密度"),
     RESOURCE_ENTRY("settings.about.memory", "内存"),
     RESOURCE_ENTRY("settings.about.storage", "内置存储"),
+    RESOURCE_ENTRY("settings.about.storage.removable", "可移动存储"),
     RESOURCE_ENTRY("settings.apps.empty", "没有已安装的应用"),
     RESOURCE_ENTRY("settings.apps.system", "系统应用"),
     RESOURCE_ENTRY("settings.apps.user", "用户应用"),
@@ -541,17 +617,12 @@ static const pxsys_resource_entry_t reference_zh_resources[] = {
     RESOURCE_ENTRY("settings.cancel", "取消"),
     RESOURCE_ENTRY("recents.memory.available", "可用"),
     RESOURCE_ENTRY("lock.swipe", "上滑解锁"),
+    RESOURCE_ENTRY("lock.release", "松手解锁"),
     RESOURCE_ENTRY("lock.time_unavailable", "时间未同步"),
     RESOURCE_ENTRY("power.title", "电源菜单"),
     RESOURCE_ENTRY("power.restart", "重新启动"),
     RESOURCE_ENTRY("power.shutdown", "关机"),
     RESOURCE_ENTRY("power.cancel", "取消"),
-    RESOURCE_ENTRY("settings.appearance.contrast", "高对比度"),
-    RESOURCE_ENTRY("settings.about.section.hardware", "设备硬件"),
-    RESOURCE_ENTRY("settings.about.section.firmware", "固件"),
-    RESOURCE_ENTRY("settings.about.model", "设备型号"),
-    RESOURCE_ENTRY("settings.about.processor", "处理器"),
-    RESOURCE_ENTRY("settings.about.storage.removable", "可移动存储"),
 };
 
 static const pxsys_resource_catalog_t reference_catalog_en = {
@@ -581,15 +652,17 @@ typedef enum {
     REFERENCE_PAGE_FILE_MANAGER,
     REFERENCE_PAGE_WIFI,
     REFERENCE_PAGE_APPEARANCE,
-    REFERENCE_PAGE_LANGUAGE,
     REFERENCE_PAGE_INPUT_METHOD,
     REFERENCE_PAGE_INPUT_METHOD_APPS,
     REFERENCE_PAGE_BLUETOOTH,
+    REFERENCE_PAGE_LANGUAGE,
+    REFERENCE_PAGE_APP_DETAIL,
 } reference_page_t;
 
 enum {
-    REFERENCE_SETTINGS_STATUS_NETWORK = 1u,
+    REFERENCE_SETTINGS_STATUS_NETWORK_VALUES = 1u,
     REFERENCE_SETTINGS_STATUS_LEVEL_SUPPORT = 2u,
+    REFERENCE_SETTINGS_STATUS_NETWORK_LAYOUT = 4u,
 };
 
 /* Only scalar bookmarks survive a rebuild, including a bounded set of file
@@ -652,18 +725,47 @@ typedef struct {
     pxsys_network_type_t network;
 } network_control_t;
 
+#if PXSYS_REFERENCE_UI_WIFI || PXSYS_REFERENCE_UI_CELLULAR
+typedef struct {
+    lv_obj_t* toggle;
+    lv_obj_t* detail;
+} settings_network_row_t;
+#endif
+
 typedef struct {
     struct pxsys_reference_lvgl* ui;
     pxsys_level_control_t control;
 } level_control_t;
 
+typedef enum {
+    SHADE_LEVEL_PENDING,
+    SHADE_LEVEL_DRAGGING,
+    SHADE_LEVEL_REJECTED,
+} shade_level_gesture_t;
+
 typedef struct {
     level_control_t level;
     lv_obj_t* readout;
     lv_obj_t* speaker;
+    lv_indev_t* pointer;
+    lv_point_t press;
+    shade_level_gesture_t gesture;
     int32_t displayed_value;
     char text[5];
 } shade_level_control_t;
+
+typedef struct {
+    lv_obj_t* button;
+    lv_indev_t* pointer;
+    lv_point_t origin;
+} shade_button_press_t;
+
+typedef struct {
+    lv_obj_t* button;
+    lv_obj_t* icon;
+    lv_obj_t* title;
+    lv_obj_t* detail;
+} shade_tile_t;
 
 typedef struct {
     struct pxsys_reference_lvgl* ui;
@@ -680,17 +782,22 @@ typedef struct {
     size_t index;
 } wifi_network_control_t;
 
-#if PXA_ENABLE_PERMISSIONS
-typedef struct {
-    struct pxsys_reference_lvgl* ui;
-    size_t index;
-} app_permission_control_t;
-#endif
 
 typedef struct {
     struct pxsys_reference_lvgl* ui;
     const char* role;
 } settings_action_t;
+
+typedef struct {
+    const lv_font_t* title_font;
+    const lv_font_t* subtitle_font;
+    int32_t title_height;
+    int32_t subtitle_height;
+    int32_t subtitle_top;
+    int32_t text_height;
+    int32_t height;
+    int32_t icon_size;
+} settings_row_metrics_t;
 
 #define REFERENCE_SETTINGS_ACTION_COUNT 7u
 
@@ -724,12 +831,21 @@ typedef struct {
 } task_preview_t;
 #endif
 
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+typedef struct {
+    pxa_lvgl_motion_t timeline;
+    pxsys_reference_lvgl_t* ui;
+    uint8_t* visible;
+} feedback_motion_t;
+#endif
+
 struct pxsys_reference_lvgl {
     uint32_t magic;
     pxsys_standard_system_t* system;
     pxsys_allocator_t allocator;
     lv_obj_t* parent;
     lv_obj_t* root;
+    lv_obj_t* page_host;
     lv_obj_t* page_frame;
     lv_obj_t* page_opaque_section;
     lv_obj_t* content;
@@ -773,14 +889,25 @@ struct pxsys_reference_lvgl {
     lv_obj_t* lock_time;
     lv_obj_t* lock_date;
     lv_obj_t* lock_hint;
+    lv_obj_t* lock_gesture_indicator;
     lv_obj_t* power_menu;
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
     lv_obj_t* task_switcher_empty;
 #endif
     lv_obj_t* navigation_handle;
     lv_obj_t* navigation_back_indicator;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    int32_t navigation_back_distance;
+    pxa_lvgl_motion_t navigation_back_motion;
+#endif
     int32_t navigation_handle_width;
     lv_timer_t* toast_timer;
+    lv_timer_t* screenshot_timer;
+    void* screenshot_context;
+    pxsys_status_t (*screenshot_start)(void*, uint16_t, uint16_t);
+    pxsys_status_t (*screenshot_result)(void*);
+    uint32_t screenshot_requested_at;
+    bool screenshot_waiting_for_frame;
     lv_timer_t* volume_osd_timer;
     /* System input method for application text inputs. */
     lv_obj_t* app_ime;
@@ -827,6 +954,15 @@ struct pxsys_reference_lvgl {
     lv_style_t launcher_edit_style;
     lv_draw_buf_t* launcher_gear;
     lv_timer_t* launcher_icon_timer;
+#if LV_USE_SNAPSHOT
+    size_t launcher_thumbnail_bytes;
+    uint64_t launcher_catalog_generation;
+    size_t launcher_thumbnail_count;
+    struct {
+        size_t catalog_index;
+        lv_draw_buf_t* raster;
+    } launcher_thumbnails[LAUNCHER_PER_PAGE];
+#endif
     uint16_t launcher_page;
     uint8_t launcher_gap;
     char* launcher_order;
@@ -855,6 +991,9 @@ struct pxsys_reference_lvgl {
     lv_obj_t* task_transition_image;
     lv_obj_t* task_transition_target;
     task_preview_t* task_transition_preview;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    pxa_lvgl_motion_t task_transition_motion;
+#endif
 #endif
     pxsys_app_identity_t identities[REFERENCE_APP_COUNT];
     app_context_t contexts[REFERENCE_APP_COUNT];
@@ -872,18 +1011,26 @@ struct pxsys_reference_lvgl {
     uint8_t resource_catalog_zh_registered;
     uint8_t toast_visible;
     uint8_t volume_osd_visible;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    feedback_motion_t toast_motion;
+    feedback_motion_t volume_osd_motion;
+#endif
     pxsys_toast_tone_t toast_tone;
     uint8_t active_chrome;
     uint8_t content_active;
     uint8_t notification_shade_open;
-    uint8_t notification_shade_initialized;
     uint8_t notification_dragging;
     uint8_t notification_drag_moved;
     uint8_t notification_close_armed;
     uint8_t notification_refresh_hook;
     uint8_t notification_motion_pending;
     uint8_t notification_overlay_pending;
-    uint8_t notification_fixed_viewport;
+    uint8_t notification_controls_pending;
+    uint8_t notification_native_page;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    pxa_lvgl_motion_t notification_settle_motion;
+    lv_obj_t* notification_gesture_surface;
+#endif
     uint8_t transient_revealed; /* CHROME_REVEALED_* bits; no extra state. */
     uint8_t navigation_dragging;
     uint8_t navigation_back_ready;
@@ -896,14 +1043,20 @@ struct pxsys_reference_lvgl {
     uint32_t gamepad_buttons;
     uint8_t lock_dragging;
     int32_t lock_press_y;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    int32_t lock_gesture_progress;
+    int32_t lock_drag_origin;
+    pxa_lvgl_motion_t lock_return_motion;
+#endif
     int32_t notification_press_x;
     int32_t status_press_y;
+    int32_t notification_drag_origin;
     int32_t notification_shade_height;
     int32_t notification_panel_height;
-    lv_area_t notification_fixed_panel_bounds;
-    lv_area_t notification_fixed_grip_bounds;
     int32_t notification_progress;
+    int32_t notification_applied_progress;
     int32_t notification_scroll_y;
+    shade_button_press_t notification_button_press;
     navigation_state_t navigation_states[REFERENCE_NAVIGATION_STATE_COUNT];
     uint32_t launcher_focus_key;
     reference_page_t content_owner;
@@ -921,8 +1074,13 @@ struct pxsys_reference_lvgl {
     uint8_t navigation_back_cancelled;
     uint32_t navigation_last_motion_tick;
     network_control_t network_controls[2];
+#if PXSYS_REFERENCE_UI_WIFI || PXSYS_REFERENCE_UI_CELLULAR
+    settings_network_row_t settings_network_rows[2];
+#endif
     level_control_t level_controls[2];
     shade_level_control_t shade_levels[2];
+    shade_tile_t shade_radios[2];
+    shade_tile_t shade_toggles[3];
     toggle_control_t toggle_controls[4];
     performance_control_t performance_controls[4];
     wifi_network_control_t wifi_network_controls[PXSYS_REFERENCE_WIFI_NETWORK_MAX];
@@ -956,6 +1114,8 @@ struct pxsys_reference_lvgl {
     pxsys_reference_lvgl_file_action_fn file_action;
     bool (*file_install)(void *context, const char *path);
     pxsys_reference_lvgl_file_size_fn file_size;
+    pxsys_reference_lvgl_file_size_fn app_data_size;
+    uint64_t (*file_modified)(void* context, const char* path);
     pxsys_reference_idle_policy_t idle_policy;
     void* idle_context;
     pxsys_reference_lvgl_idle_save_fn idle_save;
@@ -982,6 +1142,9 @@ struct pxsys_reference_lvgl {
     void (*interrupt_launch_animation)(void);
     uint8_t application_motion_capture_attempted;
     uint8_t application_presentation_hidden;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    pxa_lvgl_motion_t application_restore_motion;
+#endif
     void* performance_context;
     pxsys_reference_lvgl_performance_get_fn performance_get;
     pxsys_reference_lvgl_performance_set_fn performance_set;
@@ -995,6 +1158,8 @@ struct pxsys_reference_lvgl {
     pxsys_reference_lvgl_wifi_scan_start_fn wifi_scan_on_open;
     pxsys_reference_wifi_details_fn wifi_details;
     bool (*wifi_join_target)(void*, char* ssid, size_t capacity);
+    pxsys_reference_wifi_join_status_fn wifi_join_status;
+    pxsys_reference_wifi_failure_t wifi_failure;
     char wifi_join_ssid[PXSYS_REFERENCE_WIFI_SSID_MAX];
     uint32_t wifi_join_tick;
     lv_obj_t* wifi_status_icon;
@@ -1009,13 +1174,6 @@ struct pxsys_reference_lvgl {
 #endif
     pxsys_reference_wifi_network_t wifi_networks[PXSYS_REFERENCE_WIFI_NETWORK_MAX];
     pxsys_reference_wifi_saved_t wifi_saved[PXSYS_REFERENCE_WIFI_NETWORK_MAX];
-#if PXA_ENABLE_PERMISSIONS
-    app_permission_control_t
-        app_permission_controls[PXSYS_REFERENCE_APP_PERMISSION_MAX];
-    pxsys_reference_app_permission_t
-        app_permissions[PXSYS_REFERENCE_APP_PERMISSION_MAX];
-    size_t app_permission_count;
-#endif
     size_t wifi_network_count;
     size_t wifi_saved_count;
     size_t wifi_scan_state;
@@ -1042,16 +1200,20 @@ struct pxsys_reference_lvgl {
     lv_timer_t* managed_icon_timer;
     managed_app_icon_t* managed_icons;
     size_t managed_icon_capacity;
-    const lv_font_t* managed_title_font;
-    const lv_font_t* managed_detail_font;
-    int32_t managed_row_height;
-    int32_t managed_icon_size;
-    int32_t managed_row_pad;
-    int32_t managed_text_gap;
-    lv_style_t managed_row_style;
-    lv_style_t managed_pressed_style;
+    settings_row_metrics_t list_metrics;
+    int32_t list_row_pad;
+    bool list_windowed;
+    lv_style_t list_row_style;
+    lv_style_t list_pressed_style;
+    lv_style_t list_focus_style;
 #endif
+    lv_style_t settings_row_style;
+    lv_style_t settings_row_pressed_style;
+    bool settings_row_styles_initialized;
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     pxsys_reference_file_entry_t* file_entries;
+    lv_obj_t* file_rows;
+#endif
     pxsys_reference_file_entry_t file_selected;
     uint64_t chooser_epoch;
     pxsys_instance_ref_t chooser_source;
@@ -1070,6 +1232,9 @@ struct pxsys_reference_lvgl {
     uint8_t pending_action;
     uint8_t pending_kind;
     uint8_t managed_apps_loaded;
+    size_t detail_index;
+    lv_timer_t* app_data_timer;
+    bool app_data_started;
     uint8_t file_entries_loaded;
     uint8_t developer_unlocked;
     uint8_t system_version_taps;
@@ -1077,10 +1242,10 @@ struct pxsys_reference_lvgl {
     lv_obj_t* app_dialog;
     lv_obj_t* confirm_dialog;
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
-    int32_t settings_title_offset;
-#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
-    lv_obj_t* dismissing_dialog;
+    pxa_lvgl_label_motion_t settings_title_motion;
 #endif
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS && PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    lv_obj_t* dismissing_dialog;
 #endif
     reference_page_t active_page;
     reference_page_t rendered_page;
@@ -1095,6 +1260,7 @@ struct pxsys_reference_lvgl {
 };
 
 static void rebuild(pxsys_reference_lvgl_t* ui);
+static void rebuild_page(pxsys_reference_lvgl_t* ui);
 static int status_interaction_active(pxsys_reference_lvgl_t* ui);
 static void launcher_load_visible_icons(pxsys_reference_lvgl_t* ui);
 static bool launcher_prepare_edit(pxsys_reference_lvgl_t* ui);
@@ -1148,6 +1314,10 @@ static int ui_valid(const pxsys_reference_lvgl_t* ui) {
     return ui != NULL && ui->magic == REFERENCE_MAGIC;
 }
 
+static bool notification_shade_visible(const pxsys_reference_lvgl_t* ui) {
+    return ui->notification_shade != NULL && !lv_obj_is_hidden(ui->notification_shade);
+}
+
 int32_t pxsys_reference_lvgl_covered_top(const pxsys_reference_lvgl_t* ui) {
     if (!ui_valid(ui) || ui->notification_viewport == NULL ||
         ui->notification_progress <= 0 || lv_obj_is_hidden(ui->notification_shade))
@@ -1160,8 +1330,6 @@ int32_t pxsys_reference_lvgl_covered_top(const pxsys_reference_lvgl_t* ui) {
         area.x1 != 0 || area.y1 > 0 ||
         area.x2 != lv_display_get_horizontal_resolution(display) - 1)
         return 0;
-    if (ui->notification_fixed_viewport)
-        return ui->notification_shade_height + lv_obj_get_style_y(viewport, 0);
     return area.y2 + 1;
 }
 
@@ -1200,7 +1368,7 @@ static void update_system_overlay(pxsys_reference_lvgl_t* ui) {
         /* Native pages already draw their shade into the LVGL scanout. The
          * alpha-plane snapshot is only needed over an application Surface. */
         if (ui->notification_viewport != NULL && ui->notification_progress > 0 &&
-            !ui->notification_fixed_viewport &&
+            !ui->notification_native_page &&
             ui->notification_shade != NULL &&
             !lv_obj_is_hidden(ui->notification_shade))
             objects[count++] = ui->notification_viewport;
@@ -1400,6 +1568,18 @@ static bool has_navigation_bar(const pxsys_reference_lvgl_t* ui) {
 
 static void expand_content_into_hidden_gesture_area(
     const pxsys_reference_lvgl_t* ui, pxsys_reference_layout_t* layout) {
+    if (layout->round_bands) {
+        const uint32_t diameter = ui->display.width;
+        const bool home = ui->active_page == REFERENCE_PAGE_HOME;
+        uint32_t top = home ? diameter / 5 : layout->status_bar.height + layout->outer_padding / 2;
+        uint32_t bottom = diameter - (home ? diameter / 5 : diameter / 6);
+        if (has_navigation_bar(ui) && ui->navigation_mode == PXSYS_NAVIGATION_BUTTONS)
+            bottom = LV_MIN(bottom, (uint32_t)layout->navigation_bar.y);
+        if (top < bottom)
+            layout->content = pxsys_reference_circle_band(diameter, top, bottom - top,
+                                                         layout->outer_padding / 2);
+        return;
+    }
     const bool no_navigation = !has_navigation_bar(ui);
     if (no_navigation || ui->navigation_mode == PXSYS_NAVIGATION_GESTURES) {
         int32_t content_bottom = layout->content.y +
@@ -1526,10 +1706,22 @@ static void navigation_tag_focus(lv_obj_t* object, const char* key) {
     navigation_add_focus_key(object, navigation_text_key(key));
 }
 
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+typedef struct {
+    lv_obj_t base;
+    uint32_t focus_key;
+} settings_list_row_t;
+static const lv_obj_class_t settings_list_row_class;
+#endif
+
 static uint32_t navigation_object_key(lv_obj_t* content, lv_obj_t* object) {
     uint32_t hash = UINT32_C(2166136261);
     for (; object != NULL && object != content;
          object = lv_obj_get_parent(object)) {
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+        if (lv_obj_check_type(object, &settings_list_row_class))
+            return navigation_hash(hash, ((settings_list_row_t*)object)->focus_key);
+#endif
         for (uint32_t i = 0; i < lv_obj_get_event_count(object); ++i) {
             lv_event_dsc_t* event = lv_obj_get_event_dsc(object, i);
             if (lv_event_dsc_get_cb(event) == navigation_focus_tag)
@@ -1543,6 +1735,8 @@ static uint32_t navigation_object_key(lv_obj_t* content, lv_obj_t* object) {
 
 static uint32_t navigation_view_key(pxsys_reference_lvgl_t* ui) {
     const uint32_t key = (uint32_t)ui->active_page + 1u;
+    if (ui->active_page == REFERENCE_PAGE_APP_DETAIL)
+        return (navigation_text_key(ui->pending_identity) & ~UINT32_C(0xff)) | key;
     if (ui->active_page == REFERENCE_PAGE_FILE_MANAGER) {
         const uint32_t path = navigation_hash(key, navigation_text_key(ui->file_path));
         return (navigation_hash(path, ui->file_edit_mode) & ~UINT32_C(0xff)) | key;
@@ -1555,9 +1749,10 @@ static uint32_t navigation_view_key(pxsys_reference_lvgl_t* ui) {
 static bool navigation_key_owned_by(uint32_t key, reference_page_t owner) {
     if (key == 0) return false;
     const reference_page_t page = (reference_page_t)((key & UINT32_C(0xff)) - 1u);
-    return page == owner || (owner == REFERENCE_PAGE_SETTINGS &&
-        (page == REFERENCE_PAGE_WIFI || page == REFERENCE_PAGE_BLUETOOTH || page == REFERENCE_PAGE_APPEARANCE || page == REFERENCE_PAGE_LANGUAGE ||
-         page == REFERENCE_PAGE_INPUT_METHOD || page == REFERENCE_PAGE_INPUT_METHOD_APPS));
+    return page == owner || (page == REFERENCE_PAGE_APP_DETAIL &&
+        (owner == REFERENCE_PAGE_SETTINGS || owner == REFERENCE_PAGE_APP_MANAGER)) || (owner == REFERENCE_PAGE_SETTINGS &&
+        (page == REFERENCE_PAGE_WIFI || page == REFERENCE_PAGE_BLUETOOTH || page == REFERENCE_PAGE_APPEARANCE ||
+         page == REFERENCE_PAGE_LANGUAGE || page == REFERENCE_PAGE_INPUT_METHOD || page == REFERENCE_PAGE_INPUT_METHOD_APPS));
 }
 
 static const navigation_state_t* navigation_state_find(
@@ -1627,25 +1822,28 @@ static lv_obj_t* navigation_find_focus(lv_obj_t* content, lv_obj_t* object,
 }
 
 static void navigation_state_restore(pxsys_reference_lvgl_t* ui) {
+    const bool home = ui->active_page == REFERENCE_PAGE_HOME;
     const navigation_state_t home_state = {
         .view_key = (uint32_t)REFERENCE_PAGE_HOME + 1u,
         .focus_key = ui->launcher_focus_key};
     /* Home is a persistent bookmark, not one of the evictable folder/page
      * entries. A long visit to Files must not reset the launcher selection. */
-    const navigation_state_t* state = ui->active_page == REFERENCE_PAGE_HOME
+    const navigation_state_t* state = home
         ? &home_state : navigation_state_find(ui, ui->rendered_view_key);
     if (state == NULL) return;
+    const bool restore_focus =
+        (state->focus_key != 0 || home) &&
+        !ui->locked && ui->power_menu == NULL && !ui->notification_shade_open &&
+        !task_switcher_is_open(ui);
+    lv_group_t* group = restore_focus ? navigation_keypad_group(ui) : NULL;
+    /* A fresh page at its saved offset can wait for the normal render's layout. */
+    if (!home && group == NULL && lv_obj_get_scroll_y(ui->content) == state->scroll_y) return;
     lv_obj_update_layout(ui->content);
-    lv_group_t* group = navigation_keypad_group(ui);
-    if ((state->focus_key != 0 || ui->active_page == REFERENCE_PAGE_HOME) &&
-        group != NULL && !ui->locked &&
-        ui->power_menu == NULL && !ui->notification_shade_open &&
-        !task_switcher_is_open(ui)) {
+    if (group != NULL) {
         lv_obj_t* page = navigation_page_root(ui);
         lv_obj_t* target = state->focus_key != 0
             ? navigation_find_focus(page, page, state->focus_key) : NULL;
-        if (target == NULL && ui->active_page == REFERENCE_PAGE_HOME &&
-            ui->launcher_count != 0) {
+        if (target == NULL && home && ui->launcher_count != 0) {
             size_t index = (size_t)ui->launcher_page *
                 PXSYS_REFERENCE_UI_LAUNCHER_COLUMNS * PXSYS_REFERENCE_UI_LAUNCHER_ROWS;
             if (index >= ui->launcher_count) index = ui->launcher_count - 1u;
@@ -1667,53 +1865,20 @@ static void navigation_state_restore(pxsys_reference_lvgl_t* ui) {
 }
 
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
-static void settings_title_draw(lv_event_t* event) {
-    const pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
-    lv_draw_label_dsc_t* label = lv_draw_task_get_label_dsc(lv_event_get_draw_task(event));
-    if (label != NULL) label->ofs_x += ui->settings_title_offset;
-}
-
-static void settings_title_margin(lv_event_t* event) {
-    const pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
-    const int32_t* margin = lv_event_get_param(event);
-    lv_event_set_ext_draw_size(event, *margin + ui_px(ui, 12));
-}
-
-static void settings_title_offset(void* object, int32_t offset) {
-    lv_obj_t* title = object;
-    pxsys_reference_lvgl_t* ui = lv_obj_get_user_data(title);
-    ui->settings_title_offset = offset;
-    lv_obj_set_send_draw_task_events(title, offset != 0);
-    lv_obj_invalidate(title);
-}
-
 static void settings_title_enter(pxsys_reference_lvgl_t* ui,
                                  reference_page_t previous_page) {
-    ui->settings_title_offset = 0;
     if (!ui->animations_enabled || ui->title == NULL || ui->locked ||
         previous_page == REFERENCE_PAGE_HOME || previous_page == ui->active_page)
         return;
 
-    const bool returning = ui->active_page == REFERENCE_PAGE_SETTINGS ||
+    const bool returning = ui->active_page == REFERENCE_PAGE_SETTINGS || previous_page == REFERENCE_PAGE_APP_DETAIL ||
         (previous_page == REFERENCE_PAGE_INPUT_METHOD_APPS &&
          ui->active_page == REFERENCE_PAGE_INPUT_METHOD);
     const bool rtl = lv_obj_get_style_base_dir(ui->title, LV_PART_MAIN) == LV_BASE_DIR_RTL;
     const int32_t distance = ui_px(ui, 12);
 
-    /* Invalidate only the title row, without updating its flex layout. The
-     * title owns the animation so deleting it also cancels the slide. */
-    lv_obj_set_user_data(ui->title, ui);
-    lv_obj_add_event_cb(ui->title, settings_title_draw, LV_EVENT_DRAW_TASK_ADDED, ui);
-    lv_obj_add_event_cb(ui->title, settings_title_margin, LV_EVENT_REFR_EXT_DRAW_SIZE, ui);
-    lv_obj_refresh_ext_draw_size(ui->title);
-    lv_anim_t animation;
-    lv_anim_init(&animation);
-    lv_anim_set_var(&animation, ui->title);
-    lv_anim_set_exec_cb(&animation, settings_title_offset);
-    lv_anim_set_values(&animation, returning != rtl ? -distance : distance, 0);
-    lv_anim_set_duration(&animation, 150);
-    lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
-    (void)lv_anim_start(&animation);
+    (void)pxa_lvgl_label_slide_in(&ui->settings_title_motion, ui->title,
+        returning != rtl ? -distance : distance, 150, lv_anim_path_ease_out);
 }
 #endif
 
@@ -1730,6 +1895,37 @@ static void navigation_back_indicator_reset(pxsys_reference_lvgl_t* ui) {
     lv_obj_delete(ui->navigation_back_indicator);
     ui->navigation_back_indicator = NULL;
     update_system_overlay(ui);
+}
+
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+static void navigation_back_retract_frame(void* context, const int32_t* values, size_t count) {
+    (void)count;
+    pxsys_reference_lvgl_t* ui = context;
+    if (pxa_lvgl_back_indicator_move(ui->navigation_back_indicator, values[0], false))
+        update_system_overlay(ui);
+}
+
+static void navigation_back_retract_done(void* context) {
+    navigation_back_indicator_reset(context);
+}
+#endif
+
+static void navigation_back_indicator_retract(pxsys_reference_lvgl_t* ui) {
+    if (ui->navigation_back_indicator == NULL) return;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    if (ui->animations_enabled) {
+        const pxa_lvgl_motion_track_t width = {ui->navigation_back_distance, 0};
+        const pxa_lvgl_motion_spec_t motion = {
+            .tracks = &width, .count = 1, .duration_ms = 150,
+            .easing = pxa_lvgl_motion_path_critical_damped,
+            .frame = navigation_back_retract_frame, .completed = navigation_back_retract_done,
+            .context = ui,
+        };
+        if (pxa_lvgl_motion_start(&ui->navigation_back_motion, ui->navigation_back_indicator, &motion))
+            return;
+    }
+#endif
+    navigation_back_indicator_reset(ui);
 }
 
 static int navigation_back_indicator_update(pxsys_reference_lvgl_t* ui,
@@ -1750,6 +1946,9 @@ static int navigation_back_indicator_update(pxsys_reference_lvgl_t* ui,
             round ? circle_radius : ui->display.corner_radii.top_left,
             round ? circle_radius : ui->display.corner_radii.bottom_left);
     }
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    ui->navigation_back_distance = distance;
+#endif
     if (pxa_lvgl_back_indicator_move(ui->navigation_back_indicator, distance, ready))
         update_system_overlay(ui);
     return ready;
@@ -1766,6 +1965,11 @@ static bool close_open_dropdown(lv_obj_t* parent) {
     return false;
 }
 
+static reference_page_t app_detail_parent(const pxsys_reference_lvgl_t* ui) {
+    return ui->content_owner == REFERENCE_PAGE_SETTINGS
+        ? REFERENCE_PAGE_INPUT_METHOD_APPS : REFERENCE_PAGE_APP_MANAGER;
+}
+
 static bool content_back(pxsys_reference_lvgl_t* ui) {
     if (!ui->content_active) return false;
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
@@ -1773,11 +1977,16 @@ static bool content_back(pxsys_reference_lvgl_t* ui) {
         page_dismiss_dialog(ui);
         return true;
     }
+    if (ui->active_page == REFERENCE_PAGE_APP_DETAIL) {
+        ui->active_page = app_detail_parent(ui);
+        rebuild_page(ui);
+        return true;
+    }
     if (ui->active_page == REFERENCE_PAGE_FILE_MANAGER) {
         if (ui->file_edit_mode != 0) {
             ui->file_edit_mode = 0;
             ui->file_edit_draft[0] = '\0';
-            rebuild(ui);
+            rebuild_page(ui);
             return true;
         }
         if (ui->file_path[0] != '\0') {
@@ -1785,7 +1994,7 @@ static bool content_back(pxsys_reference_lvgl_t* ui) {
             if (slash != NULL) *slash = '\0';
             else ui->file_path[0] = '\0';
             ui->file_entries_loaded = 0;
-            rebuild(ui);
+            rebuild_page(ui);
             return true;
         }
     }
@@ -1797,7 +2006,7 @@ static bool content_back(pxsys_reference_lvgl_t* ui) {
         } else {
             ui->active_page = REFERENCE_PAGE_SETTINGS;
         }
-        rebuild(ui);
+        rebuild_page(ui);
         return true;
     }
     if (ui->active_page == REFERENCE_PAGE_BLUETOOTH) {
@@ -1811,18 +2020,18 @@ static bool content_back(pxsys_reference_lvgl_t* ui) {
     if (ui->active_page == REFERENCE_PAGE_INPUT_METHOD) {
         if (close_open_dropdown(ui->content)) return true;
         ui->active_page=REFERENCE_PAGE_SETTINGS;
-        rebuild(ui); return true;
+        rebuild_page(ui); return true;
     }
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     if (ui->active_page == REFERENCE_PAGE_INPUT_METHOD_APPS) {
         if (ui->app_dialog || ui->confirm_dialog) page_close_dialogs(ui);
         else ui->active_page=REFERENCE_PAGE_INPUT_METHOD;
-        rebuild(ui); return true;
+        rebuild_page(ui); return true;
     }
 #endif
     if (ui->active_page == REFERENCE_PAGE_APPEARANCE || ui->active_page == REFERENCE_PAGE_LANGUAGE) {
         ui->active_page = REFERENCE_PAGE_SETTINGS;
-        rebuild(ui);
+        rebuild_page(ui);
         return true;
     }
     return false;
@@ -1846,8 +2055,8 @@ static void navigation_back(pxsys_reference_lvgl_t* ui) {
         close_task_switcher(ui);
         return;
     }
-    if (ui->notification_shade_open) {
-        close_notification_shade(ui);
+    if (notification_shade_visible(ui)) {
+        if (ui->notification_shade_open) close_notification_shade(ui);
         return;
     }
     if (content_back(ui)) return;
@@ -1923,6 +2132,7 @@ static void navigation_back_gesture_event(lv_event_t* event) {
     code = lv_event_get_code(event);
     lv_obj_t* catcher = lv_event_get_target(event);
     if (code == LV_EVENT_PRESSED) {
+        navigation_back_indicator_reset(ui);
         navigation_back_tap_clear(ui);
         ui->navigation_back_press_x = point.x;
         ui->navigation_back_press_y = point.y;
@@ -2011,15 +2221,20 @@ static void navigation_back_gesture_event(lv_event_t* event) {
     horizontal = point.x - ui->navigation_back_press_x;
     if (horizontal >= NAVIGATION_GESTURE_COMMIT_DISTANCE)
         ui->navigation_back_ready = 1;
-    navigation_back_indicator_reset(ui);
     if (!ui->navigation_back_ready) {
         const bool tap = ui->navigation_back_tap_armed &&
             lv_tick_elaps(ui->navigation_back_press_tick) <= NAVIGATION_BACK_TAP_MS;
         ui->navigation_back_tap_armed = 0;
-        if (tap) navigation_back_tap_replay(ui, catcher, indev, point);
-        else navigation_back_tap_clear(ui);
+        if (tap) {
+            navigation_back_indicator_reset(ui);
+            navigation_back_tap_replay(ui, catcher, indev, point);
+        } else {
+            navigation_back_tap_clear(ui);
+            navigation_back_indicator_retract(ui);
+        }
         return;
     }
+    navigation_back_indicator_reset(ui);
     navigation_back_tap_clear(ui);
     ui->navigation_back_ready = 0;
     navigation_back(ui);
@@ -2068,7 +2283,7 @@ static void theme_clicked(lv_event_t* event) {
         (pxsys_reference_lvgl_t*)lv_event_get_user_data(event);
     if (!ui_valid(ui)) return;
     ui->active_page = REFERENCE_PAGE_APPEARANCE;
-    rebuild(ui);
+    rebuild_page(ui);
 }
 
 static void launcher_clicked(lv_event_t* event) {
@@ -2567,7 +2782,7 @@ static void center_settings_symbol(lv_obj_t* label, const char* symbol,
 static lv_obj_t* make_button(pxsys_reference_lvgl_t* ui, lv_obj_t* parent,
                              const char* text, lv_event_cb_t clicked,
                              void* user_data) {
-    lv_obj_t* button = lv_button_create(parent);
+    lv_obj_t* button = pxa_lvgl_button_create(parent);
     lv_obj_set_style_radius(button, ui->theme.base_radius_px * 2u, 0);
     lv_obj_set_style_bg_color(button, color_token(ui, PXSYS_COLOR_SURFACE), 0);
     lv_obj_set_style_bg_color(button, color_token(ui, PXSYS_COLOR_BORDER),
@@ -2592,7 +2807,7 @@ static lv_obj_t* make_navigation_action(pxsys_reference_lvgl_t* ui,
                                         lv_event_cb_t clicked) {
     static const lv_point_precise_t back_points[] = {
         {10, 0}, {0, 7}, {10, 14}, {10, 0}};
-    lv_obj_t* button = lv_button_create(parent);
+    lv_obj_t* button = pxa_lvgl_button_create(parent);
     lv_obj_t* glyph;
     lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_color(button, bar_icon_color(ui, 1, PXSYS_COLOR_BORDER),
@@ -2761,30 +2976,11 @@ static void application_motion_set(pxsys_reference_lvgl_t* ui, int32_t scale,
     lv_obj_set_style_clip_corner(app, radius > 0, 0);
 }
 
-#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS && \
-    PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && \
-    LV_USE_SNAPSHOT
-static void object_y_set(void* object, int32_t value) {
-    lv_obj_set_y((lv_obj_t*)object, value);
-}
-
-static void object_x_set(void* object, int32_t value) {
-    lv_obj_set_x((lv_obj_t*)object, value);
-}
-
-static void image_scale_set(void* object, int32_t value) {
-    lv_image_set_scale((lv_obj_t*)object, value);
-}
-#endif
-
 static void application_scale_reset(pxsys_reference_lvgl_t* ui) {
-    lv_obj_t* app = application_root(ui);
-    if (app != NULL) {
-        lv_anim_delete(app, application_scale_set);
-        lv_anim_delete(app, application_x_set);
-        lv_anim_delete(app, application_y_set);
-        application_motion_set(ui, 256, 0, 0, 0);
-    }
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    pxa_lvgl_motion_detach(&ui->application_restore_motion);
+#endif
+    application_motion_set(ui, 256, 0, 0, 0);
     if (ui->application_motion_image != NULL)
         lv_obj_delete(ui->application_motion_image);
     ui->application_motion_capture_attempted = 0;
@@ -2792,8 +2988,19 @@ static void application_scale_reset(pxsys_reference_lvgl_t* ui) {
 }
 
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
-static void application_restore_completed(lv_anim_t* animation) {
-    pxsys_reference_lvgl_t* ui = lv_anim_get_user_data(animation);
+static void application_restore_frame(void* context, const int32_t* values, size_t count) {
+    (void)count;
+    pxsys_reference_lvgl_t* ui = context;
+    lv_obj_t* app = ui->application_restore_motion.owner;
+    if (lv_obj_get_style_transform_scale_x(app, LV_PART_MAIN) != values[0] ||
+        lv_obj_get_style_transform_scale_y(app, LV_PART_MAIN) != values[0])
+        application_scale_set(app, values[0]);
+    if (application_x_get(app) != values[1]) application_x_set(app, values[1]);
+    if (application_y_get(app) != values[2]) application_y_set(app, values[2]);
+}
+
+static void application_restore_completed(void* context) {
+    pxsys_reference_lvgl_t* ui = context;
     if (ui_valid(ui)) application_scale_reset(ui);
 }
 #endif
@@ -2809,27 +3016,21 @@ static void animate_application(pxsys_reference_lvgl_t* ui,
     if (app == NULL) return;
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
     if (ui->animations_enabled) {
-        lv_anim_t animation;
-        lv_anim_init(&animation);
-        lv_anim_set_var(&animation, app);
-        lv_anim_set_exec_cb(&animation, application_scale_set);
-        lv_anim_set_values(
-            &animation, lv_obj_get_style_transform_scale_x(app, 0),
-            target_scale);
-        lv_anim_set_duration(&animation, 180);
-        lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
-        lv_anim_set_user_data(&animation, ui);
-        lv_anim_set_completed_cb(&animation, application_restore_completed);
-        lv_anim_start(&animation);
-        lv_anim_set_exec_cb(&animation, application_x_set);
-        lv_anim_set_values(&animation, application_x_get(app), target_x);
-        lv_anim_set_completed_cb(&animation, NULL);
-        lv_anim_start(&animation);
-        lv_anim_set_exec_cb(&animation, application_y_set);
-        lv_anim_set_values(&animation, application_y_get(app), target_y);
-        lv_anim_set_completed_cb(&animation, NULL);
-        lv_anim_start(&animation);
-        return;
+        pxa_lvgl_motion_t* motion = &ui->application_restore_motion;
+        const int32_t targets[] = {target_scale, target_x, target_y};
+        if (motion->owner == app && pxa_lvgl_motion_is_running(motion) &&
+            pxa_lvgl_motion_retarget(motion, targets, 3, 180, NULL)) return;
+        const pxa_lvgl_motion_track_t tracks[] = {
+            {lv_obj_get_style_transform_scale_x(app, LV_PART_MAIN), target_scale},
+            {application_x_get(app), target_x},
+            {application_y_get(app), target_y},
+        };
+        const pxa_lvgl_motion_spec_t transition = {
+            .tracks = tracks, .count = 3, .duration_ms = 180,
+            .frame = application_restore_frame, .completed = application_restore_completed,
+            .context = ui,
+        };
+        if (pxa_lvgl_motion_start(motion, app, &transition)) return;
     }
 #else
     (void)target_scale;
@@ -3221,6 +3422,9 @@ static void queue_task_preview(pxsys_reference_lvgl_t* ui,
 }
 
 static void clear_task_transition(pxsys_reference_lvgl_t* ui) {
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    pxa_lvgl_motion_detach(&ui->task_transition_motion);
+#endif
     if (ui->task_transition_preview != NULL)
         ui->task_transition_preview->transition_pending = 0;
     lv_obj_t* image = ui->task_transition_image;
@@ -3233,9 +3437,16 @@ static void clear_task_transition(pxsys_reference_lvgl_t* ui) {
 }
 
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
-static void task_transition_completed(lv_anim_t* animation) {
-    pxsys_reference_lvgl_t* ui =
-        (pxsys_reference_lvgl_t*)lv_anim_get_user_data(animation);
+static void task_transition_frame(void* context, const int32_t* values, size_t count) {
+    (void)count;
+    pxsys_reference_lvgl_t* ui = context;
+    lv_obj_t* image = ui->task_transition_motion.owner;
+    lv_obj_set_pos(image, values[0], values[1]);
+    if (lv_image_get_scale(image) != values[2]) lv_image_set_scale(image, values[2]);
+}
+
+static void task_transition_completed(void* context) {
+    pxsys_reference_lvgl_t* ui = context;
     if (!ui_valid(ui)) return;
     clear_task_transition(ui);
 }
@@ -3253,7 +3464,6 @@ static int start_task_transition(pxsys_reference_lvgl_t* ui) {
     }
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
     if (ui->animations_enabled) {
-        lv_anim_t animation;
         lv_obj_update_layout(ui->task_switcher);
         lv_obj_get_coords(target, &target_area);
         lv_obj_get_transformed_area(target, &target_area,
@@ -3261,32 +3471,28 @@ static int start_task_transition(pxsys_reference_lvgl_t* ui) {
         target_scale = lv_area_get_width(&target_area) * LV_SCALE_NONE /
                        (int32_t)preview->image->header.w;
         image = lv_image_create(ui->task_switcher);
+        if (image == NULL) {
+            clear_task_transition(ui);
+            return 0;
+        }
         lv_image_set_src(image, preview->image);
         lv_image_set_pivot(image, 0, 0);
-        lv_obj_set_pos(image, preview->capture_bounds.x,
-                       preview->capture_bounds.y);
         lv_obj_move_foreground(image);
         ui->task_transition_image = image;
 
-        lv_anim_init(&animation);
-        lv_anim_set_var(&animation, image);
-        lv_anim_set_duration(&animation, 180);
-        lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
-        lv_anim_set_exec_cb(&animation, object_x_set);
-        lv_anim_set_values(&animation, preview->capture_bounds.x,
-                           target_area.x1);
-        lv_anim_start(&animation);
-        lv_anim_set_exec_cb(&animation, image_scale_set);
-        const uint32_t start_scale = preview->capture_bounds.width * 256u / preview->image->header.w;
-        lv_anim_set_values(&animation, start_scale, target_scale);
-        lv_anim_start(&animation);
-        lv_anim_set_exec_cb(&animation, object_y_set);
-        lv_anim_set_values(&animation, preview->capture_bounds.y,
-                           target_area.y1);
-        lv_anim_set_user_data(&animation, ui);
-        lv_anim_set_completed_cb(&animation, task_transition_completed);
-        lv_anim_start(&animation);
-        return 1;
+        const int32_t start_scale = preview->capture_bounds.width * 256u / preview->image->header.w;
+        const pxa_lvgl_motion_track_t tracks[] = {
+            {preview->capture_bounds.x, target_area.x1},
+            {preview->capture_bounds.y, target_area.y1},
+            {start_scale, target_scale},
+        };
+        const pxa_lvgl_motion_spec_t transition = {
+            .tracks = tracks, .count = 3, .duration_ms = 180,
+            .frame = task_transition_frame, .completed = task_transition_completed,
+            .context = ui,
+        };
+        if (pxa_lvgl_motion_start(&ui->task_transition_motion, image, &transition))
+            return pxa_lvgl_motion_is_running(&ui->task_transition_motion);
     }
 #else
     (void)target_area;
@@ -3737,7 +3943,7 @@ static lv_obj_t* make_recent_card(pxsys_reference_lvgl_t* ui,
                                   lv_obj_t* parent, recent_item_t* item,
                                   int32_t card_width, int32_t card_height,
                                   uint32_t padding) {
-    lv_obj_t* card = lv_button_create(parent);
+    lv_obj_t* card = pxa_lvgl_button_create(parent);
     lv_obj_t* preview_area;
     lv_obj_t* image;
     lv_obj_t* label;
@@ -4121,8 +4327,8 @@ static void launcher_fill_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* marker,
     const bool files = item->system_app && strcmp(item->app_id, "system.file-manager") == 0;
     if (!settings && !files) {
         pxa_lvgl_default_app_icon_create(marker, size,
-            color_token(ui, PXSYS_COLOR_TERTIARY_CONTAINER),
-            color_token(ui, PXSYS_COLOR_ON_TERTIARY_CONTAINER));
+            color_token(ui, PXSYS_COLOR_PRIMARY_CONTAINER),
+            color_token(ui, PXSYS_COLOR_PRIMARY));
         return;
     }
     lv_obj_t* icon = lv_obj_create(marker);
@@ -4155,7 +4361,7 @@ static void launcher_fill_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* marker,
 }
 
 static void launcher_add_remove_button(pxsys_reference_lvgl_t* ui, launcher_item_t* item) {
-    lv_obj_t* remove_button = lv_button_create(item->tile);
+    lv_obj_t* remove_button = pxa_lvgl_button_create(item->tile);
     const int32_t hit_size = ui->display.width < 360 ? 40 :
         pxsys_reference_display_scale_px(&ui->display, 40);
     const int32_t disc_size = ui->display.width < 360 ? 32 :
@@ -4267,6 +4473,36 @@ static bool launcher_prepare_edit(pxsys_reference_lvgl_t* ui) {
     return true;
 }
 
+#if LV_USE_SNAPSHOT
+static void release_icon_raster(void* data) {
+    lv_image_cache_drop(data);
+    lv_draw_buf_destroy(data);
+}
+
+static void launcher_discard_thumbnails(pxsys_reference_lvgl_t* ui) {
+    for (size_t i = 0; i < ui->launcher_thumbnail_count; ++i)
+        release_icon_raster(ui->launcher_thumbnails[i].raster);
+    ui->launcher_thumbnail_count = 0;
+    ui->launcher_catalog_generation = 0;
+}
+
+static void launcher_restore_thumbnail(pxsys_reference_lvgl_t* ui, launcher_item_t* item, uint32_t size) {
+    const size_t index = (size_t)(item - ui->launcher_items);
+    for (size_t i = 0; i < ui->launcher_thumbnail_count; ++i) {
+        if (ui->launcher_thumbnails[i].catalog_index != index) continue;
+        lv_draw_buf_t* raster = ui->launcher_thumbnails[i].raster;
+        ui->launcher_thumbnails[i] = ui->launcher_thumbnails[--ui->launcher_thumbnail_count];
+        if (raster->header.w != size || raster->header.h != size) {
+            release_icon_raster(raster);
+            return;
+        }
+        item->icon = (pxsys_reference_lvgl_app_icon_t){raster, release_icon_raster, raster};
+        item->icon_attempted = 1;
+        return;
+    }
+}
+#endif
+
 static void launcher_decorate_tile(pxsys_reference_lvgl_t* ui, launcher_item_t* item,
                                     const char* name) {
     lv_obj_t* tile = item->tile;
@@ -4278,6 +4514,9 @@ static void launcher_decorate_tile(pxsys_reference_lvgl_t* ui, launcher_item_t* 
     item->icon_marker = marker;
     style_plain(marker);
     lv_obj_set_size(marker, icon_size, icon_size);
+#if LV_USE_SNAPSHOT
+    if (ui->launcher_thumbnail_count) launcher_restore_thumbnail(ui, item, (uint32_t)icon_size);
+#endif
     launcher_fill_icon(ui, marker, item, icon_size);
     const lv_font_t* font = typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION);
     label = make_label(tile, name, font,
@@ -4296,7 +4535,7 @@ static void launcher_decorate_tile(pxsys_reference_lvgl_t* ui, launcher_item_t* 
 static lv_obj_t* make_launcher_tile(pxsys_reference_lvgl_t* ui,
                                     const char* name,
                                     launcher_item_t* item) {
-    lv_obj_t* tile = lv_button_create(ui->content);
+    lv_obj_t* tile = pxa_lvgl_button_create(ui->content);
     if (tile == NULL) return NULL;
     if (!ui->launcher_styles_ready) {
         lv_style_init(&ui->launcher_tile_style);
@@ -4362,6 +4601,31 @@ static launcher_item_t* launcher_item_at(const pxsys_reference_lvgl_t* ui, size_
         ? lv_obj_get_user_data(lv_obj_get_child(ui->content, (int32_t)slot))
         : ui->launcher_slots[slot];
 }
+
+#if LV_USE_SNAPSHOT
+static void launcher_keep_visible_thumbnails(pxsys_reference_lvgl_t* ui) {
+    if (!ui->launcher_count || !ui->launcher_thumbnail_bytes) return;
+    const uint64_t generation = ui->launcher_catalog_generation;
+    launcher_discard_thumbnails(ui);
+    if (generation != pxsys_app_registry_generation(pxsys_standard_system_apps(ui->system))) return;
+    ui->launcher_catalog_generation = generation;
+    const size_t first = (size_t)ui->launcher_page * LAUNCHER_PER_PAGE;
+    const size_t end = LV_MIN(ui->launcher_count, first + LAUNCHER_PER_PAGE);
+    size_t remaining = ui->launcher_thumbnail_bytes;
+    for (size_t slot = first; slot < end; ++slot) {
+        launcher_item_t* item = launcher_item_at(ui, slot);
+        if (!item || item->icon.release != release_icon_raster) continue;
+        lv_draw_buf_t* raster = item->icon.release_context;
+        const size_t bytes = sizeof(*raster) + raster->data_size;
+        if (bytes > remaining) continue;
+        remaining -= bytes;
+        const size_t i = ui->launcher_thumbnail_count++;
+        ui->launcher_thumbnails[i].catalog_index = (size_t)(item - ui->launcher_items);
+        ui->launcher_thumbnails[i].raster = raster;
+        item->icon = (pxsys_reference_lvgl_app_icon_t){0};
+    }
+}
+#endif
 
 static bool launcher_materialize_all(pxsys_reference_lvgl_t* ui) {
     if (ui->launcher_keep_tiles) return true;
@@ -4442,7 +4706,7 @@ static void launcher_update_window(pxsys_reference_lvgl_t* ui) {
 }
 
 #if LV_USE_SNAPSHOT
-static void rasterize_downscaled_icon(lv_obj_t* image, pxsys_reference_lvgl_app_icon_t* icon);
+static void rasterize_icon(lv_obj_t* image, pxsys_reference_lvgl_app_icon_t* icon, lv_obj_t* marker);
 #endif
 
 static size_t launcher_load_icons(pxsys_reference_lvgl_t* ui, size_t page,
@@ -4469,29 +4733,26 @@ static size_t launcher_load_icons(pxsys_reference_lvgl_t* ui, size_t page,
 #if LV_USE_SNAPSHOT
         /* Replace a downscaled source before it reaches the next scroll
          * frame, while only one icon's source and thumbnail coexist. */
-        rasterize_downscaled_icon(lv_obj_get_child(marker, 0), &item->icon);
+        rasterize_icon(lv_obj_get_child(marker, 0), &item->icon, ui->launcher_thumbnail_bytes ? marker : NULL);
 #endif
     }
     return remaining;
 }
 
 #if LV_USE_SNAPSHOT
-static void release_icon_raster(void* data) {
-    lv_image_cache_drop(data);
-    lv_draw_buf_destroy(data);
-}
-
-static void rasterize_downscaled_icon(lv_obj_t* image, pxsys_reference_lvgl_app_icon_t* icon) {
+static void rasterize_icon(lv_obj_t* image, pxsys_reference_lvgl_app_icon_t* icon, lv_obj_t* marker) {
     if (image == NULL || !lv_obj_has_class(image, &lv_image_class)) return;
     lv_obj_update_layout(image);
     const int32_t width = lv_obj_get_width(image);
     const int32_t height = lv_obj_get_height(image);
     if (width <= 0 || height <= 0 || width > 128 || height > 128 ||
-        lv_image_get_scale(image) >= LV_SCALE_NONE)
+        (marker == NULL && lv_image_get_scale(image) >= LV_SCALE_NONE))
         return;
     /* Icons use CONTAIN and an alpha background. Rasterize at their desktop
      * size once so paging can blend native pixels without resampling a PNG. */
-    lv_draw_buf_t* raster = lv_snapshot_take(image, LV_COLOR_FORMAT_ARGB8888);
+    /* The marker clips an upscaled image to the actual tile size. Taking a
+     * snapshot of that image alone can include a much larger transform margin. */
+    lv_draw_buf_t* raster = lv_snapshot_take(marker ? marker : image, LV_COLOR_FORMAT_ARGB8888);
     if (raster == NULL) return;
     if (raster->header.w != (uint32_t)width || raster->header.h != (uint32_t)height) {
         lv_draw_buf_destroy(raster);
@@ -4514,8 +4775,15 @@ static void launcher_icons_idle(lv_timer_t* timer) {
         lv_obj_is_scrolling(ui->content)) return;
     /* Bring the visible page to its final appearance before prefetching
      * off-screen objects or opening any of their icon files. */
-    if (ui->resolve_app_icon != NULL && launcher_load_icons(ui, ui->launcher_page, 0, 1) == 0)
+    if (ui->resolve_app_icon != NULL && launcher_load_icons(ui, ui->launcher_page, 0, 1) == 0) {
+#if LV_USE_SNAPSHOT
+        if (ui->launcher_thumbnail_bytes) lv_timer_set_period(timer, 16);
+#endif
         return;
+    }
+#if LV_USE_SNAPSHOT
+    if (ui->launcher_thumbnail_bytes) lv_timer_set_period(timer, 32);
+#endif
     launcher_update_window(ui);
     if (ui->resolve_app_icon == NULL) {
         lv_timer_pause(timer);
@@ -4680,7 +4948,7 @@ static void make_performance_setting(
     lv_obj_t* section, pxsys_reference_performance_option_t option,
     const char* title, const char* subtitle, performance_control_t* control) {
     lv_obj_t* row = make_settings_row(ui, layout, section, LV_SYMBOL_SETTINGS,
-                                      PXSYS_COLOR_WARNING, title, subtitle,
+                                      PXSYS_COLOR_SECONDARY, title, subtitle,
                                       NULL, NULL);
     lv_obj_t* toggle = lv_switch_create(row);
     lv_obj_set_size(toggle, ui_px(ui, 42), ui_px(ui, 24));
@@ -4732,29 +5000,38 @@ static void page_content_init(pxsys_reference_lvgl_t* ui,
     lv_obj_add_event_cb(ui->content, page_scroll_begin, LV_EVENT_SCROLL_BEGIN, NULL);
 }
 
-static lv_obj_t* make_settings_header_button(pxsys_reference_lvgl_t* ui,
+static pxa_lvgl_page_header_style_t reference_page_header_style(
+    const pxsys_reference_lvgl_t* ui, const lv_font_t* title_font) {
+    return (pxa_lvgl_page_header_style_t){
+        .foreground = color_token(ui, PXSYS_COLOR_TEXT_PRIMARY),
+        .action_background = color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH),
+        .action_pressed_background = color_token(ui, PXSYS_COLOR_PRIMARY_CONTAINER),
+        .title_font = title_font,
+        .action_size = ui_px(ui, 38),
+        .gap = ui_px(ui, 10),
+    };
+}
+
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+static lv_obj_t* make_settings_header_action(pxsys_reference_lvgl_t* ui,
         lv_obj_t* parent, const char* symbol, uint32_t codepoint,
         lv_event_cb_t clicked) {
-    lv_obj_t* button = lv_button_create(parent);
-    lv_obj_set_size(button, ui_px(ui, 38), ui_px(ui, 38));
-    lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(button, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH), 0);
-    lv_obj_set_style_bg_color(button, color_token(ui, PXSYS_COLOR_PRIMARY_CONTAINER),
-                             LV_STATE_PRESSED);
-    lv_obj_set_style_border_width(button, 0, 0);
-    lv_obj_set_style_shadow_width(button, 0, 0);
-    lv_obj_set_style_pad_all(button, 0, 0);
-    const lv_color_t foreground = color_token(ui, PXSYS_COLOR_TEXT_PRIMARY);
-    if (codepoint == 0xF053) {
-        lv_obj_set_style_text_color(button, foreground, 0);
-        lv_obj_add_event_cb(button, pxa_lvgl_page_header_draw_back, LV_EVENT_DRAW_MAIN, NULL);
-    } else {
-        lv_obj_t* label = make_label(button, symbol, typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
-                                    foreground);
-        center_symbol(label, codepoint);
-    }
-    lv_obj_add_event_cb(button, clicked, LV_EVENT_CLICKED, ui);
+    const pxa_lvgl_page_header_style_t style = reference_page_header_style(ui, NULL);
+    lv_obj_t* button = pxa_lvgl_page_header_action_create(parent, &style, clicked, ui);
+    lv_obj_t* label = make_label(button, symbol, typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
+                                style.foreground);
+    center_symbol(label, codepoint);
     return button;
+}
+#endif
+
+enum { SETTINGS_CARD_INSET = 3, SETTINGS_ROW_INSET = 10 };
+
+static void make_settings_heading(pxsys_reference_lvgl_t* ui, lv_obj_t* parent, const char* title) {
+    lv_obj_t* label = make_label(parent, title, typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
+                                 color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
+    lv_obj_set_width(label, LV_PCT(100));
+    lv_obj_set_style_pad_left(label, ui_px(ui, SETTINGS_CARD_INSET) + ui_px(ui, SETTINGS_ROW_INSET), 0);
 }
 
 static lv_obj_t* make_settings_section(pxsys_reference_lvgl_t* ui,
@@ -4766,11 +5043,7 @@ static lv_obj_t* make_settings_section(pxsys_reference_lvgl_t* ui,
         lv_obj_set_height(group, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(group, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_style_pad_row(group, ui_px(ui, 5), 0);
-        lv_obj_t* label = make_label(
-            group, title, typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
-            color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
-        lv_obj_set_width(label, LV_PCT(100));
-        lv_obj_set_style_pad_left(label, ui_px(ui, 9), 0);
+        make_settings_heading(ui, group, title);
         parent = group;
     }
     lv_obj_t* section = lv_obj_create(parent);
@@ -4780,7 +5053,7 @@ static lv_obj_t* make_settings_section(pxsys_reference_lvgl_t* ui,
     lv_obj_set_style_bg_color(section, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_LOW), 0);
     lv_obj_set_style_bg_opa(section, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(section, ui_px(ui, 8), 0);
-    lv_obj_set_style_pad_all(section, ui_px(ui, 3), 0);
+    lv_obj_set_style_pad_all(section, ui_px(ui, SETTINGS_CARD_INSET), 0);
     /* Rows stay inside the section bounds, so clipping every child through a
      * rounded mask only adds software blending work while the list scrolls. */
     lv_obj_set_style_clip_corner(section, false, 0);
@@ -4809,12 +5082,171 @@ static void make_cellular_glyph(lv_obj_t* parent, int32_t x, int32_t y,
     }
 }
 
-static void draw_file_row_icon(lv_event_t* event) {
-    lv_obj_t* icon = lv_event_get_current_target(event);
-    lv_area_t box;
-    lv_obj_get_coords(icon, &box);
-    pxa_lvgl_draw_file_icon(lv_event_get_layer(event), &box,
-                            lv_event_get_user_data(event) != NULL, lv_obj_get_style_text_color(icon, 0));
+static lv_color_t settings_divider_color(const pxsys_reference_lvgl_t* ui) {
+    const lv_color_t outline = color_token(ui, PXSYS_COLOR_OUTLINE_VARIANT);
+    return ui->theme.contrast == PXSYS_CONTRAST_HIGH ? outline :
+        lv_color_mix(outline, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_LOW), LV_OPA_60);
+}
+
+static void apply_settings_row_styles(pxsys_reference_lvgl_t* ui, lv_obj_t* row) {
+    if (!ui->settings_row_styles_initialized) {
+        const int32_t padding = ui_px(ui, SETTINGS_ROW_INSET);
+        lv_style_t* normal = &ui->settings_row_style;
+        lv_style_init(normal);
+        lv_style_set_width(normal, LV_PCT(100));
+        lv_style_set_pad_hor(normal, padding);
+        lv_style_set_pad_ver(normal, 0);
+        lv_style_set_pad_column(normal, padding);
+        lv_style_set_layout(normal, LV_LAYOUT_FLEX);
+        lv_style_set_flex_flow(normal, LV_FLEX_FLOW_ROW);
+        lv_style_set_flex_main_place(normal, LV_FLEX_ALIGN_START);
+        lv_style_set_flex_cross_place(normal, LV_FLEX_ALIGN_CENTER);
+        lv_style_set_flex_track_place(normal, LV_FLEX_ALIGN_CENTER);
+        /* Straight separators avoid rounded-border blending during scroll. */
+        lv_style_set_radius(normal, 0);
+        lv_style_set_bg_opa(normal, LV_OPA_TRANSP);
+        lv_style_set_border_width(normal, 1);
+        lv_style_set_border_side(normal, LV_BORDER_SIDE_TOP);
+        lv_style_set_border_color(normal, settings_divider_color(ui));
+
+        lv_style_t* pressed = &ui->settings_row_pressed_style;
+        lv_style_init(pressed);
+        lv_style_set_radius(pressed, ui_px(ui, 8));
+        lv_style_set_bg_color(pressed, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH));
+        lv_style_set_bg_opa(pressed, LV_OPA_COVER);
+        lv_style_set_border_width(pressed, 0);
+        ui->settings_row_styles_initialized = true;
+    }
+    lv_obj_add_style(row, &ui->settings_row_style, LV_PART_MAIN);
+    lv_obj_add_style(row, &ui->settings_row_pressed_style, LV_STATE_PRESSED);
+    if (lv_obj_get_child_count(lv_obj_get_parent(row)) == 1)
+        lv_obj_set_style_border_side(row, LV_BORDER_SIDE_NONE, LV_PART_MAIN);
+    pxsys_lvgl_remove_flags(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+}
+
+static void release_settings_row_styles(pxsys_reference_lvgl_t* ui) {
+    if (!ui->settings_row_styles_initialized) return;
+    /* Rows borrow these styles until the old view has been deleted. */
+    lv_style_reset(&ui->settings_row_style);
+    lv_style_reset(&ui->settings_row_pressed_style);
+    ui->settings_row_styles_initialized = false;
+}
+
+static settings_row_metrics_t settings_row_metrics(
+    const pxsys_reference_lvgl_t* ui, const pxsys_reference_layout_t* layout,
+    bool has_subtitle) {
+    settings_row_metrics_t metrics;
+    metrics.title_font = typography_font(ui, PXSYS_TYPOGRAPHY_BODY);
+    metrics.subtitle_font = typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION);
+    metrics.title_height = (metrics.title_font ? metrics.title_font : LV_FONT_DEFAULT)->line_height;
+    metrics.subtitle_height = (metrics.subtitle_font ? metrics.subtitle_font : LV_FONT_DEFAULT)->line_height;
+    metrics.subtitle_top = metrics.title_height + ui_px(ui, 3);
+    metrics.text_height = has_subtitle ? metrics.subtitle_top + metrics.subtitle_height
+                                       : metrics.title_height;
+    const bool compact = layout->size_class == PXSYS_UI_SIZE_COMPACT;
+    metrics.height = LV_MAX(ui_px(ui, compact ? 46 : 50), metrics.text_height + ui_px(ui, 12));
+    metrics.icon_size = ui_px(ui, compact ? 28 : 30);
+    return metrics;
+}
+
+static pxsys_color_token_t settings_badge_ink(pxsys_color_token_t role) {
+    switch (role) {
+        case PXSYS_COLOR_PRIMARY: return PXSYS_COLOR_ON_PRIMARY;
+        case PXSYS_COLOR_SECONDARY: return PXSYS_COLOR_ON_SECONDARY;
+        case PXSYS_COLOR_TERTIARY: return PXSYS_COLOR_ON_TERTIARY;
+        default: return role;
+    }
+}
+
+static lv_obj_t* build_settings_row_contents(pxsys_reference_lvgl_t* ui, lv_obj_t* row,
+                                             const settings_row_metrics_t* metrics,
+                                             const char* symbol, lv_event_cb_t draw_icon,
+                                             pxsys_color_token_t icon_color,
+                                             const char* title, const char* subtitle,
+                                             bool wrap_subtitle) {
+    lv_obj_t* icon_background = NULL;
+    const int32_t icon_size = metrics->icon_size;
+    const bool badge = ui->active_page != REFERENCE_PAGE_FILE_MANAGER &&
+                       ui->active_page != REFERENCE_PAGE_APP_MANAGER &&
+                       ui->active_page != REFERENCE_PAGE_INPUT_METHOD_APPS;
+    const pxsys_color_token_t ink_role = badge && ui->theme.effective_scheme == PXSYS_COLOR_SCHEME_LIGHT
+        ? settings_badge_ink(icon_color) : icon_color;
+    const lv_color_t ink = color_token(ui, ink_role);
+    if (symbol != NULL) {
+        const lv_font_t* font = metrics->title_font ? metrics->title_font : LV_FONT_DEFAULT;
+        icon_background = make_label(row, symbol, font, ink);
+        if (*symbol) center_settings_symbol(icon_background, symbol, icon_size);
+    } else if (draw_icon != NULL || ui->active_page != REFERENCE_PAGE_DEVICE_INFO) {
+        icon_background = lv_obj_create(row);
+        style_plain(icon_background);
+        if (draw_icon != NULL) {
+            lv_obj_set_style_text_color(icon_background, ink, 0);
+            lv_obj_add_event_cb(icon_background, draw_icon, LV_EVENT_DRAW_MAIN_END, NULL);
+        } else {
+            make_cellular_glyph(icon_background, (icon_size - 15) / 2,
+                                (icon_size - 14) / 2, ink);
+        }
+    }
+    if (icon_background != NULL) {
+        lv_obj_set_size(icon_background, icon_size, icon_size);
+        lv_obj_set_style_min_width(icon_background, icon_size, 0);
+        if (badge) {
+            const lv_color_t tone = color_token(ui, icon_color);
+            const lv_color_t surface = color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_LOW);
+            const lv_opa_t strength = ink_role == icon_color ? LV_OPA_20 :
+                ui->theme.contrast == PXSYS_CONTRAST_HIGH ? LV_OPA_COVER : LV_OPA_90;
+            lv_obj_set_style_radius(icon_background, ui_px(ui, 8), 0);
+            const lv_color_t background = icon_color == PXSYS_COLOR_TEXT_SECONDARY
+                ? color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER) : lv_color_mix(tone, surface, strength);
+            lv_obj_set_style_bg_color(icon_background, background, 0);
+            lv_obj_set_style_bg_opa(icon_background, LV_OPA_COVER, 0);
+        }
+    }
+    lv_obj_t* text = lv_obj_create(row);
+    style_plain(text);
+    lv_obj_set_width(text, 0);
+    lv_obj_set_height(text, wrap_subtitle ? LV_SIZE_CONTENT : metrics->text_height);
+    lv_obj_set_flex_grow(text, 1);
+    lv_obj_t* label = make_label(text, title, metrics->title_font,
+                                 color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
+    lv_obj_set_size(label, LV_PCT(100), metrics->title_height);
+    if (subtitle != NULL) {
+        label = make_label(text, subtitle, metrics->subtitle_font,
+                           color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
+        lv_obj_set_size(label, LV_PCT(100), metrics->subtitle_height);
+        lv_obj_set_y(label, metrics->subtitle_top);
+        if (wrap_subtitle) {
+            lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_WRAP);
+            lv_obj_set_height(label, LV_SIZE_CONTENT);
+        }
+        return label;
+    }
+    return NULL;
+}
+
+static lv_obj_t* make_settings_row_with_detail(
+    pxsys_reference_lvgl_t* ui, const pxsys_reference_layout_t* layout,
+    lv_obj_t* section, const char* symbol, lv_event_cb_t draw_icon, pxsys_color_token_t icon_color,
+    const char* title, const char* subtitle, lv_event_cb_t clicked,
+    void* user_data, lv_obj_t** detail) {
+    const settings_row_metrics_t metrics = settings_row_metrics(ui, layout, subtitle != NULL);
+    const bool wrap_subtitle = ui->active_page == REFERENCE_PAGE_DEVICE_INFO && subtitle != NULL;
+    lv_obj_t* row = lv_obj_create(section);
+    navigation_tag_focus(row, title);
+    apply_settings_row_styles(ui, row);
+    lv_obj_set_height(row, wrap_subtitle ? LV_SIZE_CONTENT : metrics.height);
+    if (wrap_subtitle) {
+        lv_obj_set_style_min_height(row, metrics.height, 0);
+        lv_obj_set_style_pad_ver(row, ui_px(ui, 6), 0);
+    }
+    if (clicked != NULL) {
+        pxsys_lvgl_add_flags(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(row, clicked, LV_EVENT_CLICKED, user_data);
+    }
+    lv_obj_t* label = build_settings_row_contents(
+        ui, row, &metrics, symbol, draw_icon, icon_color, title, subtitle, wrap_subtitle);
+    if (detail != NULL) *detail = label;
+    return row;
 }
 
 static lv_obj_t* make_settings_row(pxsys_reference_lvgl_t* ui,
@@ -4823,109 +5255,8 @@ static lv_obj_t* make_settings_row(pxsys_reference_lvgl_t* ui,
                                    pxsys_color_token_t icon_color,
                                    const char* title, const char* subtitle,
                                    lv_event_cb_t clicked, void* user_data) {
-    const lv_font_t* title_font =
-        typography_font(ui, PXSYS_TYPOGRAPHY_BODY);
-    const lv_font_t* subtitle_font =
-        typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION);
-    int32_t title_height = (title_font ? title_font : LV_FONT_DEFAULT)->line_height;
-    int32_t subtitle_height =
-        (subtitle_font ? subtitle_font : LV_FONT_DEFAULT)->line_height;
-    const int32_t text_gap = ui_px(ui, 3);
-    int32_t text_height =
-        subtitle == NULL ? title_height : title_height + text_gap + subtitle_height;
-    int32_t minimum_height = pxsys_reference_display_scale_px(
-        &ui->display, layout->size_class == PXSYS_UI_SIZE_COMPACT ? 46 : 50);
-    int32_t height = LV_MAX(minimum_height, text_height + ui_px(ui, 12));
-    const bool wrap_subtitle =
-        ui->active_page == REFERENCE_PAGE_DEVICE_INFO && subtitle != NULL;
-    int32_t icon_size = pxsys_reference_display_scale_px(
-        &ui->display, layout->size_class == PXSYS_UI_SIZE_COMPACT ? 28 : 30);
-    lv_obj_t* row = lv_obj_create(section);
-    navigation_tag_focus(row, title);
-    lv_obj_t* icon_background = NULL;
-    lv_obj_t* text;
-    lv_obj_t* label;
-    style_plain(row);
-    lv_obj_set_width(row, LV_PCT(100));
-    lv_obj_set_height(row, height);
-    if (wrap_subtitle) {
-        lv_obj_set_height(row, LV_SIZE_CONTENT);
-        lv_obj_set_style_min_height(row, height, 0);
-        lv_obj_set_style_pad_ver(row, ui_px(ui, 6), 0);
-    }
-    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_color(row, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH),
-                              LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
-    /* A straight separator avoids rounded-border blending on every
-     * visible row while scrolling. Only the pressed fill needs a radius. */
-    lv_obj_set_style_radius(row, ui_px(ui, 8), LV_STATE_PRESSED);
-    lv_obj_set_style_border_width(row, 0, LV_STATE_PRESSED);
-    lv_obj_set_style_border_width(row, 1, 0);
-    lv_obj_set_style_border_side(
-        row, lv_obj_get_child_count(section) > 1 ? LV_BORDER_SIDE_TOP
-                                                 : LV_BORDER_SIDE_NONE,
-        0);
-    lv_obj_set_style_border_color(row, color_token(ui, PXSYS_COLOR_OUTLINE_VARIANT), 0);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_hor(row, ui_px(ui, 10), 0);
-    lv_obj_set_style_pad_column(row, ui_px(ui, 10), 0);
-    if (clicked != NULL) {
-        pxsys_lvgl_add_flags(row, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(row, clicked, LV_EVENT_CLICKED, user_data);
-    }
-    if (ui->active_page == REFERENCE_PAGE_FILE_MANAGER && symbol &&
-        (!strcmp(symbol, LV_SYMBOL_DIRECTORY) || !strcmp(symbol, LV_SYMBOL_FILE))) {
-        icon_background = lv_obj_create(row);
-        style_plain(icon_background);
-        pxsys_lvgl_remove_flags(icon_background, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_style_text_color(icon_background, color_token(ui, icon_color), 0);
-        lv_obj_add_event_cb(icon_background, draw_file_row_icon, LV_EVENT_DRAW_MAIN,
-                            !strcmp(symbol, LV_SYMBOL_DIRECTORY) ? ui : NULL);
-    } else if (symbol != NULL) {
-        const lv_font_t* font = title_font ? title_font : LV_FONT_DEFAULT;
-        icon_background = make_label(row, symbol, font, color_token(ui, icon_color));
-        if (*symbol) center_settings_symbol(icon_background, symbol, icon_size);
-    } else if (ui->active_page != REFERENCE_PAGE_DEVICE_INFO) {
-        icon_background = lv_obj_create(row);
-        style_plain(icon_background);
-        make_cellular_glyph(icon_background, (icon_size - 15) / 2,
-                            (icon_size - 14) / 2, color_token(ui, icon_color));
-    }
-    if (icon_background != NULL) {
-        lv_obj_set_size(icon_background, icon_size, icon_size);
-        lv_obj_set_style_min_width(icon_background, icon_size, 0);
-        if (ui->active_page != REFERENCE_PAGE_FILE_MANAGER &&
-            ui->active_page != REFERENCE_PAGE_APP_MANAGER &&
-            ui->active_page != REFERENCE_PAGE_INPUT_METHOD_APPS) {
-            lv_obj_set_style_radius(icon_background, ui_px(ui, 8), 0);
-            lv_obj_set_style_bg_color(icon_background,
-                lv_color_mix(color_token(ui, icon_color),
-                             color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_LOW), LV_OPA_20), 0);
-            lv_obj_set_style_bg_opa(icon_background, LV_OPA_COVER, 0);
-        }
-    }
-    text = lv_obj_create(row);
-    style_plain(text);
-    lv_obj_set_width(text, 0);
-    lv_obj_set_height(text, wrap_subtitle ? LV_SIZE_CONTENT : text_height);
-    lv_obj_set_flex_grow(text, 1);
-    label = make_label(text, title, title_font,
-                       color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
-    lv_obj_set_size(label, LV_PCT(100), title_height);
-    if (subtitle != NULL) {
-        label = make_label(text, subtitle, subtitle_font,
-                           color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
-        lv_obj_set_size(label, LV_PCT(100), subtitle_height);
-        lv_obj_set_y(label, title_height + text_gap);
-        if (wrap_subtitle) {
-            lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_WRAP);
-            lv_obj_set_height(label, LV_SIZE_CONTENT);
-        }
-    }
-    return row;
+    return make_settings_row_with_detail(ui, layout, section, symbol, NULL, icon_color,
+                                         title, subtitle, clicked, user_data, NULL);
 }
 
 static void draw_settings_indicator(lv_event_t* event) {
@@ -4991,14 +5322,35 @@ static lv_obj_t* make_settings_switch(pxsys_reference_lvgl_t* ui, lv_obj_t* row)
 
 #if PXSYS_REFERENCE_UI_WIFI || PXSYS_REFERENCE_UI_CELLULAR
 #if PXSYS_REFERENCE_UI_WIFI
-static const char* wifi_control_title(pxsys_reference_lvgl_t* ui,
-                                     char ssid[PXSYS_REFERENCE_WIFI_SSID_MAX]) {
+static const char* wifi_connected_ssid(pxsys_reference_lvgl_t* ui,
+                                      char ssid[PXSYS_REFERENCE_WIFI_SSID_MAX]) {
     if (radio_connected(ui, PXSYS_NETWORK_WIFI) && ui->wifi_current != NULL &&
         ui->wifi_current(ui->wifi_context, ssid, PXSYS_REFERENCE_WIFI_SSID_MAX) && ssid[0] != '\0')
         return ssid;
-    return translated(ui, "settings.wifi", "Wi-Fi");
+    return NULL;
 }
 #endif
+
+static void settings_network_row_refresh(pxsys_reference_lvgl_t* ui, size_t index) {
+    settings_network_row_t* row = &ui->settings_network_rows[index];
+    if (row->toggle == NULL) return;
+    const pxsys_network_type_t network = ui->network_controls[index].network;
+    const bool enabled = radio_enabled(ui, network);
+    const char* detail = NULL;
+#if PXSYS_REFERENCE_UI_WIFI
+    char ssid[PXSYS_REFERENCE_WIFI_SSID_MAX] = {0};
+    if (network == PXSYS_NETWORK_WIFI)
+        detail = ui->wifi_join_ssid[0] ? translated(ui, "settings.wifi.connecting", "Connecting…")
+                                       : wifi_connected_ssid(ui, ssid);
+#endif
+    if (detail == NULL) {
+        detail = radio_connected(ui, network) ? translated(ui, "state.connected", "Connected")
+            : enabled ? translated(ui, "state.on", "On") : translated(ui, "state.off", "Off");
+    }
+    lv_obj_set_state(row->toggle, LV_STATE_CHECKED, enabled);
+    if (strcmp(lv_label_get_text(row->detail), detail) != 0)
+        lv_label_set_text(row->detail, detail);
+}
 
 static void network_switch_changed(lv_event_t* event) {
     network_control_t* control =
@@ -5027,25 +5379,15 @@ static void make_network_setting(pxsys_reference_lvgl_t* ui,
                                  const pxsys_reference_layout_t* layout,
                                  lv_obj_t* section,
                                  pxsys_network_type_t network,
-                                 network_control_t* control,
                                  settings_action_t* details) {
-    lv_obj_t* row;
-    lv_obj_t* toggle;
-    const char* title;
-    const char* state;
+    const size_t index = network == PXSYS_NETWORK_WIFI ? 0u : 1u;
+    settings_network_row_t* widgets = &ui->settings_network_rows[index];
+    network_control_t* control = &ui->network_controls[index];
     lv_event_cb_t clicked = details == NULL ? NULL : settings_action_clicked;
     void* clicked_context = details;
-    int connected = radio_connected(ui, network);
-    title = translated(ui, "settings.mobile", "Mobile network");
-#if PXSYS_REFERENCE_UI_WIFI
-    char ssid[PXSYS_REFERENCE_WIFI_SSID_MAX] = {0};
-    if (network == PXSYS_NETWORK_WIFI)
-        title = wifi_control_title(ui, ssid);
-#endif
-    state = connected ? translated(ui, "state.connected", "Connected")
-                      : radio_enabled(ui, network)
-                            ? translated(ui, "state.on", "On")
-                            : translated(ui, "state.off", "Off");
+    const bool wifi = network == PXSYS_NETWORK_WIFI;
+    const char* title = wifi ? translated(ui, "settings.wifi", "Wi-Fi")
+                             : translated(ui, "settings.mobile", "Mobile network");
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     if (network == PXSYS_NETWORK_WIFI && ui->wifi_scan != NULL &&
         ui->wifi_connect != NULL) {
@@ -5053,24 +5395,22 @@ static void make_network_setting(pxsys_reference_lvgl_t* ui,
         clicked_context = ui;
     }
 #endif
-    if (network == PXSYS_NETWORK_WIFI && ui->wifi_join_ssid[0]) {
-        title = ui->wifi_join_ssid;
-        state = translated(ui, "settings.wifi.connecting", "Connecting…");
+    lv_obj_t* row = make_settings_row_with_detail(
+        ui, layout, section, wifi ? (PXSYS_REFERENCE_UI_BUILTIN_SETTINGS ? "" : LV_SYMBOL_WIFI) : NULL, NULL, PXSYS_COLOR_ACCENT,
+        title, "", clicked, clicked_context, &widgets->detail);
+    if (layout->content.width < (uint32_t)ui_px(ui, 240)) {
+        lv_obj_set_style_pad_hor(row, ui_px(ui, 8), 0);
+        lv_obj_set_style_pad_column(row, ui_px(ui, 6), 0);
     }
-    row = make_settings_row(
-        ui, layout, section,
-        network == PXSYS_NETWORK_WIFI ? (PXSYS_REFERENCE_UI_BUILTIN_SETTINGS ? "" : LV_SYMBOL_WIFI) : NULL,
-        PXSYS_COLOR_ACCENT, title, state, clicked, clicked_context);
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     if (network == PXSYS_NETWORK_WIFI) set_live_wifi_icon(ui, row);
 #endif
-    navigation_tag_focus(row, network == PXSYS_NETWORK_WIFI ? "settings.wifi" : "settings.mobile");
-    toggle = make_settings_switch(ui, row);
-    if (radio_enabled(ui, network))
-        lv_obj_add_state(toggle, LV_STATE_CHECKED);
+    navigation_tag_focus(row, wifi ? "settings.wifi" : "settings.mobile");
+    widgets->toggle = make_settings_switch(ui, row);
     control->ui = ui;
     control->network = network;
-    lv_obj_add_event_cb(toggle, network_switch_changed,
+    settings_network_row_refresh(ui, index);
+    lv_obj_add_event_cb(widgets->toggle, network_switch_changed,
                         LV_EVENT_VALUE_CHANGED, control);
 }
 #endif
@@ -5087,8 +5427,6 @@ static const pxsys_reference_language_t* current_language(
     }
     return NULL;
 }
-
-
 
 static void language_selected(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui =
@@ -5131,17 +5469,17 @@ static void input_method_emit(void *context, const char *identity, pxsys_string_
     if (!data) return;
     data->ui=list->ui; memcpy(data->identity,identity,bytes+1);
     lv_obj_t *row = make_settings_row(list->ui,list->layout,list->list,LV_SYMBOL_KEYBOARD,
-        PXSYS_COLOR_ACCENT,borrowed_text(list->ui,name),NULL,input_method_selected,data);
+        selected ? PXSYS_COLOR_ACCENT : PXSYS_COLOR_TEXT_SECONDARY,
+        borrowed_text(list->ui,name),NULL,input_method_selected,data);
     if (!row) { lv_free(data); return; }
     if (selected)
         make_settings_indicator(list->ui, row, true);
     lv_obj_add_event_cb(row,input_method_row_deleted,LV_EVENT_DELETE,data);
 }
-
 static void language_clicked(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
     ui->active_page = REFERENCE_PAGE_LANGUAGE;
-    rebuild(ui);
+    rebuild_page(ui);
 }
 
 static void build_language_page(pxsys_reference_lvgl_t* ui,
@@ -5180,7 +5518,7 @@ static void input_method_manage_clicked(lv_event_t *event) {
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     ui->active_page=REFERENCE_PAGE_INPUT_METHOD_APPS;
     ui->managed_apps_loaded=0;
-    rebuild(ui);
+    rebuild_page(ui);
 #else
     (void)open_role(ui,PXSYS_ROLE_APP_MANAGER);
 #endif
@@ -5270,7 +5608,7 @@ static void input_method_preference(pxsys_reference_lvgl_t *ui,lv_obj_t *list,
 static void input_method_open(pxsys_reference_lvgl_t *ui) {
     if (!ui_valid(ui)) return;
     ui->active_page=REFERENCE_PAGE_INPUT_METHOD;
-    rebuild(ui);
+    rebuild_page(ui);
 }
 static void build_input_method_page(pxsys_reference_lvgl_t *ui,const pxsys_reference_layout_t *layout) {
     page_content_init(ui, layout);
@@ -5369,6 +5707,11 @@ static void build_home_wallpaper(pxsys_reference_lvgl_t* ui) {
 static void build_home(pxsys_reference_lvgl_t* ui,
                        const pxsys_reference_layout_t* layout) {
     pxsys_app_registry_t* registry = pxsys_standard_system_apps(ui->system);
+#if LV_USE_SNAPSHOT
+    const uint64_t generation = pxsys_app_registry_generation(registry);
+    if (generation != ui->launcher_catalog_generation) launcher_discard_thumbnails(ui);
+    ui->launcher_catalog_generation = generation;
+#endif
     const size_t columns = PXSYS_REFERENCE_UI_LAUNCHER_COLUMNS;
     const size_t rows = PXSYS_REFERENCE_UI_LAUNCHER_ROWS;
     size_t page_count;
@@ -5525,7 +5868,6 @@ static void build_settings(pxsys_reference_lvgl_t* ui,
     lv_obj_t* row;
     settings_action_t* network_action = NULL;
     const pxsys_reference_language_t* selected_language;
-    const char* appearance_detail;
     const char* language_detail;
     int has_wifi = 0;
     int has_cellular = 0;
@@ -5561,13 +5903,11 @@ static void build_settings(pxsys_reference_lvgl_t* ui,
             ui, columns[0], translated(ui, "settings.section.connections", "Connections"));
 #if PXSYS_REFERENCE_UI_WIFI
         if (has_wifi)
-            make_network_setting(ui, layout, section, PXSYS_NETWORK_WIFI,
-                                 &ui->network_controls[0], network_action);
+            make_network_setting(ui, layout, section, PXSYS_NETWORK_WIFI, network_action);
 #endif
 #if PXSYS_REFERENCE_UI_CELLULAR
         if (has_cellular)
-            make_network_setting(ui, layout, section, PXSYS_NETWORK_CELLULAR,
-                                 &ui->network_controls[1], network_action);
+            make_network_setting(ui, layout, section, PXSYS_NETWORK_CELLULAR, network_action);
 #endif
 #if REFERENCE_BT_SETTINGS
         if (builtin_bt) {
@@ -5591,12 +5931,12 @@ static void build_settings(pxsys_reference_lvgl_t* ui,
     section = make_settings_section(
         ui, columns[0], translated(ui, "settings.section.personalization",
                        "Personalization"));
-    appearance_detail =
+    const char* appearance_detail =
         ui->theme.effective_scheme == PXSYS_COLOR_SCHEME_DARK
                   ? translated(ui, "theme.dark", "Dark")
                   : translated(ui, "theme.light", "Light");
     row = make_settings_row(
-        ui, layout, section, LV_SYMBOL_TINT, PXSYS_COLOR_WARNING,
+        ui, layout, section, LV_SYMBOL_TINT, PXSYS_COLOR_TERTIARY,
         translated(ui, "settings.appearance", "Appearance"), appearance_detail,
         theme_clicked, ui);
     navigation_tag_focus(row, "settings.appearance");
@@ -5608,13 +5948,13 @@ static void build_settings(pxsys_reference_lvgl_t* ui,
                                                   ui->locale.tag_size))
                           : borrowed_text(ui, selected_language->display_name);
     row = make_settings_row(
-        ui, layout, section, LV_SYMBOL_EDIT, PXSYS_COLOR_ACCENT,
+        ui, layout, section, LV_SYMBOL_EDIT, PXSYS_COLOR_TERTIARY,
         translated(ui, "settings.language", "Language"), language_detail,
         language_clicked, ui);
     navigation_tag_focus(row, "settings.language");
     add_settings_chevron(ui, row);
     if (ui->input_method_list || ui->input_method_preferences) {
-        row = make_settings_row(ui, layout, section, LV_SYMBOL_KEYBOARD, PXSYS_COLOR_ACCENT,
+        row = make_settings_row(ui, layout, section, LV_SYMBOL_KEYBOARD, PXSYS_COLOR_TERTIARY,
             translated(ui, "input-method.title", "Input method"),
             translated(ui, "input-method.detail", "Keyboard, language and installed input methods"),
             input_method_clicked, ui);
@@ -5626,13 +5966,13 @@ static void build_settings(pxsys_reference_lvgl_t* ui,
             ui, columns[1], translated(ui, "settings.section.device", "Device"));
         (void)add_settings_role(
             ui, layout, section, 2, PXSYS_ROLE_SOUND_SETTINGS,
-            LV_SYMBOL_VOLUME_MAX, PXSYS_COLOR_SUCCESS,
+            LV_SYMBOL_VOLUME_MAX, PXSYS_COLOR_SECONDARY,
             translated(ui, "settings.sound", "Sound & display"),
             translated(ui, "settings.sound.detail",
                        "Volume, brightness and screen timeout"));
         (void)add_settings_role(
             ui, layout, section, 3, PXSYS_ROLE_ALARM_SETTINGS,
-            LV_SYMBOL_BELL, PXSYS_COLOR_WARNING,
+            LV_SYMBOL_BELL, PXSYS_COLOR_SECONDARY,
             translated(ui, "settings.alarm", "Alarms"),
             translated(ui, "settings.alarm.detail",
                        "Create and manage alarms"));
@@ -5643,21 +5983,21 @@ static void build_settings(pxsys_reference_lvgl_t* ui,
             ui, columns[1], translated(ui, "settings.section.system", "System"));
         (void)add_settings_role(
             ui, layout, section, 4, PXSYS_ROLE_APP_MANAGER, LV_SYMBOL_LIST,
-            PXSYS_COLOR_ACCENT, translated(ui, "settings.apps", "Apps"),
+            PXSYS_COLOR_SECONDARY, translated(ui, "settings.apps", "Apps"),
             translated(ui, "settings.apps.detail",
                        "Disable, uninstall and clear data"));
         (void)add_settings_role(
             ui, layout, section, 5, PXSYS_ROLE_FILE_MANAGER,
-            LV_SYMBOL_DIRECTORY, PXSYS_COLOR_SUCCESS,
+            LV_SYMBOL_DIRECTORY, PXSYS_COLOR_SECONDARY,
             translated(ui, "settings.files", "Files & storage"),
             translated(ui, "settings.files.detail",
                        "Browse and organize device files"));
         (void)add_settings_role(
             ui, layout, section, 6, PXSYS_ROLE_DEVICE_INFO,
-            LV_SYMBOL_SETTINGS, PXSYS_COLOR_WARNING,
+            LV_SYMBOL_SETTINGS, PXSYS_COLOR_SECONDARY,
             translated(ui, "settings.about", "About device"),
             translated(ui, "settings.about.detail",
-                        "Firmware, storage and hardware information"));
+                        "PXA version, hardware and storage"));
     }
 }
 
@@ -5718,15 +6058,6 @@ static void appearance_accent_selected(lv_event_t* event) {
     if (!ui_valid(ui) || card == NULL) return;
     appearance_apply(ui, ui->theme.effective_scheme,
                      (const char*)lv_obj_get_user_data(card));
-}
-
-enum { SETTINGS_CARD_INSET = 3, SETTINGS_ROW_INSET = 10 };
-
-static void make_settings_heading(pxsys_reference_lvgl_t* ui, lv_obj_t* parent, const char* title) {
-    lv_obj_t* label = make_label(parent, title, typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
-                                 color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
-    lv_obj_set_width(label, LV_PCT(100));
-    lv_obj_set_style_pad_left(label, ui_px(ui, SETTINGS_CARD_INSET) + ui_px(ui, SETTINGS_ROW_INSET), 0);
 }
 
 static lv_area_t appearance_glyph_bounds(lv_obj_t* badge) {
@@ -5819,10 +6150,9 @@ static lv_obj_t* make_appearance_option(pxsys_reference_lvgl_t* ui,
                                         const pxsys_reference_layout_t* layout,
                                         lv_obj_t* section, lv_event_cb_t draw_icon,
                                         bool selected, const char* title, lv_event_cb_t clicked) {
-    lv_obj_t* row = make_settings_row(ui, layout, section, "",
-        selected ? PXSYS_COLOR_ACCENT : PXSYS_COLOR_TEXT_SECONDARY, title, NULL, clicked, ui);
-    lv_obj_add_event_cb(lv_obj_get_child(row, 0), draw_icon, LV_EVENT_DRAW_MAIN_END, ui);
-    return row;
+    return make_settings_row_with_detail(ui, layout, section, NULL, draw_icon,
+        selected ? PXSYS_COLOR_ACCENT : PXSYS_COLOR_TEXT_SECONDARY,
+        title, NULL, clicked, ui, NULL);
 }
 
 static void build_appearance_page(pxsys_reference_lvgl_t* ui,
@@ -5942,7 +6272,7 @@ static void notification_invalidate_overlap(lv_obj_t* shade, lv_area_t area,
     if (area.y1 <= area.y2) lv_obj_invalidate_area(shade, &area);
 }
 
-static void notification_drawer_set(pxsys_reference_lvgl_t* ui,
+static bool notification_drawer_set(pxsys_reference_lvgl_t* ui,
                                     int32_t progress) {
     lv_obj_t* shade = ui->notification_shade;
     lv_obj_t* viewport = ui->notification_viewport;
@@ -5952,55 +6282,15 @@ static void notification_drawer_set(pxsys_reference_lvgl_t* ui,
     lv_area_t reveal, old_panel, old_grip, moved;
     const int32_t height = (int32_t)((int64_t)ui->notification_shade_height *
                                     progress / 256);
-    if (ui->notification_fixed_viewport) {
-        const int32_t old_y = lv_obj_get_style_y(viewport, 0);
-        const int32_t y = height - ui->notification_shade_height;
-        if (y == old_y) return;
-        lv_obj_get_coords(shade, &reveal);
-        const int32_t left = reveal.x1;
-        const int32_t top = reveal.y1;
-        const int32_t previous = old_y + ui->notification_shade_height;
-        const int32_t overlap = LV_MIN(height, previous);
-        lv_display_enable_invalidation(display, false);
-        lv_obj_set_y(viewport, y);
-        lv_display_enable_invalidation(display, true);
-        /* Moving a flat backdrop changes only the newly covered or exposed
-         * strip. Within the overlap, repaint just the moving controls. */
-        reveal.y1 = top + overlap;
-        reveal.y2 = top + LV_MAX(height, previous) - 1;
-        lv_obj_invalidate_area(shade, &reveal);
-        if (overlap == 0) return;
-        const int32_t overlap_bottom = top + overlap - 1;
-        moved = ui->notification_fixed_panel_bounds;
-        moved.x1 += left;
-        moved.x2 += left;
-        moved.y1 += top + LV_MIN(y, old_y);
-        moved.y2 += top + LV_MAX(y, old_y);
-        if (moved.y1 < top) moved.y1 = top;
-        notification_invalidate_overlap(shade, moved, overlap_bottom);
-        if (grip != NULL) {
-            moved = ui->notification_fixed_grip_bounds;
-            moved.x1 += left;
-            moved.x2 += left;
-            lv_area_t previous_grip = moved;
-            previous_grip.y1 += top + old_y;
-            previous_grip.y2 += top + old_y;
-            moved.y1 += top + y;
-            moved.y2 += top + y;
-            if (previous_grip.y1 < top) previous_grip.y1 = top;
-            if (moved.y1 < top) moved.y1 = top;
-            notification_invalidate_overlap(shade, previous_grip, overlap_bottom);
-            notification_invalidate_overlap(shade, moved, overlap_bottom);
-        }
-        return;
-    }
-    /* Follow the leading edge until the controls reach their resting
-     * position. The remaining pull only extends the backdrop. */
-    const int32_t y = LV_MIN(0, height - ui->notification_panel_height);
+    /* Keep the viewport anchored at the top. Once the native controls settle,
+     * revealing more rows only resizes the clip and moves its bottom grip. */
+    const int32_t y = ui->notification_native_page
+        ? LV_MIN(0, height / 8 - ui_px(ui, 12))
+        : LV_MIN(0, height - ui->notification_panel_height);
     lv_obj_update_layout(shade);
     const int32_t previous = lv_obj_get_height(viewport);
     const int32_t previous_y = lv_obj_get_y(panel);
-    if (height == previous && y == previous_y) return;
+    if (height == previous && y == previous_y) return false;
     lv_obj_get_coords(shade, &reveal);
     lv_obj_get_coords(panel, &old_panel);
     if (grip != NULL) lv_obj_get_coords(grip, &old_grip);
@@ -6009,7 +6299,7 @@ static void notification_drawer_set(pxsys_reference_lvgl_t* ui,
      * Restrict movement damage inside the overlap to the controls and grip. */
     lv_display_enable_invalidation(display, false);
     lv_obj_set_height(viewport, height);
-    lv_obj_set_y(panel, y);
+    if (y != previous_y) lv_obj_set_y(panel, y);
     lv_obj_update_layout(shade);
     lv_display_enable_invalidation(display, true);
 
@@ -6021,7 +6311,7 @@ static void notification_drawer_set(pxsys_reference_lvgl_t* ui,
         reveal.y2 = top + LV_MAX(height, previous) - 1;
         lv_obj_invalidate_area(shade, &reveal);
     }
-    if (overlap == 0) return;
+    if (overlap == 0) return true;
     if (y != previous_y) {
         lv_obj_get_coords(panel, &moved);
         if (old_panel.y1 < moved.y1) moved.y1 = old_panel.y1;
@@ -6033,6 +6323,7 @@ static void notification_drawer_set(pxsys_reference_lvgl_t* ui,
         notification_invalidate_overlap(shade, old_grip, overlap_bottom);
         notification_invalidate_overlap(shade, moved, overlap_bottom);
     }
+    return true;
 }
 
 static void notification_shade_progress_set(void* object, int32_t progress) {
@@ -6042,12 +6333,12 @@ static void notification_shade_progress_set(void* object, int32_t progress) {
         return;
     if (progress < 0) progress = 0;
     if (progress > 256) progress = 256;
-    if (progress == ui->notification_progress && !ui->notification_motion_pending)
-        return;
     ui->notification_motion_pending = 0;
     ui->notification_progress = progress;
-    notification_drawer_set(ui, progress);
-    update_system_overlay(ui);
+    const bool changed = ui->notification_applied_progress != progress &&
+                         notification_drawer_set(ui, progress);
+    ui->notification_applied_progress = progress;
+    if (changed || ui->notification_overlay_pending) update_system_overlay(ui);
 }
 
 static void notification_refresh_event(lv_event_t* event) {
@@ -6091,7 +6382,9 @@ static void notification_drag_progress(pxsys_reference_lvgl_t* ui, int32_t progr
 static void close_notification_shade(pxsys_reference_lvgl_t* ui) {
     if (!ui_valid(ui) || ui->notification_shade == NULL) return;
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
-    lv_anim_delete(ui, notification_shade_progress_set);
+    pxa_lvgl_motion_cancel(&ui->notification_settle_motion);
+    if (ui->notification_gesture_surface != NULL)
+        lv_obj_set_clickable(ui->notification_gesture_surface, false);
 #endif
     if (ui->notification_panel != NULL)
         notification_drawer_set(ui, 0);
@@ -6099,9 +6392,12 @@ static void close_notification_shade(pxsys_reference_lvgl_t* ui) {
     ui->notification_dragging = 0;
     ui->notification_drag_moved = 0;
     ui->notification_close_armed = 0;
+    ui->notification_button_press.button = NULL;
     ui->notification_motion_pending = 0;
     ui->notification_progress = 0;
+    ui->notification_applied_progress = 0;
     ui->notification_scroll_y = 0;
+    if (ui->status_settings_pending) ui->status_refresh_pending = 1;
     /* Only the empty transparent input catcher remains. Hiding it has
      * no pixel effect and should not invalidate the whole screen. */
     lv_display_t* display = lv_obj_get_display(ui->notification_shade);
@@ -6111,10 +6407,143 @@ static void close_notification_shade(pxsys_reference_lvgl_t* ui) {
     update_system_overlay(ui);
 }
 
+static void screenshot_frame_ready(lv_event_t* event);
+
+static void screenshot_clear(pxsys_reference_lvgl_t* ui) {
+    if (ui->screenshot_waiting_for_frame) {
+        ui->screenshot_waiting_for_frame = false;
+        lv_display_remove_event_cb_with_user_data(lv_obj_get_display(ui->root),
+                                                  screenshot_frame_ready, ui);
+    }
+    if (ui->screenshot_timer != NULL) {
+        lv_timer_delete(ui->screenshot_timer);
+        ui->screenshot_timer = NULL;
+    }
+}
+
+static void screenshot_finished(pxsys_reference_lvgl_t* ui, pxsys_status_t result) {
+    screenshot_clear(ui);
+    if (ui->locked || result == PXSYS_STATUS_BUSY || result == PXSYS_STATUS_CANCELLED)
+        return;
+    const char* text;
+    switch (result) {
+    case PXSYS_STATUS_OK:
+        text = translated(ui, "screenshot.saved", "Saved to Pictures / Screenshots");
+        break;
+    case PXSYS_STATUS_RESOURCE_LIMIT:
+        text = translated(ui, "screenshot.no_space", "Not enough space for screenshot");
+        break;
+    case PXSYS_STATUS_NO_MEMORY:
+        text = translated(ui, "screenshot.no_memory", "Not enough memory for screenshot");
+        break;
+    default:
+        text = translated(ui, "screenshot.failed", "Couldn't save screenshot");
+        break;
+    }
+    pxsys_toast_message_t toast;
+    pxsys_toast_message_init(&toast, pxsys_string_from_cstr(text));
+    toast.tone = result == PXSYS_STATUS_OK ? PXSYS_TOAST_SUCCESS : PXSYS_TOAST_ERROR;
+    toast.duration_ms = result == PXSYS_STATUS_OK ? 1500 : 2500;
+    (void)pxsys_toast_service_post(pxsys_standard_system_toasts(ui->system), &toast);
+}
+
+static pxsys_status_t screenshot_start(pxsys_reference_lvgl_t* ui) {
+    const pxsys_status_t result = ui->screenshot_start(ui->screenshot_context,
+        (uint16_t)ui->display.width, (uint16_t)ui->display.height);
+    if (result != PXSYS_STATUS_PENDING) screenshot_finished(ui, result);
+    return result;
+}
+
+static void screenshot_frame_ready(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    if (!ui_valid(ui) || !ui->screenshot_waiting_for_frame) return;
+    if (ui->locked || ui->notification_shade_open || ui->notification_progress != 0) {
+        screenshot_finished(ui, PXSYS_STATUS_CANCELLED);
+        return;
+    }
+    ui->screenshot_waiting_for_frame = false;
+    lv_display_remove_event_cb_with_user_data(lv_obj_get_display(ui->root),
+                                              screenshot_frame_ready, ui);
+    (void)screenshot_start(ui);
+}
+
+static void screenshot_poll(lv_timer_t* timer) {
+    pxsys_reference_lvgl_t* ui = lv_timer_get_user_data(timer);
+    if (ui->screenshot_waiting_for_frame) {
+        if (ui->locked || lv_tick_elaps(ui->screenshot_requested_at) >= 1000)
+            screenshot_finished(ui, ui->locked ? PXSYS_STATUS_CANCELLED : PXSYS_STATUS_TIMEOUT);
+        return;
+    }
+    const pxsys_status_t result = ui->screenshot_result(ui->screenshot_context);
+    if (result != PXSYS_STATUS_PENDING) screenshot_finished(ui, result);
+}
+
+pxsys_status_t pxsys_reference_lvgl_take_screenshot(pxsys_reference_lvgl_t* ui) {
+    if (!ui_valid(ui) || ui->root == NULL) return PXSYS_STATUS_INVALID_ARGUMENT;
+    if (ui->locked) return PXSYS_STATUS_DENIED;
+    if (ui->screenshot_start == NULL || ui->screenshot_result == NULL)
+        return PXSYS_STATUS_UNSUPPORTED;
+    if (ui->screenshot_timer != NULL) return PXSYS_STATUS_BUSY;
+    ui->screenshot_timer = lv_timer_create(screenshot_poll, 50, ui);
+    if (ui->screenshot_timer == NULL) {
+        screenshot_finished(ui, PXSYS_STATUS_NO_MEMORY);
+        return PXSYS_STATUS_NO_MEMORY;
+    }
+    if (!ui->notification_shade_open && ui->notification_progress == 0)
+        return screenshot_start(ui);
+
+    lv_display_t* display = lv_obj_get_display(ui->root);
+    if (lv_display_add_event_cb(display, screenshot_frame_ready, LV_EVENT_REFR_READY, ui) == NULL) {
+        screenshot_finished(ui, PXSYS_STATUS_NO_MEMORY);
+        return PXSYS_STATUS_NO_MEMORY;
+    }
+    ui->screenshot_waiting_for_frame = true;
+    ui->screenshot_requested_at = lv_tick_get();
+    close_notification_shade(ui);
+    lv_timer_t* refresh = lv_display_get_refr_timer(display);
+    if (refresh != NULL) lv_timer_ready(refresh);
+    return PXSYS_STATUS_PENDING;
+}
+
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
-static void notification_shade_closed(lv_anim_t* animation) {
-    close_notification_shade(
-        (pxsys_reference_lvgl_t*)lv_anim_get_user_data(animation));
+/* A short swipe still has room for intermediate frames. Map the remaining
+ * fraction t to t * (2 - t), preserving zero and the full-travel duration. */
+static uint16_t gesture_settle_ms(uint16_t full_ms, uint16_t distance) {
+    const uint16_t travel = distance + (distance * (256u - distance) + 128u) / 256u;
+    return pxa_tween_remaining_ms(full_ms, travel, 256);
+}
+
+static void notification_settle_frame(void* context, const int32_t* values, size_t count) {
+    (void)count;
+    notification_drag_progress(context, values[0]);
+}
+
+static void notification_settle_completed(void* context) {
+    pxsys_reference_lvgl_t* ui = context;
+    if (ui->notification_gesture_surface != NULL)
+        lv_obj_set_clickable(ui->notification_gesture_surface, false);
+    if (ui->notification_shade_open)
+        notification_shade_progress_set(ui, 256);
+    else
+        close_notification_shade(ui);
+}
+
+/* While the drawer is settling, a new press anywhere in its visible bounds
+ * belongs to the drag, including presses over a slider or scrollable list.
+ * The input-only child bubbles to the viewport's existing drag callbacks. */
+static void notification_capture_settle_drag(pxsys_reference_lvgl_t* ui) {
+    lv_obj_t* surface = ui->notification_gesture_surface;
+    if (surface == NULL) {
+        surface = lv_obj_create(ui->notification_viewport);
+        if (surface == NULL) return;
+        ui->notification_gesture_surface = surface;
+        lv_obj_remove_style_all(surface);
+        pxsys_lvgl_remove_flags(surface, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE);
+        pxsys_lvgl_add_flags(surface, LV_OBJ_FLAG_FLOATING | LV_OBJ_FLAG_EVENT_BUBBLE |
+                                      LV_OBJ_FLAG_PRESS_LOCK);
+        lv_obj_set_size(surface, lv_pct(100), lv_pct(100));
+    }
+    lv_obj_set_clickable(surface, true);
 }
 #endif
 
@@ -6124,28 +6553,31 @@ static void settle_notification_shade(pxsys_reference_lvgl_t* ui,
     target_progress = target_progress == 0 ? 0 : 256;
     ui->notification_shade_open = target_progress != 0;
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    pxa_lvgl_motion_t* motion = &ui->notification_settle_motion;
+    if (pxa_lvgl_motion_is_running(motion) && motion->tracks[0].to == target_progress)
+        return;
     if (ui->animations_enabled &&
         ui->notification_progress != target_progress) {
-        lv_anim_t animation;
-        int32_t delta = ui->notification_progress - target_progress;
-        uint32_t distance = (uint32_t)(delta < 0 ? -delta : delta);
-        lv_anim_delete(ui, notification_shade_progress_set);
-        lv_anim_init(&animation);
-        lv_anim_set_var(&animation, ui);
-        lv_anim_set_exec_cb(&animation, notification_shade_progress_set);
-        lv_anim_set_values(&animation, ui->notification_progress,
-                           target_progress);
-        lv_anim_set_duration(&animation, 100u + distance * 120u / 256u);
-        lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
-        lv_anim_set_user_data(&animation, ui);
-        if (target_progress == 0)
-            lv_anim_set_completed_cb(&animation, notification_shade_closed);
-        lv_anim_start(&animation);
-        return;
+        const int32_t delta = ui->notification_progress - target_progress;
+        const uint32_t distance = (uint32_t)(delta < 0 ? -delta : delta);
+        const pxa_lvgl_motion_track_t track = {ui->notification_progress, target_progress};
+        const pxa_lvgl_motion_spec_t spec = {
+            .tracks = &track, .count = 1, .duration_ms = gesture_settle_ms(220, (uint16_t)distance),
+            .easing = pxa_lvgl_motion_path_critical_damped,
+            .frame = notification_settle_frame, .completed = notification_settle_completed,
+            .context = ui,
+        };
+        if (pxa_lvgl_motion_start(motion, ui->notification_shade, &spec)) {
+            if (pxa_lvgl_motion_is_running(motion)) notification_capture_settle_drag(ui);
+            return;
+        }
     }
+    pxa_lvgl_motion_cancel(motion);
+    if (ui->notification_gesture_surface != NULL)
+        lv_obj_set_clickable(ui->notification_gesture_surface, false);
 #endif
-    notification_shade_progress_set(ui, target_progress);
     if (target_progress == 0) close_notification_shade(ui);
+    else notification_shade_progress_set(ui, target_progress);
 }
 
 static int has_transient_chrome(const pxsys_reference_lvgl_t* ui) {
@@ -6223,23 +6655,37 @@ static void shade_panel_event(lv_event_t* event) {
     if (!ui_valid(ui) || indev == NULL) return;
     lv_indev_get_point(indev, &point);
     if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+        if (pxa_lvgl_motion_is_running(&ui->notification_settle_motion)) {
+            pxa_lvgl_motion_cancel(&ui->notification_settle_motion);
+            ui->notification_progress = ui->notification_applied_progress;
+            ui->notification_motion_pending = 0;
+        }
+#endif
+        ui->notification_shade_open = 1;
+        ui->notification_drag_origin = ui->notification_progress;
         ui->status_press_y = point.y;
         ui->notification_dragging = 1;
         ui->notification_drag_moved = 0;
         ui->notification_close_armed = 1;
+    } else if (!ui->notification_dragging) {
+        return;
     } else if (lv_event_get_code(event) == LV_EVENT_PRESSING) {
         int32_t distance = point.y - ui->status_press_y;
         int32_t progress;
-        if (distance > -4 && !ui->notification_drag_moved) return;
+        if (distance > -4 && (distance < 4 || ui->notification_drag_origin == 256) &&
+            !ui->notification_drag_moved) return;
         ui->notification_drag_moved = 1;
-        progress = 256 +
+        progress = ui->notification_drag_origin +
             (int32_t)((int64_t)distance * 256 /
                       ui->notification_shade_height);
         notification_drag_progress(ui, progress);
     } else if (lv_event_get_code(event) == LV_EVENT_RELEASED ||
                lv_event_get_code(event) == LV_EVENT_PRESS_LOST) {
-        int32_t target = ui->notification_drag_moved &&
-                                 ui->notification_progress < 216
+        const int32_t threshold = ui->notification_drag_origin == 256 ? 216 : 128;
+        int32_t target = lv_event_get_code(event) == LV_EVENT_RELEASED &&
+                                 ui->notification_drag_moved &&
+                                 ui->notification_progress < threshold
                              ? 0 : 256;
         ui->notification_dragging = 0;
         ui->notification_close_armed = 0;
@@ -6256,7 +6702,7 @@ static void shade_body_event(lv_event_t* event) {
     lv_event_code_t code = lv_event_get_code(event);
     if (!ui_valid(ui) || body == NULL) return;
     if (code == LV_EVENT_SCROLL) {
-        update_system_overlay(ui);
+        notification_content_changed(ui);
         return;
     }
     if (indev == NULL) return;
@@ -6280,7 +6726,7 @@ static void shade_body_event(lv_event_t* event) {
         int32_t progress;
         if (horizontal < 0) horizontal = -horizontal;
         if (!ui->notification_drag_moved &&
-            (distance <= 6 || distance <= horizontal)) return;
+            (distance < ui_px(ui, SHADE_TOUCH_SLOP) || distance <= horizontal)) return;
         ui->notification_dragging = 1;
         ui->notification_drag_moved = 1;
         if (lv_obj_get_scroll_y(body) != ui->notification_scroll_y)
@@ -6315,12 +6761,104 @@ static void shade_enable_pointer_bubble(lv_obj_t* parent) {
     }
 }
 
+static void shade_scroll_to_focus(lv_event_t* event) {
+    lv_obj_t* control = lv_event_get_current_target(event);
+    if (lv_event_get_target(event) != control) return;
+    lv_indev_t* indev = lv_indev_active();
+    if (indev == NULL) indev = lv_event_get_indev(event);
+    if (indev == NULL || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER)
+        lv_obj_scroll_to_view_recursive(control, LV_ANIM_ON);
+}
+
+static void shade_bind_focus(lv_obj_t* control) {
+    /* A touch on a clipped control must keep its position during the gesture. */
+    lv_obj_set_scroll_on_focus(control, false);
+    lv_obj_add_event_cb(control, shade_scroll_to_focus, LV_EVENT_FOCUSED, NULL);
+}
+
+static void shade_button_guard(lv_event_t* event) {
+    lv_indev_t* indev = lv_event_get_param(event);
+    lv_obj_t* button = lv_event_get_current_target(event);
+    if (indev == NULL || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER ||
+        lv_event_get_target(event) != button)
+        return;
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    shade_button_press_t* press = &ui->notification_button_press;
+    const lv_event_code_t code = lv_event_get_code(event);
+    const bool stable = ui->notification_shade_open && !ui->notification_dragging &&
+        ui->notification_progress == 256 && ui->notification_applied_progress == 256;
+    if (code == LV_EVENT_PRESSED) {
+        press->button = stable ? button : NULL;
+        press->pointer = indev;
+        lv_indev_get_point(indev, &press->origin);
+        return;
+    }
+
+    const bool owned = press->button == button && press->pointer == indev;
+    if (!owned) {
+        if (code == LV_EVENT_CLICKED) lv_event_stop_processing(event);
+        return;
+    }
+    lv_point_t point;
+    lv_indev_get_point(indev, &point);
+    const int32_t slop = ui_px(ui, SHADE_TOUCH_SLOP);
+    const bool tap = stable && lv_indev_get_scroll_obj(indev) == NULL &&
+        LV_ABS(point.x - press->origin.x) < slop &&
+        LV_ABS(point.y - press->origin.y) < slop;
+    if (code == LV_EVENT_CLICKED) {
+        press->button = NULL;
+        if (!tap || lv_indev_search_obj(ui->notification_shade, &point) != button)
+            lv_event_stop_processing(event);
+    } else if (!tap || code == LV_EVENT_PRESS_LOST || code == LV_EVENT_INDEV_RESET) {
+        press->button = NULL;
+        lv_obj_remove_state(button, LV_STATE_PRESSED);
+    }
+}
+
+static void shade_bind_button(pxsys_reference_lvgl_t* ui, lv_obj_t* button,
+                              lv_event_cb_t clicked, void* context) {
+    shade_bind_focus(button);
+    /* LVGL can still send CLICKED after a drag with no scroll target. */
+    static const lv_event_code_t events[] = {
+        LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_PRESS_LOST,
+        LV_EVENT_INDEV_RESET, LV_EVENT_CLICKED,
+    };
+    for (size_t i = 0; i < sizeof(events) / sizeof(events[0]); ++i)
+        lv_obj_add_event_cb(button, shade_button_guard, events[i] | LV_EVENT_PREPROCESS, ui);
+    lv_obj_add_event_cb(button, clicked, LV_EVENT_CLICKED, context);
+}
+
 static void shade_settings_clicked(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui =
         (pxsys_reference_lvgl_t*)lv_event_get_user_data(event);
     if (!ui_valid(ui)) return;
     close_notification_shade(ui);
     (void)open_role(ui, PXSYS_ROLE_SETTINGS);
+}
+
+static void shade_screenshot_clicked(lv_event_t* event) {
+    (void)pxsys_reference_lvgl_take_screenshot(lv_event_get_user_data(event));
+}
+
+static void make_shade_settings_button(pxsys_reference_lvgl_t* ui, int32_t x, int32_t y) {
+    lv_obj_t* button = pxa_lvgl_button_create(ui->notification_panel);
+    const bool light = ui->theme.effective_scheme == PXSYS_COLOR_SCHEME_LIGHT;
+    lv_obj_set_pos(button, x, y);
+    lv_obj_set_size(button, ui_px(ui, 42), ui_px(ui, 42));
+    lv_obj_set_style_bg_color(button, color_token(ui, light ? PXSYS_COLOR_SURFACE_CONTAINER_LOW
+                                                            : PXSYS_COLOR_PRIMARY_CONTAINER), 0);
+    lv_obj_set_style_bg_color(button, color_token(ui, light ? PXSYS_COLOR_SURFACE_CONTAINER_HIGHEST
+                                                            : PXSYS_COLOR_BORDER), LV_STATE_PRESSED);
+    lv_obj_set_style_shadow_width(button, 0, 0);
+    lv_obj_set_style_border_width(button, 0, 0);
+    lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_all(button, 0, 0);
+    pxsys_lvgl_remove_flags(button, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t* label = make_label(button, LV_SYMBOL_SETTINGS,
+        typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
+        color_token(ui, light ? PXSYS_COLOR_TEXT_PRIMARY : PXSYS_COLOR_ON_PRIMARY_CONTAINER));
+    center_symbol(label, 0xF013);
+    shade_bind_button(ui, button, shade_settings_clicked, ui);
 }
 
 static void control_network_clicked(lv_event_t* event) {
@@ -6368,59 +6906,117 @@ static void control_toggle_clicked(lv_event_t* event) {
         toggle_enabled(control->ui, control->control) ? 0 : 1);
 }
 
-static lv_obj_t* make_control_tile(pxsys_reference_lvgl_t* ui,
+static void shade_tile_style(pxsys_reference_lvgl_t* ui, lv_obj_t* tile) {
+    const bool light = ui->theme.effective_scheme == PXSYS_COLOR_SCHEME_LIGHT;
+    lv_obj_set_style_bg_color(tile, color_token(ui, light ? PXSYS_COLOR_SURFACE_CONTAINER_LOW
+                                                          : PXSYS_COLOR_SURFACE_CONTAINER_HIGH), 0);
+    lv_obj_set_style_bg_color(tile, color_token(ui, PXSYS_COLOR_PRIMARY_CONTAINER), LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(tile, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGHEST),
+                              LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(tile, color_token(ui, PXSYS_COLOR_SECONDARY_CONTAINER),
+                              LV_STATE_CHECKED | LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(tile, 0, 0);
+    lv_obj_set_style_shadow_width(tile, 0, 0);
+    lv_obj_set_style_radius(tile, ui_px(ui, 18), 0);
+    lv_obj_set_style_pad_all(tile, 0, 0);
+    pxsys_lvgl_remove_flags(tile, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+static lv_obj_t* shade_tile_icon(pxsys_reference_lvgl_t* ui, lv_obj_t* tile,
+                                 const char* symbol, lv_event_cb_t draw_icon,
+                                 int32_t size, int32_t inset) {
+    const bool light = ui->theme.effective_scheme == PXSYS_COLOR_SCHEME_LIGHT;
+    const lv_color_t color = color_token(ui, light ? PXSYS_COLOR_TEXT_SECONDARY
+                                                   : PXSYS_COLOR_ON_PRIMARY_CONTAINER);
+    lv_obj_t* icon;
+    if (symbol != NULL) {
+        const lv_font_t* font = typography_font(ui, PXSYS_TYPOGRAPHY_LABEL);
+        if (font == NULL) font = LV_FONT_DEFAULT;
+        icon = make_label(tile, symbol, font, color);
+        lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_pad_top(icon, LV_MAX(0, (size - font->line_height) / 2), 0);
+    } else {
+        icon = lv_obj_create(tile);
+        style_plain(icon);
+        if (draw_icon != NULL) {
+            lv_obj_set_style_text_color(icon, color, 0);
+            lv_obj_add_event_cb(icon, draw_icon, LV_EVENT_DRAW_MAIN_END, NULL);
+        } else {
+            make_cellular_glyph(icon, (size - 16) / 2, (size - 12) / 2, color);
+        }
+    }
+    lv_obj_set_size(icon, size, size);
+    lv_obj_align(icon, LV_ALIGN_LEFT_MID, inset, 0);
+    if (!light) {
+        lv_obj_set_style_bg_color(icon, color_token(ui, PXSYS_COLOR_PRIMARY_CONTAINER), 0);
+        lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(icon, LV_RADIUS_CIRCLE, 0);
+    }
+    return icon;
+}
+
+static bool shade_tile_update(pxsys_reference_lvgl_t* ui, const shade_tile_t* tile,
+                              bool active, const char* title, const char* detail) {
+    if (tile->button == NULL) return false;
+    bool changed = false;
+    if (active != lv_obj_has_state(tile->button, LV_STATE_CHECKED)) {
+        if (active) lv_obj_add_state(tile->button, LV_STATE_CHECKED);
+        else lv_obj_remove_state(tile->button, LV_STATE_CHECKED);
+        if (ui->theme.effective_scheme == PXSYS_COLOR_SCHEME_LIGHT) {
+            const lv_color_t ink = color_token(ui, active ? PXSYS_COLOR_ON_PRIMARY_CONTAINER
+                                                          : PXSYS_COLOR_TEXT_SECONDARY);
+            lv_obj_set_style_text_color(tile->icon, ink, 0);
+            /* Cellular signal bars use filled rectangles. */
+            for (uint32_t i = 0; i < lv_obj_get_child_count(tile->icon); ++i)
+                lv_obj_set_style_bg_color(lv_obj_get_child(tile->icon, i), ink, 0);
+        }
+        lv_obj_set_style_text_color(tile->title, color_token(ui,
+            active ? PXSYS_COLOR_ON_PRIMARY_CONTAINER : PXSYS_COLOR_TEXT_PRIMARY), 0);
+        if (tile->detail != NULL)
+            lv_obj_set_style_text_color(tile->detail, color_token(ui,
+                active ? PXSYS_COLOR_ON_PRIMARY_CONTAINER : PXSYS_COLOR_TEXT_SECONDARY), 0);
+        changed = true;
+    }
+    if (title != NULL && strcmp(lv_label_get_text(tile->title), title) != 0) {
+        lv_label_set_text(tile->title, title);
+        changed = true;
+    }
+    if (detail != NULL && strcmp(lv_label_get_text(tile->detail), detail) != 0) {
+        lv_label_set_text(tile->detail, detail);
+        changed = true;
+    }
+    return changed;
+}
+
+static shade_tile_t make_control_tile(pxsys_reference_lvgl_t* ui,
                                    lv_obj_t* parent, int32_t x, int32_t y,
                                    int32_t width, int32_t height,
-                                   const char* symbol, const char* title,
-                                   const char* state, int active,
+                                   const char* symbol,
                                    lv_event_cb_t clicked, void* user_data) {
-    lv_obj_t* tile = lv_button_create(parent);
-    lv_obj_t* icon;
-    lv_obj_t* label;
-    lv_color_t foreground = color_token(
-        ui, active ? PXSYS_COLOR_ON_PRIMARY_CONTAINER : PXSYS_COLOR_TEXT_PRIMARY);
-    lv_color_t icon_foreground = color_token(
-        ui, active ? PXSYS_COLOR_ON_PRIMARY_CONTAINER : PXSYS_COLOR_ACCENT);
+    lv_obj_t* tile = pxa_lvgl_button_create(parent);
     const lv_font_t* title_font = typography_font(ui, PXSYS_TYPOGRAPHY_BODY);
     const lv_font_t* state_font = typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION);
     const int32_t title_height = title_font ? title_font->line_height : ui_px(ui, 18);
     const int32_t state_height = state_font ? state_font->line_height : ui_px(ui, 16);
-    const int32_t title_y = (height - title_height - state_height - ui_px(ui, 4)) / 2;
-    const int32_t state_y = title_y + title_height + ui_px(ui, 4);
+    const int32_t text_gap = ui_px(ui, 2);
+    const int32_t title_y = (height - title_height - state_height - text_gap) / 2;
+    const int32_t state_y = title_y + title_height + text_gap;
+    const int32_t label_x = ui_px(ui, 50);
+    const int32_t label_width = LV_MAX(1, width - label_x - ui_px(ui, 10));
     lv_obj_set_pos(tile, x, y);
     lv_obj_set_size(tile, width, height);
-    lv_obj_set_style_bg_color(
-        tile, color_token(ui, active ? PXSYS_COLOR_PRIMARY_CONTAINER
-                                    : PXSYS_COLOR_SURFACE_CONTAINER_HIGH), 0);
-    lv_obj_set_style_bg_color(tile, color_token(ui, PXSYS_COLOR_BORDER),
-                              LV_STATE_PRESSED);
-    lv_obj_set_style_border_width(tile, 0, 0);
-    lv_obj_set_style_shadow_width(tile, 0, 0);
-    lv_obj_set_style_radius(tile, ui_px(ui, 12), 0);
-    lv_obj_set_style_pad_all(tile, 0, 0);
-    pxsys_lvgl_remove_flags(tile, LV_OBJ_FLAG_SCROLLABLE);
-    if (symbol != NULL) {
-        icon = make_label(tile, symbol, title_font, icon_foreground);
-        lv_obj_align(icon, LV_ALIGN_LEFT_MID, ui_px(ui, 12), 0);
-    } else {
-        lv_obj_t* icon_background = lv_obj_create(tile);
-        style_plain(icon_background);
-        lv_obj_set_pos(icon_background, ui_px(ui, 6), (height - ui_px(ui, 30)) / 2);
-        lv_obj_set_size(icon_background, ui_px(ui, 30), ui_px(ui, 30));
-        make_cellular_glyph(icon_background, 7, 8, icon_foreground);
-    }
-    label = make_label(tile, title,
-                       typography_font(ui, PXSYS_TYPOGRAPHY_BODY), foreground);
-    lv_obj_set_pos(label, ui_px(ui, 38), title_y);
-    lv_obj_set_size(label, width - ui_px(ui, 46), title_height);
-    label = make_label(tile, state,
-                       typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION),
-                       active ? foreground
-                              : color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
-    lv_obj_set_pos(label, ui_px(ui, 38), state_y);
-    lv_obj_set_size(label, width - ui_px(ui, 46), state_height);
-    lv_obj_add_event_cb(tile, clicked, LV_EVENT_CLICKED, user_data);
-    return tile;
+    shade_tile_style(ui, tile);
+    lv_obj_t* icon = shade_tile_icon(ui, tile, symbol, NULL, ui_px(ui, 32), ui_px(ui, 10));
+    lv_obj_t* title = make_label(tile, "", title_font, color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
+    lv_obj_set_pos(title, label_x, title_y);
+    lv_obj_set_size(title, label_width, title_height);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    lv_obj_t* detail = make_label(tile, "", state_font, color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
+    lv_obj_set_pos(detail, label_x, state_y);
+    lv_obj_set_size(detail, label_width, state_height);
+    lv_label_set_long_mode(detail, LV_LABEL_LONG_DOT);
+    shade_bind_button(ui, tile, clicked, user_data);
+    return (shade_tile_t){tile, icon, title, detail};
 }
 
 static bool shade_level_readout(lv_obj_t* slider, shade_level_control_t* control) {
@@ -6466,9 +7062,8 @@ static void shade_level_draw(lv_event_t* event) {
     const int32_t width = (lv_area_get_width(&track) * value + range / 2) / range;
     if (width > 0) {
         lv_area_t fill = track;
-        const int32_t shrink = LV_MAX(0, lv_area_get_height(&fill) - width);
-        /* Start with a small circle fully inside the track, then extend it
-         * into a pill. Both shapes draw directly without an LVGL mask layer. */
+        const int32_t shrink = LV_MAX(0, lv_area_get_height(&track) - width);
+        /* A narrow fill stays inside the pill's rounded ends without a mask. */
         fill.y1 += shrink / 2;
         fill.y2 -= (shrink + 1) / 2;
         if (lv_obj_get_style_base_dir(slider, 0) == LV_BASE_DIR_RTL)
@@ -6479,7 +7074,9 @@ static void shade_level_draw(lv_event_t* event) {
             lv_obj_has_state(slider, LV_STATE_PRESSED) ? LV_OPA_40 : LV_OPA_30);
         lv_draw_rect(layer, &rect, &fill);
     }
-    if (lv_obj_has_state(slider, LV_STATE_FOCUS_KEY) || lv_obj_has_state(slider, LV_STATE_EDITED)) {
+    const bool focused = lv_obj_has_state(slider, LV_STATE_FOCUS_KEY) ||
+        lv_obj_has_state(slider, LV_STATE_EDITED);
+    if (focused) {
         rect.bg_opa = LV_OPA_TRANSP;
         rect.border_opa = LV_OPA_COVER;
         rect.border_color = accent;
@@ -6489,45 +7086,157 @@ static void shade_level_draw(lv_event_t* event) {
 }
 
 static void shade_sun_draw(lv_event_t* event) {
-    static const int8_t rays[][4] = {
-        {0, -6, 0, -9}, {4, -4, 6, -6}, {6, 0, 9, 0}, {4, 4, 6, 6},
-        {0, 6, 0, 9}, {-4, 4, -6, 6}, {-6, 0, -9, 0}, {-4, -4, -6, -6},
+    static const int8_t directions[][2] = {
+        {0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1},
     };
     lv_obj_t* icon = lv_event_get_current_target(event);
     lv_layer_t* layer = lv_event_get_layer(event);
+    const lv_color_t color = lv_obj_get_style_text_color(icon, 0);
     lv_area_t box;
     lv_obj_get_coords(icon, &box);
-    const int32_t size = lv_area_get_width(&box);
+    const int32_t size = LV_MIN(lv_area_get_width(&box), lv_area_get_height(&box));
     const int32_t x = (box.x1 + box.x2) / 2;
     const int32_t y = (box.y1 + box.y2) / 2;
-    const int32_t radius = size / 5;
-    const lv_color_t color = lv_obj_get_style_text_color(icon, 0);
-    lv_draw_rect_dsc_t sun;
-    lv_draw_rect_dsc_init(&sun);
-    sun.radius = LV_RADIUS_CIRCLE;
-    sun.bg_color = color;
-    sun.bg_opa = LV_OPA_COVER;
-    const lv_area_t disc = {x - radius, y - radius, x + radius, y + radius};
-    lv_draw_rect(layer, &sun, &disc);
+    const int32_t radius = LV_MAX(1, size / 5);
+    const int32_t stroke = LV_MAX(1, (size + 6) / 14);
+    lv_draw_rect_dsc_t ring;
+    lv_draw_rect_dsc_init(&ring);
+    ring.radius = LV_RADIUS_CIRCLE;
+    ring.bg_opa = LV_OPA_TRANSP;
+    ring.border_color = color;
+    ring.border_opa = LV_OPA_COVER;
+    ring.border_width = stroke;
+    const lv_area_t circle = {x - radius, y - radius, x + radius, y + radius};
+    lv_draw_rect(layer, &ring, &circle);
+
+    const int32_t outer = (size - stroke - 1) / 2;
+    if (outer <= radius + stroke + 1) return;
+    const int32_t inner = outer - LV_MAX(2, size / 9);
+    /* Project both radii onto the diagonal with rounded, sign-symmetric coordinates. */
+    const int32_t inner_diagonal = (inner * 181 + 128) / 256;
+    const int32_t outer_diagonal = (outer * 181 + 128) / 256;
     lv_draw_line_dsc_t ray;
     lv_draw_line_dsc_init(&ray);
     ray.color = color;
-    ray.width = size / 10;
+    ray.width = stroke;
     ray.round_start = ray.round_end = true;
-    for (size_t i = 0; i < sizeof(rays) / sizeof(rays[0]); ++i) {
-        ray.p1 = (lv_point_precise_t){x + rays[i][0] * size / 20, y + rays[i][1] * size / 20};
-        ray.p2 = (lv_point_precise_t){x + rays[i][2] * size / 20, y + rays[i][3] * size / 20};
+    for (size_t i = 0; i < sizeof(directions) / sizeof(directions[0]); ++i) {
+        const int32_t dx = directions[i][0];
+        const int32_t dy = directions[i][1];
+        const bool diagonal = dx != 0 && dy != 0;
+        const int32_t from = diagonal ? inner_diagonal : inner;
+        const int32_t to = diagonal ? outer_diagonal : outer;
+        ray.p1 = (lv_point_precise_t){x + dx * from, y + dy * from};
+        ray.p2 = (lv_point_precise_t){x + dx * to, y + dy * to};
         lv_draw_line(layer, &ray);
     }
 }
 
+static uint8_t shade_level_applied(const shade_level_control_t* control) {
+    const pxsys_reference_lvgl_t* ui = control->level.ui;
+    return control->level.control == PXSYS_LEVEL_CONTROL_VOLUME
+        ? ui->system_status.volume_percent : ui->system_status.brightness_percent;
+}
+
+static void shade_level_commit(lv_obj_t* slider, shade_level_control_t* control) {
+    const uint8_t value = (uint8_t)lv_slider_get_value(slider);
+    if (pxsys_system_status_service_set_level(
+            pxsys_standard_system_status(control->level.ui->system), control->level.control,
+            value) != PXSYS_STATUS_OK)
+        lv_slider_set_value(slider, shade_level_applied(control), LV_ANIM_OFF);
+}
+
+static bool shade_level_seek(lv_obj_t* slider, lv_point_t point, bool require_hit) {
+    lv_area_t track;
+    lv_obj_get_coords(slider, &track);
+    lv_obj_transform_point(slider, &point, LV_OBJ_POINT_TRANSFORM_FLAG_INVERSE_RECURSIVE);
+    if (require_hit && !lv_area_is_point_on(&track, &point, 0)) return false;
+    const int32_t minimum = lv_slider_get_min_value(slider);
+    const int32_t range = lv_slider_get_max_value(slider) - minimum;
+    const int32_t length = LV_MAX(1, track.x2 - track.x1);
+    const int32_t offset = lv_obj_get_style_base_dir(slider, 0) == LV_BASE_DIR_RTL
+        ? track.x2 - point.x : point.x - track.x1;
+    lv_slider_set_value(slider, minimum +
+        (LV_CLAMP(0, offset, length) * range + length / 2) / length, LV_ANIM_OFF);
+    return true;
+}
+
+static bool shade_level_pointer_event(lv_event_code_t code) {
+    return code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING ||
+           code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST;
+}
+
+static void shade_level_widget_event(const lv_obj_class_t* class_p, lv_event_t* event) {
+    const lv_indev_t* indev = shade_level_pointer_event(lv_event_get_code(event))
+        ? lv_event_get_indev(event) : NULL;
+    /* Keep LVGL's key and rotary handling, with a single owner for pointer values. */
+    (void)lv_obj_event_base(indev != NULL && lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER
+                            ? &lv_slider_class : class_p, event);
+}
+
+static const lv_obj_class_t shade_level_widget_class = {
+    .base_class = &lv_slider_class,
+    .event_cb = shade_level_widget_event,
+    .name = "shade_level",
+};
+
+static void shade_level_pointer_input(lv_obj_t* slider, shade_level_control_t* control,
+                                      lv_indev_t* indev, lv_event_code_t code) {
+    lv_point_t point;
+    if (code == LV_EVENT_PRESSED) {
+        if (control->pointer == NULL) {
+            control->pointer = indev;
+            lv_indev_get_point(indev, &control->press);
+            control->gesture = SHADE_LEVEL_PENDING;
+            shade_level_refresh(slider, control, true);
+        }
+        return;
+    }
+    if (control->pointer != indev) return;
+
+    lv_indev_get_point(indev, &point);
+    const int32_t dx = LV_ABS(point.x - control->press.x);
+    const int32_t dy = LV_ABS(point.y - control->press.y);
+    const int32_t slop = ui_px(control->level.ui, SHADE_TOUCH_SLOP);
+    const bool scrolling = lv_indev_get_scroll_obj(indev) != NULL;
+
+    if (code == LV_EVENT_PRESSING) {
+        if (control->gesture == SHADE_LEVEL_PENDING) {
+            if (scrolling || (dy >= slop && dy >= dx)) {
+                control->gesture = SHADE_LEVEL_REJECTED;
+            } else if (dx >= slop && dx > dy + dy / 4) {
+                control->gesture = SHADE_LEVEL_DRAGGING;
+                lv_obj_set_scroll_chain_ver(slider, false);
+            }
+        }
+        if (control->gesture == SHADE_LEVEL_DRAGGING && !scrolling) {
+            (void)shade_level_seek(slider, point, false);
+            shade_level_refresh(slider, control, false);
+        }
+        return;
+    }
+
+    const bool dragging = control->gesture == SHADE_LEVEL_DRAGGING;
+    const bool tap = control->gesture == SHADE_LEVEL_PENDING && dx < slop && dy < slop;
+    control->pointer = NULL;
+    if (dragging) lv_obj_set_scroll_chain_ver(slider, true);
+    if (code == LV_EVENT_RELEASED && !scrolling && (dragging || tap) &&
+        shade_level_seek(slider, point, tap)) {
+        shade_level_commit(slider, control);
+    } else if (dragging) {
+        lv_slider_set_value(slider, shade_level_applied(control), LV_ANIM_OFF);
+    }
+    shade_level_refresh(slider, control, true);
+}
+
 static void shade_level_input(lv_event_t* event) {
     shade_level_control_t* control = lv_event_get_user_data(event);
-    pxsys_reference_lvgl_t* ui = control->level.ui;
     lv_obj_t* slider = lv_event_get_current_target(event);
     const lv_event_code_t code = lv_event_get_code(event);
-    if (code == LV_EVENT_VALUE_CHANGED) {
-        shade_level_refresh(slider, control, false);
+    if (shade_level_pointer_event(code) || code == LV_EVENT_INDEV_RESET) {
+        lv_indev_t* indev = lv_event_get_param(event);
+        if (indev != NULL && lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER)
+            shade_level_pointer_input(slider, control, indev, code);
         return;
     }
     if (code == LV_EVENT_KEY) {
@@ -6535,134 +7244,183 @@ static void shade_level_input(lv_event_t* event) {
         if (key != LV_KEY_LEFT && key != LV_KEY_RIGHT && key != LV_KEY_UP && key != LV_KEY_DOWN)
             return;
     }
-    lv_indev_t* indev = (code == LV_EVENT_PRESSED || code == LV_EVENT_RELEASED)
-        ? lv_event_get_indev(event) : NULL;
-    const bool pointer = indev != NULL && lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER;
-    const bool scrolling = pointer && lv_indev_get_scroll_obj(indev) != NULL;
-    const uint8_t applied = control->level.control == PXSYS_LEVEL_CONTROL_VOLUME
-        ? ui->system_status.volume_percent : ui->system_status.brightness_percent;
-    if (code == LV_EVENT_PRESS_LOST || (code == LV_EVENT_RELEASED && scrolling)) {
-        lv_slider_set_value(slider, applied, LV_ANIM_OFF);
-    } else if (pointer && (code == LV_EVENT_PRESSED || code == LV_EVENT_RELEASED)) {
-        lv_point_t point;
-        lv_area_t track;
-        lv_indev_get_point(indev, &point);
-        lv_obj_transform_point(slider, &point, LV_OBJ_POINT_TRANSFORM_FLAG_INVERSE_RECURSIVE);
-        lv_obj_get_coords(slider, &track);
-        const int32_t minimum = lv_slider_get_min_value(slider);
-        const int32_t range = lv_slider_get_max_value(slider) - minimum;
-        const int32_t length = LV_MAX(1, track.x2 - track.x1);
-        const int32_t offset = lv_obj_get_style_base_dir(slider, 0) == LV_BASE_DIR_RTL
-            ? track.x2 - point.x : point.x - track.x1;
-        lv_slider_set_value(slider, minimum +
-            (LV_CLAMP(0, offset, length) * range + length / 2) / length, LV_ANIM_OFF);
+    if (code == LV_EVENT_KEY || code == LV_EVENT_ROTARY)
+        shade_level_commit(slider, control);
+    shade_level_refresh(slider, control, false);
+}
+
+typedef struct {
+    int32_t inset;
+    int32_t icon_size;
+    int32_t percent_width;
+    int32_t title_x;
+    int32_t title_width;
+} shade_level_layout_t;
+
+static shade_level_layout_t shade_level_layout(
+    const pxsys_reference_lvgl_t* ui, int32_t width, int32_t percent_width,
+    int32_t required_title_width) {
+    int32_t inset = ui_px(ui, 14);
+    int32_t icon_size = ui_px(ui, 20);
+    int32_t gap = ui_px(ui, 8);
+    if (width < ui_px(ui, 148) ||
+        width < required_title_width + percent_width + icon_size + 2 * (inset + gap)) {
+        inset = ui_px(ui, 10);
+        icon_size = ui_px(ui, 18);
+        gap = ui_px(ui, 6);
     }
-    if ((code == LV_EVENT_RELEASED && pointer && !scrolling) ||
-        code == LV_EVENT_KEY || code == LV_EVENT_ROTARY) {
-        /* The board reports its new value asynchronously. Commit each completed
-         * input once, even if the latest snapshot still has the same value. */
-        const uint8_t value = (uint8_t)lv_slider_get_value(slider);
-        if (pxsys_system_status_service_set_level(
-                pxsys_standard_system_status(ui->system), control->level.control, value) != PXSYS_STATUS_OK) {
-            lv_slider_set_value(slider, applied, LV_ANIM_OFF);
-        }
-    }
-    shade_level_refresh(slider, control, code == LV_EVENT_PRESSED ||
-                        code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST);
+    const int32_t title_x = inset + icon_size + gap;
+    return (shade_level_layout_t){
+        inset, icon_size, percent_width, title_x,
+        width - title_x - percent_width - inset - gap,
+    };
 }
 
 static lv_obj_t* make_control_slider(pxsys_reference_lvgl_t* ui, lv_obj_t* parent,
                                     int32_t x, int32_t y, int32_t width, int32_t height,
-                                    const char* title, uint8_t value,
+                                    const shade_level_layout_t* metrics,
+                                    const lv_font_t* font, const char* title, uint8_t value,
                                     pxsys_level_control_t level, shade_level_control_t* control) {
     const bool volume = level == PXSYS_LEVEL_CONTROL_VOLUME;
-    const bool compact = width < ui_px(ui, 148);
-    const lv_font_t* font = typography_font(ui, PXSYS_TYPOGRAPHY_LABEL);
     const lv_color_t foreground = color_token(ui, PXSYS_COLOR_TEXT_PRIMARY);
-    const int32_t inset = ui_px(ui, compact ? 10 : 14);
-    const int32_t icon_size = ui_px(ui, compact ? 18 : 20);
-    const int32_t gap = ui_px(ui, compact ? 6 : 8);
-    const int32_t title_x = inset + icon_size + gap;
-    const int32_t percent_width = text_width("100%", font) + 2;
-    const int32_t title_width = width - title_x - percent_width - inset - gap;
 
-    lv_obj_t* slider = lv_slider_create(parent);
+    lv_obj_t* slider = lv_obj_class_create_obj(&shade_level_widget_class, parent);
+    lv_obj_class_init_obj(slider);
     lv_obj_remove_theme(slider, LV_PART_ANY | LV_STATE_ANY);
+    /* The custom track draws its own rounded focus ring. */
+    lv_obj_set_style_outline_opa(slider, LV_OPA_TRANSP, LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
     lv_obj_set_pos(slider, x, y);
     lv_obj_set_size(slider, width, height);
     lv_obj_set_ext_click_area(slider, 0);
     lv_obj_set_press_lock(slider, true);
+    shade_bind_focus(slider);
     lv_obj_set_style_anim_duration(slider, 0, LV_PART_MAIN);
+    lv_slider_set_orientation(slider, LV_SLIDER_ORIENTATION_HORIZONTAL);
     lv_slider_set_range(slider, volume ? 0 : 2, 100);
     lv_slider_set_value(slider, value, LV_ANIM_OFF);
     lv_obj_add_event_cb(slider, shade_level_draw, LV_EVENT_DRAW_MAIN, ui);
 
     control->level = (level_control_t){ui, level};
+    control->pointer = NULL;
     control->displayed_value = -1;
     control->speaker = NULL;
     if (volume) {
         lv_obj_t* icon_box = lv_obj_create(slider);
         style_plain(icon_box);
-        lv_obj_set_size(icon_box, icon_size, icon_size);
-        lv_obj_align(icon_box, LV_ALIGN_LEFT_MID, inset, 0);
+        lv_obj_set_size(icon_box, metrics->icon_size, metrics->icon_size);
+        lv_obj_align(icon_box, LV_ALIGN_LEFT_MID, metrics->inset, 0);
         control->speaker = make_label(icon_box, LV_SYMBOL_VOLUME_MAX,
             typography_font(ui, PXSYS_TYPOGRAPHY_BODY), foreground);
     } else {
         lv_obj_t* sun = lv_obj_create(slider);
         style_plain(sun);
-        lv_obj_set_size(sun, icon_size, icon_size);
-        lv_obj_align(sun, LV_ALIGN_LEFT_MID, inset, 0);
+        lv_obj_set_size(sun, metrics->icon_size, metrics->icon_size);
+        lv_obj_align(sun, LV_ALIGN_LEFT_MID, metrics->inset, 0);
         lv_obj_set_style_text_color(sun, foreground, 0);
         lv_obj_add_event_cb(sun, shade_sun_draw, LV_EVENT_DRAW_MAIN, NULL);
     }
-    if (title_width >= LV_MAX(ui_px(ui, 24), text_width(title, font))) {
+    if (title != NULL) {
         lv_obj_t* label = make_label(slider, title, font, foreground);
-        lv_obj_set_width(label, title_width);
-        lv_obj_align(label, LV_ALIGN_LEFT_MID, title_x, 0);
+        lv_obj_set_width(label, metrics->title_width);
+        lv_obj_align(label, LV_ALIGN_LEFT_MID, metrics->title_x, 0);
     }
     control->readout = make_label(slider, "", font, foreground);
-    lv_obj_set_width(control->readout, percent_width);
+    lv_obj_set_width(control->readout, metrics->percent_width);
     lv_obj_set_style_text_align(control->readout, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_align(control->readout, LV_ALIGN_RIGHT_MID, -inset, 0);
+    lv_obj_align(control->readout, LV_ALIGN_RIGHT_MID, -metrics->inset, 0);
     shade_level_readout(slider, control);
-    static const lv_event_code_t events[] = {LV_EVENT_PRESSED, LV_EVENT_VALUE_CHANGED,
-        LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST, LV_EVENT_KEY, LV_EVENT_ROTARY};
+    static const lv_event_code_t events[] = {LV_EVENT_PRESSED, LV_EVENT_PRESSING,
+        LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST, LV_EVENT_INDEV_RESET,
+        LV_EVENT_VALUE_CHANGED, LV_EVENT_KEY, LV_EVENT_ROTARY};
     for (size_t i = 0; i < sizeof(events) / sizeof(events[0]); ++i)
         lv_obj_add_event_cb(slider, shade_level_input, events[i], control);
     return slider;
 }
 
-static void make_quick_control(pxsys_reference_lvgl_t* ui, lv_obj_t* parent,
+static void shade_screenshot_draw(lv_event_t* event) {
+    lv_obj_t* icon = lv_event_get_target(event);
+    lv_layer_t* layer = lv_event_get_layer(event);
+    lv_area_t box;
+    lv_obj_get_coords(icon, &box);
+    const int32_t inset = lv_area_get_width(&box) / 6;
+    const int32_t left = box.x1 + inset, right = box.x2 - inset;
+    const int32_t top = box.y1 + inset, bottom = box.y2 - inset;
+    const int32_t arm = LV_MAX(3, (right - left + 1) / 3);
+    const int32_t stroke = LV_MAX(1, (right - left + 1) / 7);
+    const lv_area_t corners[] = {
+        {left, top, left + arm - 1, top + stroke - 1},
+        {left, top + stroke, left + stroke - 1, top + arm - 1},
+        {right - arm + 1, top, right, top + stroke - 1},
+        {right - stroke + 1, top + stroke, right, top + arm - 1},
+        {left, bottom - stroke + 1, left + arm - 1, bottom},
+        {left, bottom - arm + 1, left + stroke - 1, bottom - stroke},
+        {right - arm + 1, bottom - stroke + 1, right, bottom},
+        {right - stroke + 1, bottom - arm + 1, right, bottom - stroke},
+    };
+    lv_draw_rect_dsc_t ink;
+    lv_draw_rect_dsc_init(&ink);
+    ink.bg_opa = LV_OPA_COVER;
+    ink.bg_color = lv_obj_get_style_text_color(icon, 0);
+    for (size_t i = 0; i < sizeof(corners) / sizeof(corners[0]); ++i)
+        lv_draw_rect(layer, &ink, &corners[i]);
+}
+
+static shade_tile_t make_quick_control(pxsys_reference_lvgl_t* ui, lv_obj_t* parent,
                                int32_t x, int32_t y, int32_t width,
-                               int32_t height, const char* symbol,
+                               int32_t height, const char* symbol, lv_event_cb_t draw_icon,
                                const char* title, int active,
                                lv_event_cb_t clicked, void* user_data) {
-    lv_obj_t* button = lv_button_create(parent);
-    lv_obj_t* icon;
-    lv_obj_t* label;
-    lv_color_t foreground = color_token(
-        ui, active ? PXSYS_COLOR_ON_PRIMARY_CONTAINER : PXSYS_COLOR_TEXT_PRIMARY);
+    lv_obj_t* button = pxa_lvgl_button_create(parent);
     lv_obj_set_pos(button, x, y);
     lv_obj_set_size(button, width, height);
-    lv_obj_set_style_bg_color(
-        button, color_token(ui, active ? PXSYS_COLOR_PRIMARY_CONTAINER
-                                      : PXSYS_COLOR_SURFACE_CONTAINER_HIGH), 0);
-    lv_obj_set_style_bg_color(button, color_token(ui, PXSYS_COLOR_BORDER),
-                              LV_STATE_PRESSED);
-    lv_obj_set_style_border_width(button, 0, 0);
-    lv_obj_set_style_shadow_width(button, 0, 0);
-    lv_obj_set_style_radius(button, ui_px(ui, 12), 0);
-    lv_obj_set_style_pad_all(button, 0, 0);
-    icon = make_label(button, symbol, typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
-                      foreground);
-    lv_obj_align(icon, LV_ALIGN_LEFT_MID, ui_px(ui, 9), 0);
-    lv_obj_add_event_cb(button, clicked, LV_EVENT_CLICKED, user_data);
-    label = make_label(button, title,
-                       typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
-                       foreground);
-    lv_obj_set_width(label, width - ui_px(ui, 34));
+    shade_tile_style(ui, button);
+    const bool stacked = width < ui_px(ui, 116);
+    lv_obj_t* icon = shade_tile_icon(ui, button, symbol, draw_icon,
+                                    ui_px(ui, stacked ? 18 : 28), ui_px(ui, 8));
+    shade_bind_button(ui, button, clicked, user_data);
+    lv_obj_t* label = make_label(button, title, typography_font(ui,
+        stacked ? PXSYS_TYPOGRAPHY_CAPTION : PXSYS_TYPOGRAPHY_LABEL),
+        color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-    lv_obj_align(label, LV_ALIGN_LEFT_MID, ui_px(ui, 28), 0);
+    if (stacked) {
+        lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, ui_px(ui, 4));
+        lv_obj_set_width(label, LV_MAX(1, width - ui_px(ui, 8)));
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(label, LV_ALIGN_BOTTOM_MID, 0, -ui_px(ui, 4));
+    } else {
+        lv_obj_set_width(label, LV_MAX(1, width - ui_px(ui, 50)));
+        lv_obj_align(label, LV_ALIGN_LEFT_MID, ui_px(ui, 42), 0);
+    }
+    const shade_tile_t tile = {button, icon, label, NULL};
+    (void)shade_tile_update(ui, &tile, active, NULL, NULL);
+    return tile;
+}
+
+static bool notification_refresh_controls(pxsys_reference_lvgl_t* ui) {
+    bool changed = false;
+    for (size_t i = 0; i < 2; ++i) {
+        const shade_tile_t* tile = &ui->shade_radios[i];
+        if (tile->button == NULL) continue;
+        const pxsys_network_type_t network = ui->network_controls[i].network;
+        const bool active = radio_enabled(ui, network);
+        const char* title = translated(ui, "control.mobile", "Mobile");
+#if PXSYS_REFERENCE_UI_WIFI
+        char ssid[PXSYS_REFERENCE_WIFI_SSID_MAX] = {0};
+        if (network == PXSYS_NETWORK_WIFI) {
+            title = wifi_connected_ssid(ui, ssid);
+            if (title == NULL) title = translated(ui, "settings.wifi", "Wi-Fi");
+        }
+#endif
+        const char* detail = radio_connected(ui, network)
+            ? translated(ui, "state.connected", "Connected")
+            : active ? translated(ui, "state.on", "On") : translated(ui, "state.off", "Off");
+        changed |= shade_tile_update(ui, tile, active, title, detail);
+    }
+    for (size_t i = 0; i < 3; ++i)
+        changed |= shade_tile_update(ui, &ui->shade_toggles[i],
+            toggle_enabled(ui, ui->toggle_controls[i].control), NULL, NULL);
+    ui->notification_controls_pending = 0;
+    return changed;
 }
 
 static void notification_refresh_values(pxsys_reference_lvgl_t* ui);
@@ -6689,7 +7447,6 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     pxsys_reference_layout_t layout;
     lv_obj_t* viewport;
     lv_obj_t* body;
-    lv_obj_t* settings;
     lv_obj_t* time;
     lv_obj_t* label;
     char time_text[16];
@@ -6735,8 +7492,14 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     if (ui->notification_shade_open && ui->notification_content != NULL)
         ui->notification_scroll_y =
             lv_obj_get_scroll_y(ui->notification_content);
+    ui->notification_button_press.button = NULL;
     if (ui->notification_shade != NULL)
         lv_obj_delete(ui->notification_shade);
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    ui->notification_gesture_surface = NULL;
+#endif
+    memset(ui->shade_radios, 0, sizeof(ui->shade_radios));
+    memset(ui->shade_toggles, 0, sizeof(ui->shade_toggles));
     ui->notification_content = NULL;
     ui->notification_time = NULL;
     ui->notification_date = NULL;
@@ -6766,13 +7529,10 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     style_plain(viewport);
     /* Native pages draw their chrome directly. Surface apps still need a
      * viewport cropped to the visible area for the alpha-plane compositor. */
-    ui->notification_fixed_viewport = ui->content_active;
-    lv_obj_set_size(viewport, (int32_t)ui->display.width,
-                    ui->notification_fixed_viewport ? ui->notification_shade_height : 0);
-    if (ui->notification_fixed_viewport)
-        lv_obj_set_y(viewport, -ui->notification_shade_height);
+    ui->notification_native_page = ui->content_active;
+    lv_obj_set_size(viewport, (int32_t)ui->display.width, 0);
     lv_obj_set_style_bg_color(
-        viewport, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_LOW), 0);
+        viewport, color_token(ui, PXSYS_COLOR_BACKGROUND), 0);
     lv_obj_set_style_bg_opa(viewport, LV_OPA_COVER, 0);
     pxsys_lvgl_add_flags(viewport, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(viewport, shade_panel_event, LV_EVENT_PRESSED, ui);
@@ -6807,23 +7567,34 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     }
     const bool compact_panel = panel_limit - layout.safe_area.y <= ui_px(ui, 248);
     header_y = layout.safe_area.y + ui_px(ui, compact_panel ? 12 : 16);
+    if (layout.round_bands) {
+        header_y = ui->display.height / 9;
+        pxsys_rect_t band = pxsys_reference_circle_band(ui->display.width, header_y,
+            ui_px(ui, 42), layout.outer_padding / 2);
+        content_x = band.x;
+        content_width = band.width;
+        panel_limit = LV_MIN(ui->notification_shade_height, (int32_t)(ui->display.height * 5 / 6));
+    }
     snprintf(time_text, sizeof(time_text),
              ui->system_status.time_valid ? "%02u:%02u" : "--:--",
              (unsigned)ui->system_status.hour,
              (unsigned)ui->system_status.minute);
     time_font = typography_font(ui, PXSYS_TYPOGRAPHY_DISPLAY);
     date_font = typography_font(ui, PXSYS_TYPOGRAPHY_LABEL);
+    if (date_font == NULL) date_font = LV_FONT_DEFAULT;
     const int32_t inline_time_width = text_width("00:00", time_font) + ui_px(ui, 12);
-    inline_date = content_width >= inline_time_width + text_width("0000-00-00", date_font) + ui_px(ui, 52);
+    const int32_t date_width = text_width("0000-00-00", date_font) + ui_px(ui, 20);
+    const int32_t action_space = ui_px(ui, 48);
+    inline_date = content_width >= inline_time_width + date_width + action_space;
     time_height = time_font != NULL ? time_font->line_height + 2 : 32;
-    date_height = date_font != NULL ? date_font->line_height + 2 : 16;
+    date_height = date_font->line_height + ui_px(ui, 6);
     time = make_label(ui->notification_panel, time_text, time_font,
                       color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
     ui->notification_time = time;
     lv_obj_set_pos(time, content_x, header_y);
     time_width = inline_date
         ? inline_time_width
-        : content_width - ui_px(ui, 48);
+        : LV_MAX(1, content_width - action_space);
     lv_obj_set_size(time, time_width, time_height);
     if (ui->system_status.date_valid)
         snprintf(date_text, sizeof(date_text), "%04u-%02u-%02u",
@@ -6836,32 +7607,26 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     ui->notification_date = label;
     lv_obj_set_pos(label, content_x + (inline_date ? time_width : 0),
                    header_y + (inline_date ? (time_height - date_height) / 2
-                                            : time_height));
-    lv_obj_set_size(label,
-                    content_width - ui_px(ui, 48) - (inline_date ? time_width : 0),
-                    date_height);
+                                            : time_height + ui_px(ui, 2)));
+    const int32_t date_room = inline_date ? content_width - action_space - time_width : content_width;
+    lv_obj_set_size(label, LV_MAX(1, LV_MIN(date_room, date_width)), date_height);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_pad_top(label, ui_px(ui, 3), 0);
+    lv_obj_set_style_bg_color(label, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH), 0);
+    lv_obj_set_style_bg_opa(label, date_text[0] != '\0' ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_radius(label, LV_RADIUS_CIRCLE, 0);
 
-    settings = lv_button_create(ui->notification_panel);
-    lv_obj_set_pos(settings, content_x + content_width - ui_px(ui, 42),
-                   header_y);
-    lv_obj_set_size(settings, ui_px(ui, 42), ui_px(ui, 42));
-    lv_obj_set_style_bg_color(
-        settings, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH), 0);
-    lv_obj_set_style_bg_color(settings, color_token(ui, PXSYS_COLOR_BORDER),
-                              LV_STATE_PRESSED);
-    lv_obj_set_style_shadow_width(settings, 0, 0);
-    lv_obj_set_style_border_width(settings, 0, 0);
-    lv_obj_set_style_radius(settings, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_pad_all(settings, 0, 0);
-    pxsys_lvgl_remove_flags(settings, LV_OBJ_FLAG_SCROLLABLE);
-    label = make_label(settings, LV_SYMBOL_SETTINGS, typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
-                       color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
-    center_symbol(label, 0xF013);
-    lv_obj_add_event_cb(settings, shade_settings_clicked, LV_EVENT_CLICKED, ui);
+    make_shade_settings_button(ui, content_x + content_width - ui_px(ui, 42), header_y);
 
     body_y = header_y + LV_MAX(ui_px(ui, 42),
-                              time_height + (inline_date ? 0 : date_height)) +
+                              time_height + (inline_date ? 0 : date_height + ui_px(ui, 2))) +
              ui_px(ui, compact_panel ? 8 : 12);
+    if (layout.round_bands && panel_limit > body_y) {
+        pxsys_rect_t band = pxsys_reference_circle_band(ui->display.width, body_y,
+            panel_limit - body_y, layout.outer_padding / 2);
+        content_x = band.x;
+        content_width = band.width;
+    }
     body = lv_obj_create(ui->notification_panel);
     ui->notification_content = body;
     style_plain(body);
@@ -6898,51 +7663,53 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     tile_width = network_count > 1 ? (content_width - gap) / 2 : content_width;
 #if PXSYS_REFERENCE_UI_WIFI
     if (wifi_visible) {
-        char ssid[PXSYS_REFERENCE_WIFI_SSID_MAX] = {0};
         ui->network_controls[0].ui = ui;
         ui->network_controls[0].network = PXSYS_NETWORK_WIFI;
-        make_control_tile(
+        ui->shade_radios[0] = make_control_tile(
             ui, body,
             content_x, 0,
             tile_width, tile_height, LV_SYMBOL_WIFI,
-            wifi_control_title(ui, ssid),
-            radio_connected(ui, PXSYS_NETWORK_WIFI)
-                ? translated(ui, "state.connected", "Connected")
-                : radio_enabled(ui, PXSYS_NETWORK_WIFI)
-                      ? translated(ui, "state.on", "On")
-                      : translated(ui, "state.off", "Off"),
-            radio_enabled(ui, PXSYS_NETWORK_WIFI), control_network_clicked,
-            &ui->network_controls[0]);
+            control_network_clicked, &ui->network_controls[0]);
         network_index++;
     }
 #endif
     if (cellular_visible) {
         ui->network_controls[1].ui = ui;
         ui->network_controls[1].network = PXSYS_NETWORK_CELLULAR;
-        make_control_tile(
+        ui->shade_radios[1] = make_control_tile(
             ui, body,
             content_x + network_index * (tile_width + gap), 0,
             tile_width, tile_height, NULL,
-            translated(ui, "control.mobile", "Mobile"),
-            radio_connected(ui, PXSYS_NETWORK_CELLULAR)
-                ? translated(ui, "state.connected", "Connected")
-                : radio_enabled(ui, PXSYS_NETWORK_CELLULAR)
-                      ? translated(ui, "state.on", "On")
-                      : translated(ui, "state.off", "Off"),
-            radio_enabled(ui, PXSYS_NETWORK_CELLULAR),
             control_network_clicked, &ui->network_controls[1]);
     }
 
     slider_y = network_count ? tile_height + gap : 0;
-    const int32_t min_slider_width = ui_px(ui, 42) + text_width("100%", date_font) + 2;
-    slider_columns = level_count == 2 && content_width >= 2 * min_slider_width + gap ? 2 : 1;
-    slider_width = slider_columns > 1
-        ? (content_width - gap) / 2 : content_width;
-    slider_height = ui_px(ui, 46);
+    const bool compact_landscape = layout.size_class == PXSYS_UI_SIZE_COMPACT &&
+        layout.safe_area.width > layout.safe_area.height;
+    const int32_t half_width = (content_width - gap) / 2;
+    const lv_font_t* level_font = typography_font(ui, PXSYS_TYPOGRAPHY_LABEL);
+    const char* volume_title = ui->system_status.volume_supported
+        ? translated(ui, "control.volume", "Volume") : "";
+    const char* brightness_title = ui->system_status.brightness_supported
+        ? translated(ui, "control.brightness", "Brightness") : "";
+    const int32_t minimum_title = ui_px(ui, 24);
+    const int32_t volume_title_width = LV_MAX(minimum_title, text_width(volume_title, level_font));
+    const int32_t brightness_title_width = LV_MAX(minimum_title, text_width(brightness_title, level_font));
+    const int32_t title_width = LV_MAX(volume_title_width, brightness_title_width);
+    const int32_t percent_width = text_width("100%", level_font) + 2;
+    const shade_level_layout_t pair = shade_level_layout(ui, half_width, percent_width, title_width);
+    slider_columns = level_count == 2 &&
+        ((half_width >= ui_px(ui, compact_landscape ? 132 : 148) && pair.title_width >= title_width) ||
+         (layout.round_bands && half_width >= ui_px(ui, 92))) ? 2 : 1;
+    slider_width = slider_columns > 1 ? half_width : content_width;
+    slider_height = ui_px(ui, 48);
+    const shade_level_layout_t level_layout = slider_width == half_width ? pair :
+        shade_level_layout(ui, slider_width, percent_width, title_width);
     if (ui->system_status.volume_supported) {
         ui->notification_volume = make_control_slider(ui, body, content_x,
                             slider_y, slider_width, slider_height,
-                            translated(ui, "control.volume", "Volume"),
+                            &level_layout, level_font,
+                            level_layout.title_width >= volume_title_width ? volume_title : NULL,
                             ui->system_status.volume_percent,
                             PXSYS_LEVEL_CONTROL_VOLUME,
                             &ui->shade_levels[0]);
@@ -6953,7 +7720,8 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
                             content_x + (level_index % slider_columns) * (slider_width + gap),
                             slider_y + (level_index / slider_columns) * (slider_height + gap),
                             slider_width, slider_height,
-                            translated(ui, "control.brightness", "Brightness"),
+                            &level_layout, level_font,
+                            level_layout.title_width >= brightness_title_width ? brightness_title : NULL,
                             ui->system_status.brightness_percent,
                             PXSYS_LEVEL_CONTROL_BRIGHTNESS,
                             &ui->shade_levels[1]);
@@ -6962,31 +7730,40 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     quick_y = slider_y + ((level_count + slider_columns - 1) / slider_columns) *
                          (slider_height + gap);
     quick_size = ui_px(ui, 44);
-    quick_count = 1 + ui->system_status.bluetooth_supported +
+    const bool has_screenshot = ui->screenshot_start != NULL && ui->screenshot_result != NULL;
+    quick_count = 1 + has_screenshot + ui->system_status.bluetooth_supported +
                   ui->system_status.do_not_disturb_supported +
                   ui->system_status.flashlight_supported;
-    quick_columns = content_width / ui_px(ui, 104);
-    if (quick_columns < 1) quick_columns = 1;
-    if (quick_columns > 4) quick_columns = 4;
+    quick_columns = LV_CLAMP(1, content_width / ui_px(ui, 128), LV_MIN(4, quick_count));
+    if (has_screenshot && quick_count == 3 && content_width >= 3 * ui_px(ui, 92) + 2 * gap)
+        quick_columns = 3;
     quick_slot_width = (content_width + gap) / quick_columns;
     if (ui->system_status.bluetooth_supported) {
         ui->toggle_controls[0].ui = ui;
         ui->toggle_controls[0].control = PXSYS_TOGGLE_BLUETOOTH;
-        make_quick_control(ui, body, content_x, quick_y, quick_slot_width - gap,
-                           quick_size, LV_SYMBOL_BLUETOOTH,
+        ui->shade_toggles[0] = make_quick_control(ui, body, content_x, quick_y, quick_slot_width - gap,
+                           quick_size, LV_SYMBOL_BLUETOOTH, NULL,
                            translated(ui, "control.bluetooth", "Bluetooth"),
                            ui->system_status.bluetooth_enabled,
                            control_toggle_clicked, &ui->toggle_controls[0]);
         quick_index++;
     }
+    if (has_screenshot) {
+        (void)make_quick_control(ui, body,
+            content_x + (quick_index % quick_columns) * quick_slot_width,
+            quick_y + (quick_index / quick_columns) * (quick_size + gap),
+            quick_slot_width - gap, quick_size, NULL, shade_screenshot_draw,
+            translated(ui, "control.screenshot", "Screenshot"), false, shade_screenshot_clicked, ui);
+        quick_index++;
+    }
     if (ui->system_status.do_not_disturb_supported) {
         ui->toggle_controls[1].ui = ui;
         ui->toggle_controls[1].control = PXSYS_TOGGLE_DO_NOT_DISTURB;
-        make_quick_control(
+        ui->shade_toggles[1] = make_quick_control(
             ui, body,
             content_x + (quick_index % quick_columns) * quick_slot_width,
             quick_y + (quick_index / quick_columns) * (quick_size + gap),
-            quick_slot_width - gap, quick_size, LV_SYMBOL_BELL,
+            quick_slot_width - gap, quick_size, LV_SYMBOL_BELL, NULL,
             translated(ui, "control.focus", "Focus"),
             ui->system_status.do_not_disturb_enabled,
             control_toggle_clicked, &ui->toggle_controls[1]);
@@ -6995,25 +7772,26 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     if (ui->system_status.flashlight_supported) {
         ui->toggle_controls[2].ui = ui;
         ui->toggle_controls[2].control = PXSYS_TOGGLE_FLASHLIGHT;
-        make_quick_control(
+        ui->shade_toggles[2] = make_quick_control(
             ui, body,
             content_x + (quick_index % quick_columns) * quick_slot_width,
             quick_y + (quick_index / quick_columns) * (quick_size + gap),
-            quick_slot_width - gap, quick_size, LV_SYMBOL_CHARGE,
+            quick_slot_width - gap, quick_size, LV_SYMBOL_CHARGE, NULL,
             translated(ui, "control.light", "Flashlight"),
             ui->system_status.flashlight_enabled, control_toggle_clicked,
             &ui->toggle_controls[2]);
         quick_index++;
     }
-    make_quick_control(
+    const int32_t theme_width = quick_index % quick_columns == 0 ? content_width : quick_slot_width - gap;
+    const bool dark = ui->theme.effective_scheme == PXSYS_COLOR_SCHEME_DARK;
+    (void)make_quick_control(
         ui, body,
         content_x + (quick_index % quick_columns) * quick_slot_width,
         quick_y + (quick_index / quick_columns) * (quick_size + gap),
-        quick_slot_width - gap, quick_size,
-        LV_SYMBOL_TINT,
-        translated(ui, "control.theme", "Dark mode"),
-        ui->theme.effective_scheme == PXSYS_COLOR_SCHEME_DARK,
-        quick_theme_clicked, ui);
+        theme_width, quick_size, NULL, dark ? appearance_dark_draw : appearance_light_draw,
+        dark ? translated(ui, "control.theme", "Dark mode")
+             : translated(ui, "control.theme.light", "Light mode"),
+        dark, quick_theme_clicked, ui);
     body_height = quick_y + ((quick_count - 1) / quick_columns) *
                            (quick_size + gap) + quick_size;
     grip_height = ui_px(ui, PXSYS_REFERENCE_UI_GESTURE_HANDLE ? 28 : 12);
@@ -7022,15 +7800,13 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
         panel_height = panel_limit - grip_height;
     if (panel_height < body_y) panel_height = body_y;
     ui->notification_panel_height = panel_height;
-    ui->notification_fixed_panel_bounds =
-        (lv_area_t){panel_x, 0, panel_x + panel_width - 1, panel_height - 1};
     lv_obj_set_height(ui->notification_panel, panel_height);
-    if (!ui->notification_fixed_viewport)
-        lv_obj_set_y(ui->notification_panel, -panel_height);
+    lv_obj_set_y(ui->notification_panel, ui->notification_native_page ? -ui_px(ui, 12) : -panel_height);
     lv_obj_set_height(body, panel_height - body_y);
     shade_enable_pointer_bubble(body);
     lv_obj_update_layout(body);
     lv_obj_scroll_to_y(body, ui->notification_scroll_y, LV_ANIM_OFF);
+    (void)notification_refresh_controls(ui);
 #if PXSYS_REFERENCE_UI_GESTURE_HANDLE
     /* The backdrop receives the swipe, independent of the visible handle. */
     lv_obj_t* grip = lv_obj_create(viewport);
@@ -7038,10 +7814,6 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
     style_plain(grip);
     const int32_t grip_width = ui_px(ui, 40);
     const int32_t grip_line_height = ui_px(ui, 4);
-    const int32_t grip_x = ((int32_t)ui->display.width - grip_width) / 2;
-    const int32_t grip_y = panel_limit - ui_px(ui, 12) - grip_line_height;
-    ui->notification_fixed_grip_bounds = (lv_area_t){
-        grip_x, grip_y, grip_x + grip_width - 1, grip_y + grip_line_height - 1};
     lv_obj_set_size(grip, grip_width, grip_line_height);
     lv_obj_align(grip, LV_ALIGN_BOTTOM_MID, 0,
                  panel_limit - ui->notification_shade_height - ui_px(ui, 12));
@@ -7052,8 +7824,8 @@ static bool prepare_notification_shade(pxsys_reference_lvgl_t* ui) {
 
     ui->notification_motion_pending = 0;
     ui->notification_progress = 0;
+    ui->notification_applied_progress = 0;
     ui->status_rebuild_pending = 0;
-    ui->notification_shade_initialized = 1;
     return true;
 }
 
@@ -7065,7 +7837,7 @@ static void build_notification_shade(pxsys_reference_lvgl_t* ui,
 
 static void open_notification_shade(pxsys_reference_lvgl_t* ui) {
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
-    lv_anim_delete(ui, notification_shade_progress_set);
+    pxa_lvgl_motion_cancel(&ui->notification_settle_motion);
 #endif
     if (ui->notification_shade == NULL || ui->status_rebuild_pending) {
         build_notification_shade(ui, 0);
@@ -7073,10 +7845,11 @@ static void open_notification_shade(pxsys_reference_lvgl_t* ui) {
     }
     /* Layout and theme rebuilds discard the shade. Changes to the available
      * controls are picked up before the next pull. */
-    if (!ui->notification_shade_open) {
-        notification_shade_progress_set(ui, 0);
+    if (lv_obj_is_hidden(ui->notification_shade)) {
         lv_obj_scroll_to_y(ui->notification_content, 0, LV_ANIM_OFF);
         show_notification_shade(ui, 0);
+    } else {
+        ui->notification_shade_open = 1;
     }
     notification_refresh_values(ui);
 }
@@ -7163,6 +7936,9 @@ static void navigation_gesture_event(lv_event_t* event) {
     lv_event_code_t code = lv_event_get_code(event);
     int32_t distance;
     if (code == LV_EVENT_PRESSED) {
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+        pxa_lvgl_motion_cancel(&ui->application_restore_motion);
+#endif
         ui->navigation_press_x = point.x;
         ui->navigation_press_y = point.y;
         ui->navigation_last_x = point.x;
@@ -7455,11 +8231,13 @@ static void build_status_bar(pxsys_reference_lvgl_t* ui,
 #endif
     int32_t center_y = safe_top +
         ((int32_t)layout->status_bar.height - safe_top) / 2;
-    int32_t align_y = center_y - (int32_t)layout->status_bar.height / 2;
     if (content_height < 16u) content_height = 16u;
     if (content_height <= layout->status_bar.height)
         (void)pxsys_reference_layout_status_content_rect(
             &ui->display, layout, content_height, &content_area);
+    if (layout->round_bands)
+        center_y = content_area.y + (int32_t)content_height / 2;
+    const int32_t align_y = center_y - (int32_t)layout->status_bar.height / 2;
     safe_right = content_area.x + (int32_t)content_area.width;
     battery_x = safe_right - (int32_t)layout->outer_padding - 25;
     ui->status_bar = status;
@@ -7656,13 +8434,76 @@ static void volume_osd_apply_theme(pxsys_reference_lvgl_t* ui) {
                               LV_PART_INDICATOR);
 }
 
+static void feedback_set_visible(pxsys_reference_lvgl_t* ui, lv_obj_t* object,
+                                 uint8_t* visible, bool shown) {
+    if (*visible == shown) return;
+    *visible = shown;
+    lv_obj_set_hidden(object, !shown);
+    update_system_overlay(ui);
+}
+
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+static void feedback_frame(void* context, const int32_t* values, size_t count) {
+    feedback_motion_t* motion = context;
+    lv_obj_t* object = motion->timeline.owner;
+    (void)count;
+    if (lv_obj_get_style_opa(object, 0) != values[0])
+        lv_obj_set_style_opa(object, (lv_opa_t)values[0], 0);
+    if (lv_obj_get_style_translate_y(object, 0) != values[1])
+        lv_obj_set_style_translate_y(object, values[1], 0);
+    feedback_set_visible(motion->ui, object, motion->visible, values[0] > LV_OPA_TRANSP);
+}
+#endif
+
+static void feedback_set(pxsys_reference_lvgl_t* ui, lv_obj_t* object,
+                         uint8_t* visible, bool shown) {
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    feedback_motion_t* motion = object == ui->toast ? &ui->toast_motion : &ui->volume_osd_motion;
+    pxa_lvgl_motion_t* timeline = &motion->timeline;
+    /* Native pages draw the widget directly. A direct application Surface
+     * needs a new composited overlay snapshot for property changes. */
+    if (ui->animations_enabled && ui->content_active) {
+        const int32_t offset = lv_obj_get_style_align(object, 0) == LV_ALIGN_TOP_MID
+            ? -ui_px(ui, 8) : ui_px(ui, 8);
+        const int32_t targets[] = {shown ? LV_OPA_COVER : LV_OPA_TRANSP,
+                                   shown ? 0 : offset};
+        const uint16_t duration = shown ? 150 : 120;
+        const lv_anim_path_cb_t easing = shown ? lv_anim_path_ease_out : lv_anim_path_linear;
+        if (pxa_lvgl_motion_is_running(timeline)) {
+            if (timeline->tracks[0].to == targets[0]) return;
+            /* A barely visible notice can disappear on the next refresh.
+             * Reverse from its last delivered opacity and offset. */
+            const uint16_t remaining = (uint16_t)LV_ABS(targets[0] - timeline->values[0]);
+            const uint32_t reverse_ms = pxa_tween_remaining_ms(duration, remaining, LV_OPA_COVER);
+            if (pxa_lvgl_motion_retarget(timeline, targets, 2, reverse_ms, easing)) return;
+        }
+        if (*visible == shown) return;
+        motion->ui = ui;
+        motion->visible = visible;
+        const pxa_lvgl_motion_track_t tracks[] = {
+            {shown ? LV_OPA_30 : LV_OPA_COVER, targets[0]},
+            {shown ? offset : 0, targets[1]},
+        };
+        const pxa_lvgl_motion_spec_t spec = {
+            .tracks = tracks, .count = 2, .duration_ms = duration, .easing = easing,
+            .frame = feedback_frame, .context = motion,
+        };
+        if (pxa_lvgl_motion_start(timeline, object, &spec)) return;
+    }
+    if (timeline->owner != NULL) {
+        pxa_lvgl_motion_cancel(timeline);
+        lv_obj_set_style_opa(object, LV_OPA_COVER, 0);
+        lv_obj_set_style_translate_y(object, 0, 0);
+    }
+#endif
+    feedback_set_visible(ui, object, visible, shown);
+}
+
 static void volume_osd_hide(lv_timer_t* timer) {
     pxsys_reference_lvgl_t* ui = lv_timer_get_user_data(timer);
-    if (!ui_valid(ui) || ui->volume_osd == NULL) return;
-    ui->volume_osd_visible = 0;
-    pxsys_lvgl_add_flags(ui->volume_osd, LV_OBJ_FLAG_HIDDEN);
     lv_timer_pause(timer);
-    update_system_overlay(ui);
+    if (!ui_valid(ui) || ui->volume_osd == NULL || !ui->volume_osd_visible) return;
+    feedback_set(ui, ui->volume_osd, &ui->volume_osd_visible, false);
 }
 
 static void volume_osd_show(pxsys_reference_lvgl_t* ui, uint8_t percent) {
@@ -7716,10 +8557,10 @@ static void volume_osd_show(pxsys_reference_lvgl_t* ui, uint8_t percent) {
                              percent == 0 ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
     lv_bar_set_value(ui->volume_osd_bar, percent, LV_ANIM_OFF);
     lv_label_set_text_fmt(ui->volume_osd_value, "%u%%", (unsigned)percent);
-    pxsys_lvgl_remove_flags(ui->volume_osd, LV_OBJ_FLAG_HIDDEN);
     volume_osd_restack(ui);
-    ui->volume_osd_visible = 1;
-    update_system_overlay(ui);
+    const bool was_visible = ui->volume_osd_visible;
+    feedback_set(ui, ui->volume_osd, &ui->volume_osd_visible, true);
+    if (was_visible) update_system_overlay(ui);
     if (ui->volume_osd_timer == NULL)
         ui->volume_osd_timer = lv_timer_create(volume_osd_hide, 1800, ui);
     else {
@@ -7734,9 +8575,7 @@ static void toast_hide(lv_timer_t* timer) {
         (pxsys_reference_lvgl_t*)lv_timer_get_user_data(timer);
     lv_timer_pause(timer);
     if (!ui_valid(ui) || ui->toast == NULL || !ui->toast_visible) return;
-    ui->toast_visible = 0;
-    pxsys_lvgl_add_flags(ui->toast, LV_OBJ_FLAG_HIDDEN);
-    update_system_overlay(ui);
+    feedback_set(ui, ui->toast, &ui->toast_visible, false);
 }
 
 static void toast_posted(void* context, const pxsys_toast_message_t* toast) {
@@ -7770,15 +8609,14 @@ static void toast_posted(void* context, const pxsys_toast_message_t* toast) {
     const bool tone_changed = create || ui->toast_tone != toast->tone;
     if (tone_changed) toast_apply_theme(ui, toast->tone);
     ui->toast_tone = toast->tone;
-    if (!ui->toast_visible) {
+    const bool was_visible = ui->toast_visible;
+    if (!was_visible) {
         toast_reposition(ui);
-        pxsys_lvgl_remove_flags(ui->toast, LV_OBJ_FLAG_HIDDEN);
         toast_restack(ui);
-        ui->toast_visible = 1;
-        update_system_overlay(ui);
-    } else if (text_changed || tone_changed) {
-        update_system_overlay(ui);
     }
+    feedback_set(ui, ui->toast, &ui->toast_visible, true);
+    if (was_visible && (text_changed || tone_changed))
+        update_system_overlay(ui);
     lv_timer_set_period(ui->toast_timer, duration);
     lv_timer_reset(ui->toast_timer);
     lv_timer_resume(ui->toast_timer);
@@ -7788,7 +8626,7 @@ static lv_obj_t* make_page_button(pxsys_reference_lvgl_t* ui, lv_obj_t* parent,
                                   const char* text, pxa_lvgl_action_t action,
                                   lv_event_cb_t clicked, void* user_data) {
     const pxa_lvgl_dialog_style_t style = dialog_style(ui);
-    lv_obj_t* button = lv_button_create(parent);
+    lv_obj_t* button = pxa_lvgl_button_create(parent);
     if (button == NULL) return NULL;
     navigation_tag_focus(button, text);
     lv_obj_set_width(button, LV_PCT(100));
@@ -7840,8 +8678,9 @@ static lv_obj_t* make_level_control_block(pxsys_reference_lvgl_t* ui,
     lv_obj_set_height(block, LV_SIZE_CONTENT);
     lv_obj_set_layout(block, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(block, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_all(block, ui_px(ui, 12), 0);
-    lv_obj_set_style_pad_row(block, ui_px(ui, 10), 0);
+    lv_obj_set_style_pad_hor(block, ui_px(ui, 12), 0);
+    lv_obj_set_style_pad_ver(block, ui_px(ui, 8), 0);
+    lv_obj_set_style_pad_row(block, ui_px(ui, 6), 0);
     pxsys_lvgl_add_flags(block, LV_OBJ_FLAG_CLICKABLE);
     label = make_label(block, title,
                        typography_font(ui, PXSYS_TYPOGRAPHY_LABEL),
@@ -7849,8 +8688,8 @@ static lv_obj_t* make_level_control_block(pxsys_reference_lvgl_t* ui,
     lv_obj_set_width(label, LV_PCT(100));
     slider = lv_slider_create(block);
     lv_obj_set_width(slider, LV_PCT(100));
-    lv_obj_set_height(slider, ui_px(ui, 8));
-    lv_obj_set_ext_click_area(slider, ui_px(ui, 9));
+    lv_obj_set_height(slider, ui_px(ui, 12));
+    lv_obj_set_ext_click_area(slider, ui_px(ui, 7));
     lv_slider_set_range(slider, minimum, 100);
     lv_slider_set_value(slider, value < minimum ? minimum : value,
                         LV_ANIM_OFF);
@@ -7927,8 +8766,7 @@ static void build_sound_settings(pxsys_reference_lvgl_t* ui,
     page_content_init(ui, layout);
     if (ui->system_status.volume_supported ||
         ui->system_status.brightness_supported) {
-        lv_obj_t* section = make_settings_section(
-            ui, ui->content, translated(ui, "settings.section.device", "Device"));
+        lv_obj_t* section = make_settings_section(ui, ui->content, NULL);
         const bool side_by_side = layout->content.width >= (uint32_t)ui_px(ui, 500) &&
             ui->system_status.volume_supported && ui->system_status.brightness_supported;
         if (side_by_side) {
@@ -8363,7 +9201,6 @@ static void wifi_render_networks(pxsys_reference_lvgl_t* ui, size_t count);
 static void settings_message(pxsys_reference_lvgl_t* ui, const char* message,
                              pxsys_toast_tone_t tone);
 static void app_input_method_close(pxsys_reference_lvgl_t* ui);
-static void app_input_method_close(pxsys_reference_lvgl_t* ui);
 
 static void idle_timeout_selected(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
@@ -8474,6 +9311,56 @@ static void wifi_scan_clicked(lv_event_t* event) {
     }
 }
 
+static void wifi_failure_section(pxsys_reference_lvgl_t* ui) {
+    const pxsys_reference_wifi_failure_t* failure = &ui->wifi_failure;
+    const char* reason;
+    switch (failure->reason) {
+        case PXSYS_WIFI_FAILURE_AUTH:
+            reason = translated(ui, "settings.wifi.failure.auth", "Authentication failed. Check the password."); break;
+        case PXSYS_WIFI_FAILURE_HANDSHAKE:
+            reason = translated(ui, "settings.wifi.failure.handshake", "Key exchange timed out. Check the password and signal."); break;
+        case PXSYS_WIFI_FAILURE_NOT_FOUND:
+            reason = translated(ui, "settings.wifi.failure.not_found", "Network not found. Check the name and range."); break;
+        case PXSYS_WIFI_FAILURE_WEAK_SIGNAL:
+            reason = translated(ui, "settings.wifi.failure.weak_signal", "The Wi-Fi signal is too weak."); break;
+        case PXSYS_WIFI_FAILURE_SECURITY:
+            reason = translated(ui, "settings.wifi.failure.security", "Security settings are incompatible."); break;
+        case PXSYS_WIFI_FAILURE_AP_FULL:
+            reason = translated(ui, "settings.wifi.failure.ap_full", "The access point has reached its device limit."); break;
+        case PXSYS_WIFI_FAILURE_ASSOCIATION:
+            reason = translated(ui, "settings.wifi.failure.association", "Could not establish a link with the access point."); break;
+        case PXSYS_WIFI_FAILURE_TIMEOUT:
+            reason = translated(ui, "settings.wifi.failure.timeout", "The access point did not respond in time."); break;
+        case PXSYS_WIFI_FAILURE_DHCP:
+            reason = translated(ui, "settings.wifi.failure.dhcp", "Timed out obtaining an IP address (DHCP)."); break;
+        case PXSYS_WIFI_FAILURE_SWITCH:
+            reason = translated(ui, "settings.wifi.failure.switch", "Could not leave the previous network."); break;
+        case PXSYS_WIFI_FAILURE_CREDENTIALS:
+            reason = translated(ui, "settings.wifi.failure.credentials", "Saved network details are unavailable."); break;
+        case PXSYS_WIFI_FAILURE_CONFIGURE:
+            reason = translated(ui, "settings.wifi.failure.configure", "Could not apply the Wi-Fi settings."); break;
+        case PXSYS_WIFI_FAILURE_START:
+            reason = translated(ui, "settings.wifi.failure.start", "Could not start the Wi-Fi connection."); break;
+        case PXSYS_WIFI_FAILURE_NONE:
+            return;
+        default:
+            reason = translated(ui, "settings.wifi.failure.other", "No further details from the Wi-Fi driver."); break;
+    }
+    lv_obj_t* card = make_settings_section(ui, ui->content,
+        translated(ui, "settings.wifi.failure", "Last connection failure"));
+    lv_obj_set_style_pad_all(card, ui_px(ui, SETTINGS_ROW_INSET), 0);
+    lv_obj_set_style_pad_row(card, ui_px(ui, 4), 0);
+    lv_obj_t* name = make_label(card, failure->ssid, typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
+        color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
+    lv_obj_set_width(name, LV_PCT(100));
+    lv_obj_t* detail = make_label(card, reason, typography_font(ui, PXSYS_TYPOGRAPHY_BODY),
+        color_token(ui, PXSYS_COLOR_ERROR));
+    lv_obj_set_width(detail, LV_PCT(100));
+    lv_label_set_long_mode(detail, LV_LABEL_LONG_MODE_WRAP);
+    if (failure->driver_code)
+        lv_label_set_text_fmt(detail, "%s (%d)", reason, (int)failure->driver_code);
+}
+
 static void wifi_connect_selected(pxsys_reference_lvgl_t* ui,
                                   const char* password) {
     if (!ui_valid(ui) || ui->wifi_connect == NULL ||
@@ -8498,7 +9385,7 @@ static void wifi_connect_selected(pxsys_reference_lvgl_t* ui,
     ui->wifi_input_stage = 0;
     ui->wifi_input_draft[0] = '\0';
     if (was_input || ui->wifi_scan_start == NULL) rebuild(ui);
-    if (!ui->wifi_join_target && ui->wifi_scan_start != NULL)
+    if (!ui->wifi_join_status && !ui->wifi_join_target && ui->wifi_scan_start != NULL)
         settings_message(ui, translated(ui, "settings.wifi.connecting", "Connecting…"),
                          PXSYS_TOAST_DEFAULT);
 }
@@ -8838,6 +9725,15 @@ static void wifi_network_clicked(lv_event_t* event) {
     }
 }
 
+static void wifi_saved_connect_clicked(lv_event_t* event) {
+    wifi_network_control_t* control = lv_event_get_user_data(event);
+    if (!control || !ui_valid(control->ui) || control->index >= control->ui->wifi_saved_count) return;
+    pxsys_reference_lvgl_t* ui = control->ui;
+    snprintf(ui->pending_wifi_ssid, sizeof(ui->pending_wifi_ssid), "%s",
+             ui->wifi_saved[control->index].ssid);
+    wifi_connect_selected(ui, NULL);
+}
+
 static void wifi_saved_clicked(lv_event_t* event) {
     wifi_network_control_t* control =
         (wifi_network_control_t*)lv_event_get_user_data(event);
@@ -9085,7 +9981,7 @@ static void show_wifi_networks(pxsys_reference_lvgl_t* ui) {
     else if (ui->wifi_scan_start != NULL) ui->wifi_scan_start(ui->wifi_context);
     else ui->wifi_scan_state = ui->wifi_scan(ui->wifi_context, ui->wifi_networks,
                                              PXSYS_REFERENCE_WIFI_NETWORK_MAX);
-    rebuild(ui);
+    rebuild_page(ui);
 }
 
 #endif
@@ -9162,6 +10058,7 @@ static void build_wifi_page(pxsys_reference_lvgl_t* ui,
         set_live_wifi_icon(ui, row);
         if (ui->wifi_details) add_settings_chevron(ui, row);
     }
+    wifi_failure_section(ui);
     if (ui->wifi_saved_list != NULL) {
         ui->wifi_saved_count = ui->wifi_saved_list(
             ui->wifi_context, ui->wifi_saved, PXSYS_REFERENCE_WIFI_NETWORK_MAX);
@@ -9192,15 +10089,23 @@ static void build_wifi_page(pxsys_reference_lvgl_t* ui,
         for (size_t index = 0; index < ui->wifi_saved_count; ++index) {
             ui->wifi_saved_controls[index].ui = ui;
             ui->wifi_saved_controls[index].index = index;
-            (void)make_settings_row(
-                ui, layout, saved, LV_SYMBOL_SAVE, PXSYS_COLOR_ACCENT,
+            const bool connected = connected_ssid[0] != '\0' &&
+                strcmp(ui->wifi_saved[index].ssid, connected_ssid) == 0;
+            const bool can_join = !connected && ui->wifi_connect_saved && ui->wifi_connect;
+            lv_obj_t* row = make_settings_row(
+                ui, layout, saved, LV_SYMBOL_SAVE, connected ? PXSYS_COLOR_SUCCESS : PXSYS_COLOR_TEXT_SECONDARY,
                 ui->wifi_saved[index].ssid,
-                connected_ssid[0] != '\0' &&
-                        strcmp(ui->wifi_saved[index].ssid, connected_ssid) == 0
-                    ? translated(ui, "settings.wifi.saved.connected_detail",
+                connected ? translated(ui, "settings.wifi.saved.connected_detail",
                                  "Connected · tap to forget")
+                    : can_join ? translated(ui, "settings.wifi.saved.connect", "Tap to connect")
                     : translated(ui, "settings.wifi.saved.detail", "Tap to forget"),
-                wifi_saved_clicked, &ui->wifi_saved_controls[index]);
+                can_join ? wifi_saved_connect_clicked : wifi_saved_clicked, &ui->wifi_saved_controls[index]);
+            if (can_join) {
+                lv_obj_t* forget = make_settings_header_action(ui, row, LV_SYMBOL_TRASH, 0xF1F8, NULL);
+                pxsys_lvgl_remove_flags(forget, LV_OBJ_FLAG_EVENT_BUBBLE);
+                navigation_tag_focus(forget, translated(ui, "settings.wifi.saved.detail", "Tap to forget"));
+                lv_obj_add_event_cb(forget, wifi_saved_clicked, LV_EVENT_CLICKED, &ui->wifi_saved_controls[index]);
+            }
         }
     }
     lv_obj_t* group = lv_obj_create(ui->content);
@@ -9217,7 +10122,7 @@ static void build_wifi_page(pxsys_reference_lvgl_t* ui,
     label = make_label(heading, translated(ui, "settings.wifi.networks", "Available networks"),
                        typography_font(ui, PXSYS_TYPOGRAPHY_LABEL), color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
     lv_obj_set_flex_grow(label, 1);
-    lv_obj_t* refresh = make_settings_header_button(ui, heading, LV_SYMBOL_REFRESH, 0xF021, wifi_scan_clicked);
+    lv_obj_t* refresh = make_settings_header_action(ui, heading, LV_SYMBOL_REFRESH, 0xF021, wifi_scan_clicked);
     navigation_tag_focus(refresh, "settings.wifi.scan");
     ui->wifi_network_list = make_settings_section(ui, group, NULL);
     wifi_render_networks(ui, ui->wifi_scan_state);
@@ -9358,6 +10263,18 @@ static void bluetooth_visibility(pxsys_reference_lvgl_t* ui, bool changed) {
     bluetooth_set_label(bluetooth_row_label(page->visibility, 1), id->pending ? translated(ui,"bt.pending","Applying…") : text);
 }
 
+static const char* bluetooth_link_label(pxsys_reference_lvgl_t* ui, const pxsys_bt_identity_t* id) {
+    if (id->link_state == PXSYS_BT_LINK_CONNECTING) return translated(ui, "bt.connecting", "Connecting…");
+    if (id->link_state == PXSYS_BT_LINK_DISCONNECTING) return translated(ui, "bt.disconnecting", "Disconnecting…");
+    switch (id->input_state) {
+    case PXSYS_BT_INPUT_CONFIGURING: return translated(ui, "bt.input_configuring", "Setting up gamepad…");
+    case PXSYS_BT_INPUT_READY: return translated(ui, "bt.input_ready", "Gamepad ready");
+    case PXSYS_BT_INPUT_UNSUPPORTED: return translated(ui, "bt.input_unsupported", "Connected · No gamepad input");
+    case PXSYS_BT_INPUT_FAILED: return translated(ui, "bt.input_failed", "Connected · Gamepad setup failed");
+    default: return translated(ui, "bt.connected", "Connected");
+    }
+}
+
 static void bluetooth_adapter_controls(pxsys_reference_lvgl_t* ui) {
     bluetooth_page_t* page = ui->bt_page;
     const pxsys_bt_identity_t* id = &page->identity;
@@ -9376,9 +10293,7 @@ static void bluetooth_adapter_controls(pxsys_reference_lvgl_t* ui) {
         char address[18], text[120];
         bluetooth_address(address, id->peer);
         const bool connected = id->link_state == PXSYS_BT_LINK_CONNECTED;
-        const char* state = connected ? translated(ui, "bt.connected", "Connected") :
-            id->link_state == PXSYS_BT_LINK_CONNECTING ? translated(ui, "bt.connecting", "Connecting…") :
-            translated(ui, "bt.disconnecting", "Disconnecting…");
+        const char* state = bluetooth_link_label(ui, id);
         const bool can_disconnect = (connected || id->link_state == PXSYS_BT_LINK_CONNECTING) &&
                                     ui->bluetooth->disconnect && !id->pending;
         const char* action = connected ? translated(ui, "bt.disconnect", "Disconnect") : translated(ui,"settings.cancel","Cancel");
@@ -9392,7 +10307,9 @@ static void bluetooth_adapter_controls(pxsys_reference_lvgl_t* ui) {
 static bool bluetooth_can_connect(const bluetooth_page_t* page, const pxsys_bt_device_t* device) {
     return device->transport == PXSYS_BT_LE && device->connectable &&
            (page->identity.link_capabilities & PXSYS_BT_LE) && page->snapshot.power == PXSYS_BT_ON &&
-           !page->snapshot.scanning && !page->identity.pending && !page->identity.discoverable_transports &&
+           (!page->snapshot.scanning || (page->owned_session &&
+             page->snapshot.session == page->owned_session && page->scan_transport == PXSYS_BT_LE)) &&
+           !page->identity.pending && !page->identity.discoverable_transports &&
            page->identity.link_state == PXSYS_BT_LINK_IDLE;
 }
 
@@ -9430,13 +10347,7 @@ static void bluetooth_result_rows(pxsys_reference_lvgl_t* ui, unsigned count) {
         const bool connectable = ui->bluetooth->connect && bluetooth_can_connect(page, device);
         const bool peer = bluetooth_is_peer(&page->identity, device);
         const char* action = translated(ui, "bt.connect", "Connect");
-        if (peer) {
-            switch (page->identity.link_state) {
-            case PXSYS_BT_LINK_CONNECTING: action = translated(ui, "bt.connecting", "Connecting…"); break;
-            case PXSYS_BT_LINK_CONNECTED: action = translated(ui, "bt.connected", "Connected"); break;
-            default: action = translated(ui, "bt.disconnecting", "Disconnecting…"); break;
-            }
-        }
+        if (peer) action = bluetooth_link_label(ui, &page->identity);
         bluetooth_set_label(lv_obj_get_child(row, 2), action);
         lv_obj_set_hidden(lv_obj_get_child(row, 2), !connectable && !peer);
         if (connectable) pxsys_lvgl_add_flags(row, LV_OBJ_FLAG_CLICKABLE);
@@ -9671,6 +10582,7 @@ static void page_confirm_clicked(lv_event_t* event) {
         ui->wifi_forget_failed = !ui->wifi_forget(
             ui->wifi_context, ui->pending_wifi_ssid);
     }
+    if (ui->active_page == REFERENCE_PAGE_APP_DETAIL) ui->active_page = app_detail_parent(ui);
     page_close_dialogs(ui);
     rebuild(ui);
     if (uninstalled && ui->active_page == REFERENCE_PAGE_HOME)
@@ -9739,7 +10651,7 @@ static void app_action_clicked(lv_event_t* event) {
             settings_message(ui,translated(ui,"settings.apps.failed","App operation failed"),PXSYS_TOAST_ERROR);
         /* Native storage planning owns its own asynchronous dialog. Do not
          * synchronously reload signed metadata while that owner is preparing. */
-        page_close_dialogs(ui);
+        (void)content_back(ui);
         return;
     }
     if (action == PXSYS_REFERENCE_APP_ACTION_CLEAR_DATA) {
@@ -9762,73 +10674,55 @@ static void app_action_clicked(lv_event_t* event) {
                          (pxsys_reference_app_action_t)action))
         settings_message(ui, translated(ui, "settings.apps.failed", "App operation failed"), PXSYS_TOAST_ERROR);
     ui->managed_apps_loaded = 0;
-    page_close_dialogs(ui);
-    rebuild(ui);
+    if (ui->active_page == REFERENCE_PAGE_APP_DETAIL) ui->active_page = app_detail_parent(ui);
+    rebuild_page(ui);
 }
 
 #if PXA_ENABLE_PERMISSIONS
 static void app_permission_changed(lv_event_t* event) {
-    app_permission_control_t* control =
-        (app_permission_control_t*)lv_event_get_user_data(event);
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
     lv_obj_t* toggle = lv_event_get_current_target(event);
-    bool granted;
-    if (control == NULL || !ui_valid(control->ui) || toggle == NULL) return;
-    granted = lv_obj_has_state(toggle, LV_STATE_CHECKED);
-    if (control->ui->app_permission_set == NULL ||
-        !control->ui->app_permission_set(control->ui->app_permission_context,
-                                         control->ui->pending_identity,
-                                         control->index, granted)) {
+    const size_t index = (uintptr_t)lv_obj_get_user_data(toggle);
+    const bool granted = lv_obj_has_state(toggle, LV_STATE_CHECKED);
+    if (!ui->app_permission_set || !ui->app_permission_set(ui->app_permission_context,
+            ui->pending_identity, index, granted)) {
         if (granted) lv_obj_remove_state(toggle, LV_STATE_CHECKED);
         else lv_obj_add_state(toggle, LV_STATE_CHECKED);
-        return;
     }
-    if (control->index < control->ui->app_permission_count)
-        control->ui->app_permissions[control->index].granted = granted ? 1 : 0;
 }
 
-/* Permission rows reuse the settings row idiom, so the dialog keeps the
- * reference spacing, typography and switch styling. */
-static void add_app_permissions(pxsys_reference_lvgl_t* ui,
-                                const pxsys_reference_layout_t* layout,
-                                lv_obj_t* panel,
-                                const pxsys_reference_managed_app_t* app) {
-    lv_obj_t* label;
-    size_t count;
-    size_t index;
-    if (ui->app_permission_list == NULL) return;
-    count = ui->app_permission_list(ui->app_permission_context, app->identity,
-                                    NULL, 0);
-    if (count > PXSYS_REFERENCE_APP_PERMISSION_MAX)
-        count = PXSYS_REFERENCE_APP_PERMISSION_MAX;
-    ui->app_permission_count = 0;
-    if (count != 0) {
-        count = ui->app_permission_list(ui->app_permission_context,
-                                        app->identity, ui->app_permissions,
-                                        count);
-        if (count > PXSYS_REFERENCE_APP_PERMISSION_MAX)
-            count = PXSYS_REFERENCE_APP_PERMISSION_MAX;
-        ui->app_permission_count = count;
-    }
-    label = make_label(panel,
-                       translated(ui, "settings.apps.permissions",
-                                  "Permissions"),
-                       typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION),
-                       color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
-    lv_obj_set_width(label, LV_PCT(100));
-    lv_obj_set_style_pad_left(label, ui_px(ui, 8), 0);
-    if (count == 0) {
-        label = make_label(panel,
-                           translated(ui, "settings.apps.permissions.empty",
-                                      "No declared permissions"),
-                           typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION),
-                           color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
-        lv_obj_set_width(label, LV_PCT(100));
-        lv_obj_set_style_pad_left(label, ui_px(ui, 8), 0);
+static void app_permissions_clicked(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    lv_obj_t* header = lv_event_get_current_target(event);
+    lv_obj_t* panel = lv_obj_get_parent(header);
+    lv_obj_t* arrow = lv_obj_get_child(header, -1);
+    if (lv_obj_get_child_count(panel) > 1) {
+        while (lv_obj_get_child_count(panel) > 1) lv_obj_delete(lv_obj_get_child(panel, -1));
+        lv_label_set_text_static(arrow, LV_SYMBOL_DOWN);
         return;
     }
-    for (index = 0; index < count; ++index) {
+    pxsys_reference_layout_t layout;
+    if (pxsys_reference_layout_compute(&ui->display, &layout) != PXSYS_STATUS_OK) return;
+    const size_t capacity = PXSYS_REFERENCE_APP_PERMISSION_MAX;
+    pxsys_reference_app_permission_t* permissions = ui->allocator.allocate(
+        ui->allocator.context, capacity * sizeof(*permissions));
+    if (!permissions) {
+        settings_message(ui, translated(ui, "settings.apps.unavailable", "Unavailable"), PXSYS_TOAST_WARNING);
+        return;
+    }
+    size_t count = ui->app_permission_list(ui->app_permission_context,
+                                           ui->pending_identity, permissions, capacity);
+    count = LV_MIN(count, capacity);
+    lv_label_set_text_static(arrow, LV_SYMBOL_UP);
+    if (count == 0) {
+        lv_obj_t* label = make_label(panel, translated(ui, "settings.apps.permissions.empty",
+            "No declared permissions"), typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION),
+            color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
+        lv_obj_set_style_pad_all(label, ui_px(ui, 8), 0);
+    }
+    for (size_t index = 0; index < count; ++index) {
         pxsys_reference_app_permission_t* permission =
-            &ui->app_permissions[index];
+            &permissions[index];
         char subtitle[PXSYS_REFERENCE_APP_PERMISSION_TEXT_MAX * 2u + 8u];
         lv_obj_t* row;
         lv_obj_t* toggle;
@@ -9838,7 +10732,7 @@ static void add_app_permissions(pxsys_reference_lvgl_t* ui,
                                 ? "settings.apps.permissions.required"
                                 : "settings.apps.permissions.optional",
                             permission->required ? "Required" : "Optional"));
-        row = make_settings_row(ui, layout, panel, LV_SYMBOL_EYE_OPEN,
+        row = make_settings_row(ui, &layout, panel, LV_SYMBOL_EYE_OPEN,
                                 PXSYS_COLOR_ACCENT, permission->name, subtitle,
                                 NULL, NULL);
         toggle = lv_switch_create(row);
@@ -9851,12 +10745,18 @@ static void add_app_permissions(pxsys_reference_lvgl_t* ui,
                                   color_token(ui, PXSYS_COLOR_ON_ACCENT),
                                   LV_PART_KNOB);
         if (permission->granted) lv_obj_add_state(toggle, LV_STATE_CHECKED);
-        ui->app_permission_controls[index].ui = ui;
-        ui->app_permission_controls[index].index = index;
-        lv_obj_add_event_cb(toggle, app_permission_changed,
-                            LV_EVENT_VALUE_CHANGED,
-                            &ui->app_permission_controls[index]);
+        lv_obj_set_user_data(toggle, (void*)(uintptr_t)index);
+        lv_obj_add_event_cb(toggle, app_permission_changed, LV_EVENT_VALUE_CHANGED, ui);
     }
+    ui->allocator.release(ui->allocator.context, permissions);
+}
+
+static void add_app_permissions(pxsys_reference_lvgl_t* ui, const pxsys_reference_layout_t* layout) {
+    if (!ui->app_permission_list) return;
+    lv_obj_t* section = make_settings_section(ui, ui->content, NULL);
+    lv_obj_t* header = make_settings_row(ui, layout, section, LV_SYMBOL_EYE_OPEN, PXSYS_COLOR_ACCENT,
+        translated(ui, "settings.apps.permissions", "Permissions"), NULL, app_permissions_clicked, ui);
+    make_label(header, LV_SYMBOL_DOWN, LV_FONT_DEFAULT, color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
 }
 
 #endif
@@ -9866,37 +10766,91 @@ static const char *managed_app_state(pxsys_reference_lvgl_t *ui,
     if (app->archived) return translated(ui,"settings.apps.archived","Archived");
     return app->enabled?"":translated(ui,"settings.apps.disabled","Disabled");
 }
-static void show_app_detail(pxsys_reference_lvgl_t* ui,
-                            const pxsys_reference_managed_app_t* app) {
-    pxsys_reference_layout_t layout;
-    lv_obj_t* panel;
+static void format_file_size(uint64_t size, char* buffer, size_t capacity) {
+    if (size < 1024) {
+        snprintf(buffer, capacity, "%u B", (unsigned)size);
+        return;
+    }
+    const unsigned shift = size >= (1u << 20) ? 20 : 10;
+    const unsigned unit = 1u << shift;
+    const unsigned fraction = (unsigned)(size & (unit - 1u));
+    const unsigned tenth = (fraction * 10u + unit / 2u) >> shift;
+    snprintf(buffer, capacity, "%llu.%u %s",
+             (unsigned long long)((size >> shift) + (tenth == 10u)),
+             tenth % 10u, shift == 20 ? "MB" : "KB");
+}
+
+static void stop_app_data_size(pxsys_reference_lvgl_t* ui) {
+    if (ui->app_data_timer == NULL) return;
+    lv_timer_delete(ui->app_data_timer);
+    ui->app_data_timer = NULL;
+    if (ui->app_data_started) ui->app_data_size(ui->app_manager_context, NULL, NULL, NULL);
+    ui->app_data_started = false;
+}
+
+static void app_data_label_deleted(lv_event_t* event) {
+    stop_app_data_size(lv_event_get_user_data(event));
+}
+
+static void poll_app_data_size(lv_timer_t* timer) {
+    lv_obj_t* label = lv_timer_get_user_data(timer);
+    pxsys_reference_lvgl_t* ui = lv_obj_get_user_data(label);
+    const char* identity = ui->app_data_started ? NULL : ui->pending_identity;
+    ui->app_data_started = true;
+    uint64_t bytes = 0;
+    bool done = false;
+    const bool ok = ui->app_data_size(ui->app_manager_context, identity, &bytes, &done);
+    if (ok && !done) return;
+    char value[32];
+    format_file_size(bytes, value, sizeof(value));
+    lv_label_set_text_fmt(label, "%s  %s", translated(ui, "settings.apps.data_size", "Private storage"),
+        ok ? value : translated(ui, "settings.apps.unavailable", "Unavailable"));
+    stop_app_data_size(ui);
+}
+
+static void add_app_storage(pxsys_reference_lvgl_t* ui, const pxsys_reference_managed_app_t* app) {
+    lv_obj_t* section = make_settings_section(ui, ui->content, translated(ui, "settings.apps.storage", "Storage"));
+    lv_obj_set_style_pad_all(section, ui_px(ui, 12), 0);
+    lv_obj_set_style_pad_row(section, ui_px(ui, 6), 0);
+    const lv_font_t* font = typography_font(ui, PXSYS_TYPOGRAPHY_BODY);
+    const lv_color_t ink = color_token(ui, PXSYS_COLOR_TEXT_PRIMARY);
+    char size[32];
+    format_file_size(app->package_bytes, size, sizeof(size));
+    const char* unavailable = translated(ui, "settings.apps.unavailable", "Unavailable");
+    lv_obj_t* package = make_label(section, "", font, ink);
+    lv_obj_set_width(package, LV_PCT(100));
+    lv_label_set_text_fmt(package, "%s  %s", translated(ui, "settings.apps.package_size", "App files"),
+        app->package_bytes || app->archived ? size : app->built_in
+            ? translated(ui, "settings.apps.integrated", "Included in firmware") : unavailable);
+    if (app->built_in && !app->installed && !app->has_private_data) return;
+    lv_obj_t* data = make_label(section, "", font, ink);
+    lv_obj_set_width(data, LV_PCT(100));
+    if (ui->app_data_size != NULL) {
+        lv_obj_set_user_data(data, ui);
+        lv_obj_add_event_cb(data, app_data_label_deleted, LV_EVENT_DELETE, ui);
+        ui->app_data_timer = lv_timer_create(poll_app_data_size, 32, data);
+    }
+    lv_label_set_text_fmt(data, "%s  %s", translated(ui, "settings.apps.data_size", "Private storage"),
+        ui->app_data_timer ? translated(ui, "files.calculating", "Calculating…") : unavailable);
+}
+
+static void build_app_detail(pxsys_reference_lvgl_t* ui, const pxsys_reference_layout_t* layout) {
+    page_content_init(ui, layout);
+    if (ui->detail_index >= ui->managed_app_count) return;
+    const pxsys_reference_managed_app_t* app = &ui->managed_apps[ui->detail_index];
+    lv_obj_t* panel = ui->content;
     lv_obj_t* info;
     lv_obj_t* label;
     lv_obj_t* button;
     char buffer[160];
-    if (!ui_valid(ui) || ui->app_dialog != NULL || app == NULL ||
-        pxsys_reference_layout_compute(&ui->display, &layout) !=
-            PXSYS_STATUS_OK)
-        return;
-    expand_content_into_hidden_gesture_area(ui, &layout);
-    snprintf(ui->pending_identity, sizeof(ui->pending_identity), "%s",
-             app->identity);
-    ui->app_dialog = make_page_dialog(ui, &layout, &panel);
-    lv_obj_add_event_cb(ui->app_dialog, page_dialog_scrim_clicked,
-                        LV_EVENT_CLICKED, ui);
-
-    label = make_label(panel, app->name,
+    info = make_settings_section(ui, panel, NULL);
+    lv_obj_set_style_pad_all(info, ui_px(ui, 12), 0);
+    lv_obj_set_style_pad_row(info, ui_px(ui, 4), 0);
+    label = make_label(info, app->name,
                        typography_font(ui, PXSYS_TYPOGRAPHY_TITLE),
                        color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
     lv_obj_set_width(label, LV_PCT(100));
 
-    info = lv_obj_create(panel);
-    style_plain(info);
-    lv_obj_set_width(info, LV_PCT(100));
-    lv_obj_set_height(info, LV_SIZE_CONTENT);
-    lv_obj_set_layout(info, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(info, 4, 0);
     const char* state = managed_app_state(ui, app);
     const char* origin = translated(ui,
         app->built_in ? "settings.apps.system" : "settings.apps.user",
@@ -9929,8 +10883,9 @@ static void show_app_detail(pxsys_reference_lvgl_t* ui,
                            color_token(ui, PXSYS_COLOR_TEXT_SECONDARY));
         lv_obj_set_width(label, LV_PCT(100));
     }
+    add_app_storage(ui, app);
 #if PXA_ENABLE_PERMISSIONS
-    add_app_permissions(ui, &layout, panel, app);
+    add_app_permissions(ui, layout);
 #endif
     const struct {
         bool available;
@@ -9955,7 +10910,7 @@ static void show_app_detail(pxsys_reference_lvgl_t* ui,
         {(app->installed || app->archived) && !app->built_in,
          "settings.apps.uninstall", "Uninstall", PXSYS_REFERENCE_APP_ACTION_UNINSTALL},
     };
-    lv_obj_t* actions = make_dialog_actions(ui, panel, &layout);
+    lv_obj_t* actions = make_dialog_actions(ui, panel, layout);
     for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); ++i) {
         if (!options[i].available) continue;
         button = make_page_button(ui, actions,
@@ -9964,11 +10919,7 @@ static void show_app_detail(pxsys_reference_lvgl_t* ui,
         if (actions != panel) lv_obj_set_width(button, LV_PCT(48));
         lv_obj_set_user_data(button, (void*)(uintptr_t)options[i].action);
     }
-    button = make_page_button(ui, actions,
-                              translated(ui, "settings.apps.close", "Close"),
-                              PXA_LVGL_ACTION_SECONDARY,
-                              page_dialog_scrim_clicked, ui);
-    if (actions != panel) lv_obj_set_width(button, LV_PCT(48));
+
 }
 
 static void app_row_clicked(lv_event_t* event) {
@@ -9981,83 +10932,130 @@ static void app_row_clicked(lv_event_t* event) {
     pxsys_reference_managed_app_t* app = &ui->managed_apps[index];
     if (ui->app_detail != NULL)
         ui->app_detail(ui->app_manager_context, app);
-    show_app_detail(ui, app);
+    ui->detail_index = index;
+    snprintf(ui->pending_identity, sizeof(ui->pending_identity), "%s", app->identity);
+    ui->active_page = REFERENCE_PAGE_APP_DETAIL;
+    rebuild_page(ui);
 }
 
-static lv_area_t managed_app_placeholder_area(const pxsys_reference_lvgl_t* ui,
-                                               const lv_area_t* row) {
-    const int32_t left = row->x1 + ui->managed_row_pad;
-    const int32_t size = ui->managed_icon_size;
-    const int32_t top = row->y1 + (ui->managed_row_height - size) / 2;
+static lv_area_t settings_list_icon_area(const pxsys_reference_lvgl_t* ui,
+                                        const lv_area_t* row) {
+    const int32_t left = row->x1 + ui->list_row_pad;
+    const int32_t size = ui->list_metrics.icon_size;
+    const int32_t top = row->y1 + (ui->list_metrics.height - size) / 2;
     return (lv_area_t){left, top, left + size - 1, top + size - 1};
 }
 
-static void draw_managed_app_row(lv_event_t* event) {
-    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+static void managed_app_subtitle(pxsys_reference_lvgl_t* ui,
+                                 const pxsys_reference_managed_app_t* app,
+                                 char* text, size_t capacity) {
+    const char* state = managed_app_state(ui, app);
+    const char* origin = app->built_in
+        ? translated(ui, "settings.apps.system", "System app")
+        : translated(ui, "settings.apps.user", "User app");
+    char size[32] = "";
+    if (app->package_bytes) format_file_size(app->package_bytes, size, sizeof(size));
+    snprintf(text, capacity, "%s%s%s%s%s%s%s", size, *size ? " · " : "", app->version,
+         app->version[0] ? " · " : "", origin, *state ? " · " : "", state);
+}
+
+/* Rows own their input target. Their contents are painted only for damaged
+ * pixels, so scrolling a directory never allocates or reparents widgets. */
+static void settings_list_row_event(const lv_obj_class_t* cls, lv_event_t* event) {
+    if (lv_obj_event_base(cls, event) != LV_RESULT_OK) return;
+    const lv_event_code_t code = lv_event_get_code(event);
+    if (code != LV_EVENT_DRAW_MAIN && code != LV_EVENT_FOCUSED) return;
     lv_obj_t* row = lv_event_get_current_target(event);
-    lv_layer_t* layer = lv_event_get_layer(event);
+    pxsys_reference_lvgl_t* ui = lv_obj_get_user_data(lv_obj_get_parent(row));
     const size_t index = (size_t)(uintptr_t)lv_obj_get_user_data(row);
-    const pxsys_reference_managed_app_t* app = &ui->managed_apps[index];
+    if (code == LV_EVENT_FOCUSED) {
+        /* A controller attached after this touch-only page opened needs the
+         * full ordered set of targets on its next navigation step. */
+        if (ui->list_windowed && navigation_keypad_group(ui)) {
+            (void)lv_async_call_cancel(rebuild_async, ui);
+            (void)lv_async_call(rebuild_async, ui);
+        }
+        return;
+    }
+    const bool files = lv_obj_get_parent(row) == ui->file_rows;
+    const pxsys_reference_file_entry_t* entry = files ? &ui->file_entries[index] : NULL;
+    const pxsys_reference_managed_app_t* app = files ? NULL : &ui->managed_apps[index];
+    const settings_row_metrics_t* metrics = &ui->list_metrics;
     lv_area_t area;
     lv_obj_get_coords(row, &area);
-    const int32_t pad = ui->managed_row_pad;
-    const int32_t chevron_width = ui_px(ui, 16);
-    const int32_t center = area.y1 + ui->managed_row_height / 2;
-    const int32_t text_left = area.x1 + pad * 2 + ui->managed_icon_size;
-    const int32_t text_right = area.x2 - pad * 2 - chevron_width;
+    lv_layer_t* layer = lv_event_get_layer(event);
+    const lv_area_t clip = layer->_clip_area;
+    const int32_t pad = ui->list_row_pad;
+    const int32_t center = area.y1 + metrics->height / 2;
+    const int32_t arrow_width = ui_px(ui, 16);
+    const bool arrow = !files || entry->is_directory;
+    const int32_t left = area.x1 + pad * 2 + metrics->icon_size;
+    const int32_t right = area.x2 - pad - (arrow ? pad + arrow_width : 0);
+    /* Index follows the item as touch rows are recycled. Only adjacent items
+     * share a rule, so the first and last card edges always stay clear. */
+    const lv_area_t divider = {left, area.y1, area.x2 - pad, area.y1};
+    if (index > 0 && lv_area_is_on(&divider, &clip)) {
+        lv_draw_fill_dsc_t fill;
+        lv_draw_fill_dsc_init(&fill);
+        fill.color = settings_divider_color(ui);
+        lv_draw_fill(layer, &fill, &divider);
+    }
     const lv_color_t secondary = color_token(ui, PXSYS_COLOR_TEXT_SECONDARY);
-    const lv_font_t* title_font = ui->managed_title_font;
-    const lv_font_t* detail_font = ui->managed_detail_font;
-
     lv_draw_label_dsc_t label;
     lv_draw_label_dsc_init(&label);
-    label.font = title_font;
-    label.align = LV_TEXT_ALIGN_CENTER;
-    if (lv_obj_get_child_count(row) == 0) {
-        const lv_area_t icon = managed_app_placeholder_area(ui, &area);
-        if (lv_area_is_on(&icon, &layer->_clip_area))
-            pxa_lvgl_draw_default_app_icon(layer, &icon,
-                color_token(ui, PXSYS_COLOR_TERTIARY_CONTAINER),
-                color_token(ui, PXSYS_COLOR_ON_TERTIARY_CONTAINER));
+    label.flag = LV_TEXT_FLAG_FIT;
+    const lv_area_t icon = settings_list_icon_area(ui, &area);
+    if (lv_area_is_on(&icon, &clip)) {
+        if (files) {
+            pxa_lvgl_draw_file_icon(layer, &icon, entry->is_directory,
+                          color_token(ui, entry->is_directory ? PXSYS_COLOR_WARNING : PXSYS_COLOR_ACCENT));
+        } else if (lv_obj_get_child_count(row) == 0) {
+            pxa_lvgl_draw_default_app_icon(layer, &icon, color_token(ui, PXSYS_COLOR_PRIMARY_CONTAINER),
+                                           color_token(ui, PXSYS_COLOR_PRIMARY));
+        }
     }
-    const int32_t chevron_top = center - chevron_width / 2;
-    const lv_area_t chevron = {area.x2 - pad - chevron_width + 1, chevron_top,
-                               area.x2 - pad, chevron_top + chevron_width - 1};
-    if (lv_area_is_on(&chevron, &layer->_clip_area))
-        pxa_lvgl_draw_symbol(layer, &chevron, (chevron_width*3+2)/4, PXA_LVGL_SYMBOL_RIGHT, secondary);
-
-    const int32_t text_top = center -
-        (title_font->line_height + ui->managed_text_gap + detail_font->line_height) / 2;
-    const lv_area_t old_clip = layer->_clip_area;
-    const lv_area_t title = {text_left, text_top, text_right,
-                             text_top + title_font->line_height - 1};
-    label.font = title_font;
+    if (arrow) {
+        const int32_t top = center - arrow_width / 2;
+        const lv_area_t box = {area.x2 - pad - arrow_width + 1, top,
+                               area.x2 - pad, top + arrow_width - 1};
+        if (lv_area_is_on(&box, &clip))
+            pxa_lvgl_draw_symbol(layer, &box, (arrow_width*3+2)/4, PXA_LVGL_SYMBOL_RIGHT, secondary);
+    }
+    const bool folder = files && entry->is_directory && !entry->is_mount;
+    const bool inline_size = files && !entry->is_directory && right - left >= ui_px(ui, 210);
+    const int32_t top = center - (folder || inline_size ? metrics->title_height : metrics->text_height) / 2;
+    const int32_t size_left = inline_size ? right - ui_px(ui, 76) : left;
+    const lv_area_t title = {left, top, inline_size ? size_left - pad : right, top + metrics->title_height - 1};
     label.align = LV_TEXT_ALIGN_LEFT;
-    label.flag = LV_TEXT_FLAG_EXPAND;
-    label.text = app->name;
-    label.color = color_token(ui, PXSYS_COLOR_TEXT_PRIMARY);
-    if (lv_area_intersect(&layer->_clip_area, &old_clip, &title))
+    if (lv_area_intersect(&layer->_clip_area, &clip, &title)) {
+        label.font = metrics->title_font;
+        label.text = files ? entry->name : app->name;
+        label.color = color_token(ui, PXSYS_COLOR_TEXT_PRIMARY);
         lv_draw_label(layer, &label, &title);
-
-    const int32_t subtitle_top = title.y2 + 1 + ui->managed_text_gap;
-    const lv_area_t subtitle = {text_left, subtitle_top, text_right,
-                                subtitle_top + detail_font->line_height - 1};
-    if (lv_area_intersect(&layer->_clip_area, &old_clip, &subtitle)) {
+    }
+    const int32_t subtitle_y = inline_size ? center - metrics->subtitle_height / 2 : top + metrics->subtitle_top;
+    const lv_area_t subtitle = {size_left, subtitle_y, right, subtitle_y + metrics->subtitle_height - 1};
+    if (!folder && lv_area_intersect(&layer->_clip_area, &clip, &subtitle)) {
         char text[128];
-        const char* state = managed_app_state(ui, app);
-        const char* origin = app->built_in
-            ? translated(ui, "settings.apps.system", "System app")
-            : translated(ui, "settings.apps.user", "User app");
-        snprintf(text, sizeof(text), "%s%s%s%s%s", app->version,
-                 app->version[0] ? " · " : "", origin, *state ? " · " : "", state);
-        label.font = detail_font;
+        label.font = metrics->subtitle_font;
         label.color = secondary;
         label.text = text;
+        if (!files) managed_app_subtitle(ui, app, text, sizeof(text));
+        else if (entry->is_mount) label.text = translated(ui, "settings.files.volume", "Storage volume");
+        else format_file_size(entry->size, text, sizeof(text));
+        label.align = inline_size ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT;
         label.text_local = 1;
         lv_draw_label(layer, &label, &subtitle);
     }
-    layer->_clip_area = old_clip;
+    layer->_clip_area = clip;
 }
+
+static const lv_obj_class_t settings_list_row_class = {
+    .base_class = &lv_obj_class,
+    .event_cb = settings_list_row_event,
+    .instance_size = sizeof(settings_list_row_t),
+    .name = "settings_list_row",
+};
 
 static void release_managed_icon(managed_app_icon_t* slot, bool delete_image) {
     if (delete_image && slot->image != NULL) lv_obj_delete(slot->image);
@@ -10066,7 +11064,7 @@ static void release_managed_icon(managed_app_icon_t* slot, bool delete_image) {
     *slot = (managed_app_icon_t){0};
 }
 
-static void release_managed_app_view(pxsys_reference_lvgl_t* ui) {
+static void release_settings_list_view(pxsys_reference_lvgl_t* ui) {
     if (ui->managed_icon_timer != NULL) {
         lv_timer_delete(ui->managed_icon_timer);
         ui->managed_icon_timer = NULL;
@@ -10077,16 +11075,54 @@ static void release_managed_app_view(pxsys_reference_lvgl_t* ui) {
         ui->allocator.release(ui->allocator.context, ui->managed_icons);
     ui->managed_icons = NULL;
     ui->managed_icon_capacity = 0;
-    if (ui->managed_app_rows != NULL) {
-        lv_style_reset(&ui->managed_row_style);
-        lv_style_reset(&ui->managed_pressed_style);
+    if (ui->managed_app_rows != NULL || ui->file_rows != NULL) {
+        lv_style_reset(&ui->list_focus_style);
+        lv_style_reset(&ui->list_row_style);
+        lv_style_reset(&ui->list_pressed_style);
         ui->managed_app_rows = NULL;
+        ui->file_rows = NULL;
+    }
+}
+
+static lv_obj_t* list_row_at(lv_obj_t* section, size_t index) {
+    const uint32_t slots = lv_obj_get_child_count(section);
+    if (!slots) return NULL;
+    lv_obj_t* row = lv_obj_get_child(section, (int32_t)(index % slots));
+    return (size_t)(uintptr_t)lv_obj_get_user_data(row) == index ? row : NULL;
+}
+
+static void update_list_window(lv_event_t* event) {
+    pxsys_reference_lvgl_t* ui = lv_event_get_user_data(event);
+    const bool files = ui->file_rows != NULL;
+    lv_obj_t* section = files ? ui->file_rows : ui->managed_app_rows;
+    if (!section) return;
+    const size_t count = files ? ui->file_entry_count : ui->managed_app_count;
+    const size_t slots = lv_obj_get_child_count(section);
+    if (!slots || slots >= count) return;
+    lv_area_t bounds;
+    lv_obj_get_content_coords(section, &bounds);
+    lv_area_t viewport;
+    lv_obj_get_coords(ui->content, &viewport);
+    const size_t first_visible = (size_t)LV_MAX(0, viewport.y1 - bounds.y1) / ui->list_metrics.height;
+    const size_t first = LV_MIN(first_visible ? first_visible - 1u : 0, count - slots);
+    for (size_t index = first; index < first + slots; ++index) {
+        lv_obj_t* row = lv_obj_get_child(section, (int32_t)(index % slots));
+        if ((size_t)(uintptr_t)lv_obj_get_user_data(row) == index) continue;
+        if (lv_obj_has_state(row, LV_STATE_PRESSED)) lv_indev_reset(NULL, row);
+        if (!files && ui->managed_icons)
+            release_managed_icon(&ui->managed_icons[index % slots], true);
+        lv_obj_set_user_data(row, (void*)(uintptr_t)index);
+        ((settings_list_row_t*)row)->focus_key = navigation_text_key(
+            files ? ui->file_entries[index].path : ui->managed_apps[index].identity);
+        lv_obj_set_y(row, (int32_t)index * ui->list_metrics.height);
     }
 }
 
 static bool load_managed_app_icon(pxsys_reference_lvgl_t* ui, size_t index) {
     managed_app_icon_t* slot = &ui->managed_icons[index % ui->managed_icon_capacity];
     if (slot->row_index == index + 1u) return false;
+    lv_obj_t* row = list_row_at(ui->managed_app_rows, index);
+    if (!row) return false;
     slot->row_index = index + 1u;
     pxsys_app_registry_t* registry = pxsys_standard_system_apps(ui->system);
     const pxsys_string_t identity = pxsys_string_from_cstr(ui->managed_apps[index].identity);
@@ -10105,16 +11141,15 @@ static bool load_managed_app_icon(pxsys_reference_lvgl_t* ui, size_t index) {
     if (app == NULL) return false;
     if (ui->resolve_app_icon(ui->app_icon_context, app, &slot->icon) &&
         slot->icon.source != NULL) {
-        lv_obj_t* row = lv_obj_get_child(ui->managed_app_rows, (int32_t)index);
         slot->image = lv_image_create(row);
         if (slot->image != NULL) {
             pxsys_lvgl_remove_flags(slot->image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_set_size(slot->image, ui->managed_icon_size, ui->managed_icon_size);
+            lv_obj_set_size(slot->image, ui->list_metrics.icon_size, ui->list_metrics.icon_size);
             lv_image_set_src(slot->image, slot->icon.source);
             lv_image_set_inner_align(slot->image, LV_IMAGE_ALIGN_CONTAIN);
-            lv_obj_align(slot->image, LV_ALIGN_LEFT_MID, ui->managed_row_pad, 0);
+            lv_obj_align(slot->image, LV_ALIGN_LEFT_MID, ui->list_row_pad, 0);
 #if LV_USE_SNAPSHOT
-            rasterize_downscaled_icon(slot->image, &slot->icon);
+            rasterize_icon(slot->image, &slot->icon, NULL);
 #endif
         }
     }
@@ -10131,11 +11166,11 @@ static void load_managed_app_icons(lv_timer_t* timer) {
     lv_area_t viewport, first_row;
     lv_obj_update_layout(ui->content);
     lv_obj_get_coords(ui->content, &viewport);
-    lv_obj_get_coords(lv_obj_get_child(ui->managed_app_rows, 0), &first_row);
+    lv_obj_get_content_coords(ui->managed_app_rows, &first_row);
     const size_t first = LV_MIN(ui->managed_app_count,
-        (size_t)LV_MAX(0, viewport.y1 - first_row.y1) / ui->managed_row_height);
+        (size_t)LV_MAX(0, viewport.y1 - first_row.y1) / ui->list_metrics.height);
     const size_t end = LV_MIN(ui->managed_app_count,
-        (size_t)LV_MAX(0, viewport.y2 - first_row.y1 + ui->managed_row_height) / ui->managed_row_height);
+        (size_t)LV_MAX(0, viewport.y2 - first_row.y1 + ui->list_metrics.height) / ui->list_metrics.height);
     const size_t keep_first = first > 0 ? first - 1u : first;
     const size_t keep_end = LV_MIN(ui->managed_app_count, end + 1u);
     for (size_t i = 0; i < ui->managed_icon_capacity; ++i) {
@@ -10166,6 +11201,56 @@ static void managed_app_view_drawn(lv_event_t* event) {
     lv_timer_resume(ui->managed_icon_timer);
 }
 
+static size_t list_visible_capacity(const pxsys_reference_lvgl_t* ui) {
+    return ui->display.height / (uint32_t)ui->list_metrics.height + 4u;
+}
+
+static lv_obj_t* make_list_section(pxsys_reference_lvgl_t* ui, const pxsys_reference_layout_t* layout,
+                                   size_t count) {
+    lv_obj_t* section = make_settings_section(ui, ui->content, NULL);
+    lv_obj_set_user_data(section, ui);
+    ui->list_metrics = settings_row_metrics(ui, layout, true);
+    if (!ui->list_metrics.title_font) ui->list_metrics.title_font = LV_FONT_DEFAULT;
+    if (!ui->list_metrics.subtitle_font) ui->list_metrics.subtitle_font = LV_FONT_DEFAULT;
+    ui->list_row_pad = ui_px(ui, 10);
+    const int32_t inset = ui_px(ui, SETTINGS_CARD_INSET);
+    ui->list_windowed = count > list_visible_capacity(ui) && !navigation_keypad_group(ui) &&
+        count <= (size_t)(INT32_MAX - 2 * inset) / ui->list_metrics.height;
+    if (ui->list_windowed) {
+        lv_obj_set_layout(section, LV_LAYOUT_NONE);
+        lv_obj_set_height(section, (int32_t)count * ui->list_metrics.height + 2 * inset);
+    }
+    lv_style_init(&ui->list_row_style);
+    lv_style_set_width(&ui->list_row_style, LV_PCT(100));
+    lv_style_set_height(&ui->list_row_style, ui->list_metrics.height);
+    lv_style_set_pad_all(&ui->list_row_style, 0);
+    lv_style_set_border_width(&ui->list_row_style, 0);
+    lv_style_set_bg_opa(&ui->list_row_style, LV_OPA_TRANSP);
+    lv_style_init(&ui->list_pressed_style);
+    lv_style_set_radius(&ui->list_pressed_style, ui_px(ui, 8));
+    lv_style_set_bg_color(&ui->list_pressed_style, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH));
+    lv_style_set_bg_opa(&ui->list_pressed_style, LV_OPA_COVER);
+
+    lv_style_init(&ui->list_focus_style);
+    lv_style_set_outline_width(&ui->list_focus_style, ui_px(ui, 2));
+    lv_style_set_outline_color(&ui->list_focus_style, color_token(ui, PXSYS_COLOR_ACCENT));
+    return section;
+}
+
+static lv_obj_t* make_list_row(pxsys_reference_lvgl_t* ui, lv_obj_t* section,
+                               size_t index, const char* identity) {
+    lv_obj_t* row = lv_obj_class_create_obj(&settings_list_row_class, section);
+    lv_obj_class_init_obj(row);
+    ((settings_list_row_t*)row)->focus_key = navigation_text_key(identity);
+    lv_obj_set_user_data(row, (void*)(uintptr_t)index);
+    lv_obj_add_style(row, &ui->list_row_style, LV_PART_MAIN);
+    lv_obj_add_style(row, &ui->list_pressed_style, LV_STATE_PRESSED);
+    lv_obj_add_style(row, &ui->list_focus_style, LV_STATE_FOCUS_KEY);
+    pxsys_lvgl_remove_flags(row, LV_OBJ_FLAG_SCROLLABLE);
+    if (ui->list_windowed) lv_obj_set_y(row, (int32_t)index * ui->list_metrics.height);
+    return row;
+}
+
 static void build_app_manager(pxsys_reference_lvgl_t* ui,
                               const pxsys_reference_layout_t* layout) {
     lv_obj_t* section;
@@ -10188,52 +11273,18 @@ static void build_app_manager(pxsys_reference_lvgl_t* ui,
         lv_obj_set_width(label, LV_PCT(100));
         return;
     }
-    section = make_settings_section(ui, ui->content, NULL);
+    section = make_list_section(ui, layout, ui->managed_app_count);
     ui->managed_app_rows = section;
-    const bool compact = layout->size_class == PXSYS_UI_SIZE_COMPACT;
-    const lv_font_t* title_font = typography_font(ui, PXSYS_TYPOGRAPHY_BODY);
-    const lv_font_t* detail_font = typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION);
-    ui->managed_title_font = title_font ? title_font : LV_FONT_DEFAULT;
-    ui->managed_detail_font = detail_font ? detail_font : LV_FONT_DEFAULT;
-    ui->managed_row_pad = ui_px(ui, 10);
-    ui->managed_text_gap = ui_px(ui, 3);
-    ui->managed_icon_size = ui_px(ui, compact ? 28 : 30);
-    const int32_t text_height = ui->managed_title_font->line_height +
-        ui->managed_text_gap + ui->managed_detail_font->line_height;
-    ui->managed_row_height = LV_MAX(ui_px(ui, compact ? 46 : 50), text_height + ui_px(ui, 12));
-
-    lv_style_init(&ui->managed_row_style);
-    lv_style_set_width(&ui->managed_row_style, LV_PCT(100));
-    lv_style_set_height(&ui->managed_row_style, ui->managed_row_height);
-    lv_style_set_pad_all(&ui->managed_row_style, 0);
-    lv_style_set_border_width(&ui->managed_row_style, 1);
-    lv_style_set_border_post(&ui->managed_row_style, true);
-    lv_style_set_border_side(&ui->managed_row_style, LV_BORDER_SIDE_BOTTOM);
-    lv_style_set_border_color(&ui->managed_row_style, color_token(ui, PXSYS_COLOR_OUTLINE_VARIANT));
-    lv_style_set_bg_opa(&ui->managed_row_style, LV_OPA_TRANSP);
-    lv_style_init(&ui->managed_pressed_style);
-    lv_style_set_radius(&ui->managed_pressed_style, ui_px(ui, 8));
-    lv_style_set_bg_color(&ui->managed_pressed_style, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH));
-    lv_style_set_bg_opa(&ui->managed_pressed_style, LV_OPA_COVER);
-
-    /* Every entry remains focusable by a controller. Its text and fallback
-     * are drawn only when visible, and no offscreen image widgets are built. */
-    for (index = 0; index < ui->managed_app_count; ++index) {
-        lv_obj_t* row = lv_obj_create(section);
-        lv_obj_add_style(row, &ui->managed_row_style, LV_PART_MAIN);
-        lv_obj_add_style(row, &ui->managed_pressed_style, LV_STATE_PRESSED);
-        pxsys_lvgl_remove_flags(row, LV_OBJ_FLAG_SCROLLABLE);
-        pxsys_lvgl_add_flags(row, LV_OBJ_FLAG_CLICKABLE);
-        navigation_add_focus_key(row, navigation_text_key(ui->managed_apps[index].identity));
-        lv_obj_set_user_data(row, (void*)(uintptr_t)index);
-        lv_obj_add_event_cb(row, draw_managed_app_row, LV_EVENT_DRAW_MAIN, ui);
+    const size_t slots = ui->list_windowed ? list_visible_capacity(ui) : ui->managed_app_count;
+    for (index = 0; index < slots; ++index) {
+        lv_obj_t* row = make_list_row(ui, section, index, ui->managed_apps[index].identity);
         lv_obj_add_event_cb(row, app_row_clicked, LV_EVENT_CLICKED, ui);
     }
-    lv_obj_set_style_border_side(lv_obj_get_child(section, -1), LV_BORDER_SIDE_NONE, 0);
+    if (ui->list_windowed) lv_obj_add_event_cb(ui->content, update_list_window, LV_EVENT_SCROLL, ui);
 
     if (ui->resolve_app_icon != NULL) {
         const size_t capacity = LV_MIN(ui->managed_app_count,
-            ui->display.height / (uint32_t)ui->managed_row_height + 4u);
+            list_visible_capacity(ui));
         ui->managed_icons = ui->allocator.allocate(ui->allocator.context,
                                                   capacity * sizeof(*ui->managed_icons));
         if (ui->managed_icons != NULL) {
@@ -10265,16 +11316,6 @@ static int file_entry_compare(const void* left, const void* right) {
     return strcmp(a->name, b->name);
 }
 
-static void format_file_size(uint64_t size, char* buffer, size_t capacity) {
-    if (size >= UINT64_C(1024) * 1024) {
-        snprintf(buffer, capacity, "%.1f MB",
-                 (double)size / (1024.0 * 1024.0));
-    } else if (size >= UINT64_C(1024)) {
-        snprintf(buffer, capacity, "%.1f KB", (double)size / 1024.0);
-    } else {
-        snprintf(buffer, capacity, "%u B", (unsigned)size);
-    }
-}
 
 static void release_file_entries(pxsys_reference_lvgl_t* ui) {
     if (ui->file_entries != NULL)
@@ -10532,7 +11573,6 @@ static pxsys_status_t open_file(pxsys_reference_lvgl_t* ui, const pxsys_referenc
             page_close_dialogs(ui);
             return PXSYS_STATUS_NO_MEMORY;
         }
-        lv_obj_set_width(row, LV_PCT(100));
         lv_obj_add_event_cb(row, file_open_choice_deleted, LV_EVENT_DELETE, choice);
     }
     if (has_default && ui->file_default_save) {
@@ -10595,6 +11635,9 @@ static void show_file_properties(pxsys_reference_lvgl_t* ui,
         pxsys_reference_layout_compute(&ui->display, &layout) != PXSYS_STATUS_OK)
         return;
     ui->file_selected = *entry;
+    entry = &ui->file_selected;
+    if (ui->file_modified && entry->is_directory && !entry->is_mount && !entry->modified_unix_seconds)
+        ui->file_selected.modified_unix_seconds = ui->file_modified(ui->file_manager_context, entry->path);
     ui->app_dialog = make_page_dialog(ui, &layout, &panel);
     lv_obj_add_event_cb(ui->app_dialog, page_dialog_scrim_clicked,
                         LV_EVENT_CLICKED, ui);
@@ -10706,7 +11749,7 @@ static void file_entry_clicked(lv_event_t* event) {
     if (entry->is_directory) {
         snprintf(ui->file_path, sizeof(ui->file_path), "%s", entry->path);
         ui->file_entries_loaded = 0;
-        rebuild(ui);
+        rebuild_page(ui);
         return;
     }
     const char* extension = strrchr(entry->name, '.');
@@ -10817,14 +11860,12 @@ static void file_manager_up_clicked(lv_event_t* event) {
     slash = strrchr(ui->file_path, '/');
     if (slash != NULL) *slash = '\0';
     ui->file_entries_loaded = 0;
-    rebuild(ui);
+    rebuild_page(ui);
 }
 
 static void build_file_manager(pxsys_reference_lvgl_t* ui,
                                const pxsys_reference_layout_t* layout) {
-    lv_obj_t* section;
     lv_obj_t* label;
-    size_t index;
     page_content_init(ui, layout);
     if (!ui->file_entries_loaded) ui->file_entries_loaded = file_manager_reload(ui);
     lv_obj_t* path = lv_obj_create(ui->content);
@@ -10838,7 +11879,7 @@ static void build_file_manager(pxsys_reference_lvgl_t* ui,
     lv_obj_set_style_bg_color(path, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_LOW), 0);
     lv_obj_set_style_bg_opa(path, LV_OPA_COVER, 0);
     if (ui->file_path[0] != '\0')
-        make_settings_header_button(ui, path, LV_SYMBOL_UP, 0xF077,
+        make_settings_header_action(ui, path, LV_SYMBOL_UP, 0xF077,
                                     file_manager_up_clicked);
     label = make_label(path, ui->file_path[0] == '\0' ? "/" : ui->file_path,
                        typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION),
@@ -10897,37 +11938,170 @@ static void build_file_manager(pxsys_reference_lvgl_t* ui,
         lv_obj_set_width(label, LV_PCT(100));
         return;
     }
-    section = make_settings_section(ui, ui->content, NULL);
-    for (index = 0; index < ui->file_entry_count; ++index) {
-        pxsys_reference_file_entry_t* entry = &ui->file_entries[index];
-        char subtitle[64];
-        lv_obj_t* row;
-        if (entry->is_mount) {
-            snprintf(subtitle, sizeof(subtitle), "%s",
-                     translated(ui, "settings.files.volume", "Storage volume"));
-        } else if (entry->is_directory) {
-            snprintf(subtitle, sizeof(subtitle), "%s",
-                     translated(ui, "settings.files.folder", "Folder"));
-        } else {
-            format_file_size(entry->size, subtitle, sizeof(subtitle));
-        }
-        row = make_settings_row(
-            ui, layout, section,
-            entry->is_directory ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_FILE,
-            entry->is_directory ? PXSYS_COLOR_WARNING : PXSYS_COLOR_ACCENT,
-            entry->name, subtitle, file_entry_clicked, ui);
-        navigation_tag_focus(row, entry->path);
-        lv_obj_set_user_data(row, (void*)(uintptr_t)index);
-        lv_obj_remove_event_cb_with_user_data(row, file_entry_clicked, ui);
+    ui->file_rows = make_list_section(ui, layout, ui->file_entry_count);
+    const size_t slots = ui->list_windowed ? list_visible_capacity(ui) : ui->file_entry_count;
+    for (size_t index = 0; index < slots; ++index) {
+        lv_obj_t* row = make_list_row(ui, ui->file_rows, index, ui->file_entries[index].path);
         lv_obj_add_event_cb(row, file_entry_clicked,
                             LV_EVENT_SHORT_CLICKED, ui);
         lv_obj_add_event_cb(row, file_entry_long_pressed,
                             LV_EVENT_LONG_PRESSED, ui);
-        if (entry->is_directory) add_settings_chevron(ui, row);
     }
+    if (ui->list_windowed) lv_obj_add_event_cb(ui->content, update_list_window, LV_EVENT_SCROLL, ui);
 }
 
 #endif /* PXSYS_REFERENCE_UI_BUILTIN_SETTINGS */
+
+static void build_navigation_chrome(pxsys_reference_lvgl_t* ui,
+                                    const pxsys_reference_layout_t* layout) {
+    lv_obj_t* back_gesture = NULL;
+    lv_obj_t* navigation;
+    lv_obj_t* action;
+    /* Keep a trusted edge target even when an App requests hidden chrome. */
+    if (ui->active_chrome & PXSYS_REFERENCE_UI_NAVIGATION_BAR) {
+        int visible = navigation_bar_is_visible(ui);
+        int gesture_height = (int)gesture_strip_height(layout);
+        navigation = lv_obj_create(ui->root);
+        ui->navigation_bar = navigation;
+        style_plain(navigation);
+        if (ui->navigation_mode == PXSYS_NAVIGATION_GESTURES) {
+            lv_obj_set_pos(navigation, 0,
+                           (int32_t)ui->display.height - gesture_height);
+            lv_obj_set_size(navigation, (lv_coord_t)ui->display.width,
+                            gesture_height);
+            lv_obj_set_style_bg_opa(navigation, LV_OPA_TRANSP, 0);
+            if (visible) style_bar_background(ui, navigation, 1);
+#if PXSYS_REFERENCE_UI_GESTURE_HANDLE
+            if (visible) {
+                action = lv_obj_create(navigation);
+                style_plain(action);
+                lv_obj_set_size(
+                    action,
+                    layout->size_class == PXSYS_UI_SIZE_COMPACT ? 56 : 84, 4);
+                lv_obj_set_style_radius(action, LV_RADIUS_CIRCLE, 0);
+                lv_obj_set_style_bg_color(
+                    action, bar_icon_color(ui, 1, PXSYS_COLOR_TEXT_PRIMARY), 0);
+                lv_obj_set_style_bg_opa(action, LV_OPA_COVER, 0);
+                lv_obj_align(action, LV_ALIGN_BOTTOM_MID, 0, -5);
+                ui->navigation_handle = action;
+                ui->navigation_handle_width =
+                    layout->size_class == PXSYS_UI_SIZE_COMPACT ? 56 : 84;
+            }
+#endif
+            pxsys_lvgl_add_flags(navigation,
+                            LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+            lv_obj_add_event_cb(navigation, navigation_gesture_event,
+                                LV_EVENT_PRESSED, ui);
+            lv_obj_add_event_cb(navigation, navigation_gesture_event,
+                                LV_EVENT_PRESSING, ui);
+            lv_obj_add_event_cb(navigation, navigation_gesture_event,
+                                LV_EVENT_RELEASED, ui);
+            lv_obj_add_event_cb(navigation, navigation_gesture_event,
+                                LV_EVENT_GESTURE, ui);
+        } else if (!visible) {
+            lv_obj_set_pos(navigation, 0,
+                           (int32_t)ui->display.height - gesture_height);
+            lv_obj_set_size(navigation, (lv_coord_t)ui->display.width,
+                            gesture_height);
+            lv_obj_set_style_bg_opa(navigation, LV_OPA_TRANSP, 0);
+            pxsys_lvgl_add_flags(navigation,
+                            LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+            lv_obj_add_event_cb(navigation, transient_navigation_reveal_event,
+                                LV_EVENT_PRESSED, ui);
+            lv_obj_add_event_cb(navigation, transient_navigation_reveal_event,
+                                LV_EVENT_RELEASED, ui);
+            lv_obj_add_event_cb(navigation, transient_navigation_reveal_event,
+                                LV_EVENT_PRESS_LOST, ui);
+        } else {
+            int32_t action_width;
+            int32_t action_height;
+            lv_obj_set_pos(navigation, layout->navigation_bar.x,
+                           layout->navigation_bar.y);
+            lv_obj_set_size(navigation, (lv_coord_t)layout->navigation_bar.width,
+                            (lv_coord_t)layout->navigation_bar.height);
+            style_bar_background(ui, navigation, 1);
+            int32_t inset = 0, y_offset = 0;
+            action_width = (int32_t)layout->navigation_bar.width / 3;
+            action_height = layout->navigation_bar.height > 8
+                                ? (int32_t)layout->navigation_bar.height - 8 : 1;
+            if (layout->round_bands) {
+                action_height = layout->navigation_bar.height - (int32_t)ui->display.height / 18;
+                pxsys_rect_t band = pxsys_reference_circle_band(ui->display.width,
+                    layout->navigation_bar.y, action_height, layout->outer_padding / 2);
+                action_width = band.width / 3;
+                inset = band.x;
+                y_offset = (action_height - (int32_t)layout->navigation_bar.height) / 2;
+            }
+            action = make_navigation_action(ui, navigation,
+                                            NAVIGATION_ICON_BACK, back_clicked);
+            lv_obj_set_size(action, action_width, action_height);
+            lv_obj_align(action, LV_ALIGN_LEFT_MID, inset, y_offset);
+            action = make_navigation_action(ui, navigation,
+                                            NAVIGATION_ICON_HOME, home_clicked);
+            lv_obj_set_size(action, action_width, action_height);
+            lv_obj_align(action, LV_ALIGN_CENTER, 0, y_offset);
+            action = make_navigation_action(
+                ui, navigation, NAVIGATION_ICON_RECENTS, recents_clicked);
+            lv_obj_set_size(action, action_width, action_height);
+            lv_obj_align(action, LV_ALIGN_RIGHT_MID, -inset, y_offset);
+        }
+    }
+    if (ui->navigation_mode == PXSYS_NAVIGATION_GESTURES &&
+        ui->back_gesture_enabled &&
+        (PXSYS_REFERENCE_UI_BACK_GESTURE || ui->back_gesture != NULL)) {
+        int32_t top = (int32_t)layout->safe_area.y;
+        int32_t bottom = (int32_t)ui->display.height -
+                         (int32_t)gesture_strip_height(layout);
+        /* Cover the physical edge and the safe margin beside the content. */
+        uint32_t edge_width = ui->back_gesture_edge_width != 0
+                                  ? ui->back_gesture_edge_width
+                                  : pxsys_reference_layout_back_gesture_width();
+        if ((ui->active_chrome & PXSYS_REFERENCE_UI_STATUS_BAR) &&
+            status_bar_is_visible(ui))
+            top = layout->round_bands ? (int32_t)layout->status_bar.height : top + (int32_t)layout->status_bar.height;
+        if (bottom > top) {
+            ui->back_gesture_override = 0;
+            ui->navigation_back_tap_armed = 0;
+            ui->navigation_back_tap_target = NULL;
+            back_gesture = lv_obj_create(ui->root);
+            style_plain(back_gesture);
+            lv_obj_set_pos(back_gesture, 0, top);
+            lv_obj_set_size(back_gesture,
+                            pxsys_reference_layout_back_gesture_inset(layout, edge_width), bottom - top);
+            lv_obj_set_style_bg_opa(back_gesture, LV_OPA_TRANSP, 0);
+            pxsys_lvgl_add_flags(back_gesture,
+                            LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+            lv_obj_add_event_cb(back_gesture, navigation_back_gesture_event,
+                                LV_EVENT_PRESSED, ui);
+            lv_obj_add_event_cb(back_gesture, navigation_back_gesture_event,
+                                LV_EVENT_PRESSING, ui);
+            lv_obj_add_event_cb(back_gesture, navigation_back_gesture_event,
+                                LV_EVENT_RELEASED, ui);
+            lv_obj_add_event_cb(back_gesture, navigation_back_gesture_event,
+                                LV_EVENT_PRESS_LOST, ui);
+        }
+    }
+    /* Content is constructed after the status bar, so creation order alone
+     * would put Home/Settings above system chrome. Reassert the invariant at
+     * the end of every rebuild; this also protects against scroll overflow and
+     * page transition transforms. */
+    if (ui->status_bar != NULL) lv_obj_move_foreground(ui->status_bar);
+    if (back_gesture != NULL) lv_obj_move_foreground(back_gesture);
+    if (ui->navigation_bar != NULL) lv_obj_move_foreground(ui->navigation_bar);
+}
+
+static bool can_reuse_page_chrome(pxsys_reference_lvgl_t* ui) {
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS && PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    if (ui->dismissing_dialog != NULL) return false;
+#endif
+    return ui->page_host != NULL && ui->content != NULL && ui->content_active &&
+           ui->active_page != REFERENCE_PAGE_HOME && !ui->locked &&
+           !ui->status_bar_rebuild_pending && ui->notification_shade == NULL &&
+           ui->power_menu == NULL && !task_switcher_is_open(ui) &&
+           ui->app_dialog == NULL && ui->confirm_dialog == NULL &&
+           ui->navigation_back_indicator == NULL && !ui->back_gesture_override &&
+           !status_interaction_active(ui);
+}
 
 static bool page_has_header_back(pxsys_reference_lvgl_t* ui) {
     if (ui->active_page != REFERENCE_PAGE_FILE_MANAGER) return true;
@@ -10940,11 +12114,8 @@ static bool page_has_header_back(pxsys_reference_lvgl_t* ui) {
                                  &ui->identities[REFERENCE_PAGE_SETTINGS]);
 }
 
-static void rebuild(pxsys_reference_lvgl_t* ui) {
+static void rebuild_view(pxsys_reference_lvgl_t* ui, bool page_change) {
     pxsys_reference_layout_t layout;
-    lv_obj_t* navigation;
-    lv_obj_t* action;
-    lv_obj_t* back_gesture = NULL;
     if (!ui_valid(ui) || ui->root == NULL) return;
     if (ui->rebuild_suspended) {
         ui->rebuild_requested = 1;
@@ -10953,12 +12124,13 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
     ui->rebuild_requested = 0;
     const uint32_t rebuild_started = lv_tick_get();
     (void)rebuild_started; /* LV_LOG_USER may be compiled out. */
+    if (pxsys_reference_layout_compute(&ui->display, &layout) != PXSYS_STATUS_OK)
+        return;
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
     const reference_page_t previous_title_page =
         ui->title != NULL ? ui->rendered_page : REFERENCE_PAGE_HOME;
 #endif
-    if (pxsys_reference_layout_compute(&ui->display, &layout) != PXSYS_STATUS_OK)
-        return;
+    const bool keep_chrome = page_change && can_reuse_page_chrome(ui);
     navigation_back_tap_clear(ui);
     /* The touch target overlays content. Only a visible gesture handle needs
      * an exclusive strip; otherwise return the reservation to the page. */
@@ -10986,7 +12158,7 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
     prune_task_previews(ui);
 #endif
-    application_backdrop_apply(ui);
+    if (!keep_chrome) application_backdrop_apply(ui);
     /* content_active/active_page may already describe the incoming task. The
      * old tree still belongs to rendered_view_key until it is deleted. */
     navigation_state_capture(ui);
@@ -11004,6 +12176,9 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
     }
     ui->file_edit_input = NULL;
     ui->file_edit_error = NULL;
+#if PXSYS_REFERENCE_UI_WIFI || PXSYS_REFERENCE_UI_CELLULAR
+    memset(ui->settings_network_rows, 0, sizeof(ui->settings_network_rows));
+#endif
 #if REFERENCE_BT_SETTINGS
     ui->settings_bluetooth_switch = NULL;
     ui->settings_bluetooth_watch = false;
@@ -11045,6 +12220,9 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
         ui->notification_shade = NULL;
         ui->notification_motion_pending = 0;
         ui->notification_viewport = NULL;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+        ui->notification_gesture_surface = NULL;
+#endif
         ui->notification_panel = NULL;
         ui->notification_grip = NULL;
         ui->notification_content = NULL;
@@ -11056,7 +12234,7 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     if (ui->chooser_epoch) page_close_dialogs(ui);
 #endif
-    /* Dialogs are children of root and are deleted by lv_obj_clean(). */
+    /* Native page dialogs are children of root and are deleted by lv_obj_clean(). */
     ui->app_dialog = NULL;
     ui->confirm_dialog = NULL;
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS && PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
@@ -11070,58 +12248,82 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
     ui->page_opaque_section = NULL;
     launcher_drag_finish(ui, NULL);
     ui->launcher_long_pressed = 0;
-    lv_obj_clean(ui->root);
+#if LV_USE_SNAPSHOT
+    /* The ordered tiles are still alive here. Transfer ownership of only the
+     * visible rasters before their widgets are deleted, without copying pixels. */
+    launcher_keep_visible_thumbnails(ui);
+#endif
+    if (keep_chrome) {
+        lv_obj_delete(navigation_page_root(ui));
+        ui->navigation_back_ready = 0;
+        ui->navigation_back_cancelled = 0;
+    } else {
+        lv_obj_clean(ui->root);
+        ui->page_host = NULL;
+    }
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
-    release_managed_app_view(ui);
+    release_settings_list_view(ui);
     if (!ui->content_active || ui->active_page != REFERENCE_PAGE_FILE_MANAGER)
         release_file_entries(ui);
 #endif
+    release_settings_row_styles(ui);
     if (!ui->content_active || (ui->active_page != REFERENCE_PAGE_APP_MANAGER &&
-                                ui->active_page != REFERENCE_PAGE_INPUT_METHOD_APPS))
+                                ui->active_page != REFERENCE_PAGE_INPUT_METHOD_APPS &&
+                                ui->active_page != REFERENCE_PAGE_APP_DETAIL))
         release_managed_apps(ui);
-    /* The old launcher images no longer have widgets borrowing them. Release
-     * their decoded caches even when the next view is an app or Settings;
-     * retaining them until home is rebuilt fragments the next app's heap. */
+    /* Widgets have gone away. Drop any original sources and off-page rasters. */
     release_launcher_icons(ui);
-    ui->status_bar = NULL;
-    ui->status_clock = NULL;
-    ui->navigation_bar = NULL;
-    ui->navigation_handle = NULL;
-    ui->navigation_back_indicator = NULL;
-    lv_obj_set_pos(ui->root, 0, 0);
-    lv_obj_set_size(ui->root, (lv_coord_t)ui->display.width,
-                    (lv_coord_t)ui->display.height);
-    lv_obj_set_style_bg_color(ui->root,
-                              color_token(ui, PXSYS_COLOR_BACKGROUND), 0);
-    lv_obj_set_style_bg_opa(ui->root,
-                            ui->content_active ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    if (!keep_chrome) {
+        ui->status_bar = NULL;
+        ui->status_clock = NULL;
+        ui->navigation_bar = NULL;
+        ui->navigation_handle = NULL;
+        ui->navigation_back_indicator = NULL;
+        lv_obj_set_pos(ui->root, 0, 0);
+        lv_obj_set_size(ui->root, (lv_coord_t)ui->display.width,
+                        (lv_coord_t)ui->display.height);
+        lv_obj_set_style_bg_color(ui->root,
+                                  color_token(ui, PXSYS_COLOR_BACKGROUND), 0);
+        lv_obj_set_style_bg_opa(ui->root,
+                                ui->content_active ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        if (ui->content_active && ui->active_page != REFERENCE_PAGE_HOME) {
+            /* The body is replaced below the existing chrome on local routes. */
+            ui->page_host = lv_obj_create(ui->root);
+            if (ui->page_host != NULL) {
+                style_plain(ui->page_host);
+                lv_obj_set_size(ui->page_host, LV_PCT(100), LV_PCT(100));
+            }
+        }
 #if PXSYS_REFERENCE_UI_ENABLE_WALLPAPER
-    if (ui->content_active && ui->active_page == REFERENCE_PAGE_HOME &&
-        (ui->features & PXSYS_REFERENCE_UI_WALLPAPER))
-        build_home_wallpaper(ui);
+        if (ui->content_active && ui->active_page == REFERENCE_PAGE_HOME &&
+            (ui->features & PXSYS_REFERENCE_UI_WALLPAPER))
+            build_home_wallpaper(ui);
 #endif
 
-    if ((ui->active_chrome & PXSYS_REFERENCE_UI_STATUS_BAR) &&
-        (status_bar_mode(ui) != PXSYS_WINDOW_BAR_HIDDEN ||
-         (ui->features & PXSYS_REFERENCE_UI_NOTIFICATION_SHADE))) {
-        if (status_bar_is_visible(ui)) {
-            build_status_bar(ui, &layout);
-        } else {
-            lv_obj_t* catcher = lv_obj_create(ui->root);
-            int32_t height = layout.safe_area.y + 10;
-            if (height < 14) height = 14;
-            style_plain(catcher);
-            ui->status_bar = catcher;
-            lv_obj_set_pos(catcher, 0, 0);
-            lv_obj_set_size(catcher, (lv_coord_t)ui->display.width, height);
-            lv_obj_set_style_bg_opa(catcher, LV_OPA_TRANSP, 0);
-            pxsys_lvgl_add_flags(catcher,
-                            LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
-            lv_obj_add_event_cb(catcher, status_bar_event, LV_EVENT_PRESSED, ui);
-            lv_obj_add_event_cb(catcher, status_bar_event, LV_EVENT_PRESSING, ui);
-            lv_obj_add_event_cb(catcher, status_bar_event, LV_EVENT_RELEASED, ui);
-            lv_obj_add_event_cb(catcher, status_bar_event, LV_EVENT_PRESS_LOST, ui);
+        if ((ui->active_chrome & PXSYS_REFERENCE_UI_STATUS_BAR) &&
+            (status_bar_mode(ui) != PXSYS_WINDOW_BAR_HIDDEN ||
+             (ui->features & PXSYS_REFERENCE_UI_NOTIFICATION_SHADE))) {
+            if (status_bar_is_visible(ui)) {
+                build_status_bar(ui, &layout);
+            } else {
+                lv_obj_t* catcher = lv_obj_create(ui->root);
+                int32_t height = layout.round_bands ? (int32_t)gesture_strip_height(&layout) : layout.safe_area.y + 10;
+                if (height < 14) height = 14;
+                style_plain(catcher);
+                ui->status_bar = catcher;
+                lv_obj_set_pos(catcher, 0, 0);
+                lv_obj_set_size(catcher, (lv_coord_t)ui->display.width, height);
+                lv_obj_set_style_bg_opa(catcher, LV_OPA_TRANSP, 0);
+                pxsys_lvgl_add_flags(catcher,
+                                LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+                lv_obj_add_event_cb(catcher, status_bar_event, LV_EVENT_PRESSED, ui);
+                lv_obj_add_event_cb(catcher, status_bar_event, LV_EVENT_PRESSING, ui);
+                lv_obj_add_event_cb(catcher, status_bar_event, LV_EVENT_RELEASED, ui);
+                lv_obj_add_event_cb(catcher, status_bar_event, LV_EVENT_PRESS_LOST, ui);
+            }
         }
+    } else if (ui->status_clock != NULL) {
+        (void)status_clock_refresh(ui);
     }
 
     ui->page_frame = NULL;
@@ -11141,27 +12343,37 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
         const bool fixed_header = (int32_t)layout.content.height >= list_top + ui_px(ui, 88) &&
             (settings || ui->active_page == REFERENCE_PAGE_BLUETOOTH || ui->active_page == REFERENCE_PAGE_APP_MANAGER ||
              ui->active_page == REFERENCE_PAGE_INPUT_METHOD_APPS || ui->active_page == REFERENCE_PAGE_LANGUAGE ||
-             (ui->active_page == REFERENCE_PAGE_FILE_MANAGER && ui->file_edit_mode == 0) ||
+             ui->active_page == REFERENCE_PAGE_APP_DETAIL || (ui->active_page == REFERENCE_PAGE_FILE_MANAGER && ui->file_edit_mode == 0) ||
              (ui->active_page == REFERENCE_PAGE_WIFI && ui->wifi_input_stage == 0));
         int32_t viewport_height = (int32_t)layout.content.height;
         int32_t bottom_padding = 0;
-        if (!home && (!has_navigation_bar(ui) ||
+        if (!home && !layout.round_bands && (!has_navigation_bar(ui) ||
                       ui->navigation_mode == PXSYS_NAVIGATION_GESTURES)) {
             /* Keep the last row clear of the bottom gesture target. */
             const int32_t safe_bottom = layout.safe_area.y + (int32_t)layout.safe_area.height;
             bottom_padding = LV_MAX(0, safe_bottom - layout.content.y - viewport_height);
             viewport_height += bottom_padding;
         }
-        const int32_t frame_x = fixed_header ? layout.safe_area.x : 0;
+        pxsys_rect_t list_bounds = layout.safe_area;
+        pxsys_rect_t header_bounds = layout.content;
+        if (layout.round_bands) {
+            const uint32_t header = fixed_header ? (uint32_t)list_top : 0;
+            list_bounds = pxsys_reference_circle_band(ui->display.width, layout.content.y + header,
+                                                      viewport_height - header, 0);
+            if (fixed_header)
+                header_bounds = pxsys_reference_circle_band(ui->display.width, layout.content.y,
+                                                            header, layout.outer_padding);
+        }
+        const int32_t frame_x = fixed_header && !layout.round_bands ? layout.safe_area.x : 0;
         const int32_t frame_y = fixed_header ? layout.content.y : 0;
-        lv_obj_t* parent = ui->root;
+        lv_obj_t* parent = ui->page_host != NULL ? ui->page_host : ui->root;
         if (fixed_header) {
             /* Scrolling invalidates the viewport. Keep the header outside it
              * so the title and its actions stay put without being redrawn. */
-            ui->page_frame = lv_obj_create(ui->root);
+            ui->page_frame = lv_obj_create(parent);
             style_plain(ui->page_frame);
             lv_obj_set_pos(ui->page_frame, frame_x, frame_y);
-            lv_obj_set_size(ui->page_frame, (int32_t)layout.safe_area.width, viewport_height);
+            lv_obj_set_size(ui->page_frame, layout.round_bands ? (int32_t)ui->display.width : (int32_t)layout.safe_area.width, viewport_height);
             parent = ui->page_frame;
         }
         ui->content = lv_obj_create(parent);
@@ -11177,11 +12389,11 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
             /* The cards use the regular screen margins. Keep a separate
              * scrollbar gutter so the indicator does not overlap them. */
             const int32_t content_right = layout.content.x + (int32_t)layout.content.width;
-            const int32_t safe_right = layout.safe_area.x + (int32_t)layout.safe_area.width;
-            const int32_t left_padding = layout.content.x - layout.safe_area.x;
-            const int32_t right_padding = safe_right - content_right;
-            lv_obj_set_x(ui->content, layout.safe_area.x - frame_x);
-            lv_obj_set_width(ui->content, (lv_coord_t)layout.safe_area.width);
+            const int32_t safe_right = list_bounds.x + (int32_t)list_bounds.width;
+            const int32_t left_padding = layout.round_bands ? layout.outer_padding / 2 : layout.content.x - list_bounds.x;
+            const int32_t right_padding = layout.round_bands ? left_padding : safe_right - content_right;
+            lv_obj_set_x(ui->content, list_bounds.x - frame_x);
+            lv_obj_set_width(ui->content, (lv_coord_t)list_bounds.width);
             lv_obj_set_style_pad_left(ui->content, left_padding, 0);
             lv_obj_set_style_pad_right(ui->content, right_padding, 0);
             if (bottom_padding > 0)
@@ -11216,8 +12428,11 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
                 title_key = "settings.wifi";
                 title_default = "Wi-Fi";
             } else if (ui->active_page == REFERENCE_PAGE_LANGUAGE) {
-                title_key = "settings.language";
+                title_key = "language.title";
                 title_default = "Language";
+            } else if (ui->active_page == REFERENCE_PAGE_APP_DETAIL) {
+                title_key = "settings.apps.detail_title";
+                title_default = "App details";
             } else if (ui->active_page == REFERENCE_PAGE_APPEARANCE) {
                 title_key = "settings.appearance";
                 title_default = "Appearance";
@@ -11229,48 +12444,37 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
                 title_default = "Input method apps";
             }
             lv_obj_t* title_parent = fixed_header ? ui->page_frame : ui->content;
-            if (!settings) {
-                lv_obj_t* header = lv_obj_create(fixed_header ? ui->page_frame : ui->content);
-                style_plain(header);
-                lv_obj_set_size(header, fixed_header ? (int32_t)layout.content.width :
-                                LV_PCT(100), header_height);
-                if (fixed_header) {
-                    lv_obj_set_pos(header, layout.content.x - frame_x, 0);
-                    lv_obj_move_to_index(header, 0);
-                }
-                lv_obj_set_layout(header, LV_LAYOUT_FLEX);
-                lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
-                lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START,
-                                      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-                lv_obj_set_style_pad_column(header, ui_px(ui, 10), 0);
-                if (page_has_header_back(ui)) {
-                    lv_obj_t* back = make_settings_header_button(
-                        ui, header, LV_SYMBOL_LEFT, 0xF053, back_clicked);
-                    navigation_tag_focus(back, "navigation.back");
-                }
-                title_parent = header;
-            }
-            ui->title = make_label(title_parent,
-                                   translated(ui, title_key, title_default),
-                                   title_font,
-                                   color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
+            const char* title_text = translated(ui, title_key, title_default);
             if (settings) {
-                if (fixed_header) lv_obj_set_pos(ui->title, layout.content.x - frame_x, 0);
-                lv_obj_set_size(ui->title, fixed_header ? (int32_t)layout.content.width : LV_PCT(100),
+                ui->title = make_label(title_parent, title_text, title_font,
+                                       color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
+                if (fixed_header) lv_obj_set_pos(ui->title, header_bounds.x - frame_x, 0);
+                lv_obj_set_size(ui->title, fixed_header ? (int32_t)header_bounds.width : LV_PCT(100),
                                 title_height);
             } else {
-                lv_obj_set_flex_grow(ui->title, 1);
+                const pxa_lvgl_page_header_style_t style = reference_page_header_style(ui, title_font);
+                lv_obj_t* header = pxa_lvgl_page_header_create(title_parent,
+                    fixed_header ? (int32_t)header_bounds.width : LV_PCT(100), header_height, &style);
+                if (fixed_header) {
+                    lv_obj_set_pos(header, header_bounds.x - frame_x, 0);
+                    lv_obj_move_to_index(header, 0);
+                }
+                if (page_has_header_back(ui)) {
+                    lv_obj_t* back = pxa_lvgl_page_header_back_create(header, &style, back_clicked, ui);
+                    navigation_tag_focus(back, "navigation.back");
+                }
+                ui->title = pxa_lvgl_page_header_title_create(header, title_text, &style);
             }
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
             if (ui->active_page == REFERENCE_PAGE_FILE_MANAGER &&
                 ui->file_action != NULL && ui->file_edit_mode == 0) {
-                lv_obj_t* add = make_settings_header_button(
-                    ui, title_parent, LV_SYMBOL_PLUS, 0xF067, file_new_folder_clicked);
+                lv_obj_t* add = make_settings_header_action(ui, lv_obj_get_parent(ui->title),
+                    LV_SYMBOL_PLUS, 0xF067, file_new_folder_clicked);
                 navigation_tag_focus(add, "settings.files.new_folder");
             }
             if (ui->active_page == REFERENCE_PAGE_WIFI && ui->wifi_input_stage == 0) {
-                lv_obj_t* add = make_settings_header_button(
-                    ui, title_parent, LV_SYMBOL_PLUS, 0xF067, wifi_add_clicked);
+                lv_obj_t* add = make_settings_header_action(
+                    ui, lv_obj_get_parent(ui->title), LV_SYMBOL_PLUS, 0xF067, wifi_add_clicked);
                 navigation_tag_focus(add, "settings.wifi.add");
             }
 #endif
@@ -11298,6 +12502,8 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
             build_sound_settings(ui, &layout);
         else if (ui->active_page == REFERENCE_PAGE_DEVICE_INFO)
             build_device_info_page(ui, &layout);
+        else if (ui->active_page == REFERENCE_PAGE_APP_DETAIL)
+            build_app_detail(ui, &layout);
         else if (ui->active_page == REFERENCE_PAGE_APP_MANAGER || ui->active_page == REFERENCE_PAGE_INPUT_METHOD_APPS)
             build_app_manager(ui, &layout);
         else if (ui->active_page == REFERENCE_PAGE_FILE_MANAGER)
@@ -11311,128 +12517,7 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
 #endif
     }
 
-    /* Keep a trusted edge target even when an App requests hidden chrome. */
-    if (ui->active_chrome & PXSYS_REFERENCE_UI_NAVIGATION_BAR) {
-        int visible = navigation_bar_is_visible(ui);
-        int gesture_height = (int)gesture_strip_height(&layout);
-        navigation = lv_obj_create(ui->root);
-        ui->navigation_bar = navigation;
-        style_plain(navigation);
-        if (ui->navigation_mode == PXSYS_NAVIGATION_GESTURES) {
-            lv_obj_set_pos(navigation, 0,
-                           (int32_t)ui->display.height - gesture_height);
-            lv_obj_set_size(navigation, (lv_coord_t)ui->display.width,
-                            gesture_height);
-            lv_obj_set_style_bg_opa(navigation, LV_OPA_TRANSP, 0);
-            if (visible) style_bar_background(ui, navigation, 1);
-#if PXSYS_REFERENCE_UI_GESTURE_HANDLE
-            if (visible) {
-                action = lv_obj_create(navigation);
-                style_plain(action);
-                lv_obj_set_size(
-                    action,
-                    layout.size_class == PXSYS_UI_SIZE_COMPACT ? 56 : 84, 4);
-                lv_obj_set_style_radius(action, LV_RADIUS_CIRCLE, 0);
-                lv_obj_set_style_bg_color(
-                    action, bar_icon_color(ui, 1, PXSYS_COLOR_TEXT_PRIMARY), 0);
-                lv_obj_set_style_bg_opa(action, LV_OPA_COVER, 0);
-                lv_obj_align(action, LV_ALIGN_BOTTOM_MID, 0, -5);
-                ui->navigation_handle = action;
-                ui->navigation_handle_width =
-                    layout.size_class == PXSYS_UI_SIZE_COMPACT ? 56 : 84;
-            }
-#endif
-            pxsys_lvgl_add_flags(navigation,
-                            LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
-            lv_obj_add_event_cb(navigation, navigation_gesture_event,
-                                LV_EVENT_PRESSED, ui);
-            lv_obj_add_event_cb(navigation, navigation_gesture_event,
-                                LV_EVENT_PRESSING, ui);
-            lv_obj_add_event_cb(navigation, navigation_gesture_event,
-                                LV_EVENT_RELEASED, ui);
-            lv_obj_add_event_cb(navigation, navigation_gesture_event,
-                                LV_EVENT_GESTURE, ui);
-        } else if (!visible) {
-            lv_obj_set_pos(navigation, 0,
-                           (int32_t)ui->display.height - gesture_height);
-            lv_obj_set_size(navigation, (lv_coord_t)ui->display.width,
-                            gesture_height);
-            lv_obj_set_style_bg_opa(navigation, LV_OPA_TRANSP, 0);
-            pxsys_lvgl_add_flags(navigation,
-                            LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
-            lv_obj_add_event_cb(navigation, transient_navigation_reveal_event,
-                                LV_EVENT_PRESSED, ui);
-            lv_obj_add_event_cb(navigation, transient_navigation_reveal_event,
-                                LV_EVENT_RELEASED, ui);
-            lv_obj_add_event_cb(navigation, transient_navigation_reveal_event,
-                                LV_EVENT_PRESS_LOST, ui);
-        } else {
-            int32_t action_width;
-            int32_t action_height;
-            lv_obj_set_pos(navigation, layout.navigation_bar.x,
-                           layout.navigation_bar.y);
-            lv_obj_set_size(navigation, (lv_coord_t)layout.navigation_bar.width,
-                            (lv_coord_t)layout.navigation_bar.height);
-            style_bar_background(ui, navigation, 1);
-            action_width = (int32_t)layout.navigation_bar.width / 3;
-            action_height = layout.navigation_bar.height > 8
-                                ? (int32_t)layout.navigation_bar.height - 8 : 1;
-            action = make_navigation_action(ui, navigation,
-                                            NAVIGATION_ICON_BACK, back_clicked);
-            lv_obj_set_size(action, action_width, action_height);
-            lv_obj_align(action, LV_ALIGN_LEFT_MID, 0, 0);
-            action = make_navigation_action(ui, navigation,
-                                            NAVIGATION_ICON_HOME, home_clicked);
-            lv_obj_set_size(action, action_width, action_height);
-            lv_obj_center(action);
-            action = make_navigation_action(
-                ui, navigation, NAVIGATION_ICON_RECENTS, recents_clicked);
-            lv_obj_set_size(action, action_width, action_height);
-            lv_obj_align(action, LV_ALIGN_RIGHT_MID, 0, 0);
-        }
-    }
-    if (ui->navigation_mode == PXSYS_NAVIGATION_GESTURES &&
-        ui->back_gesture_enabled &&
-        (PXSYS_REFERENCE_UI_BACK_GESTURE || ui->back_gesture != NULL)) {
-        int32_t top = (int32_t)layout.safe_area.y;
-        int32_t bottom = (int32_t)ui->display.height -
-                         (int32_t)gesture_strip_height(&layout);
-        /* Cover the physical edge and the safe margin beside the content. */
-        uint32_t edge_width = ui->back_gesture_edge_width != 0
-                                  ? ui->back_gesture_edge_width
-                                  : pxsys_reference_layout_back_gesture_width();
-        if ((ui->active_chrome & PXSYS_REFERENCE_UI_STATUS_BAR) &&
-            status_bar_is_visible(ui))
-            top += (int32_t)layout.status_bar.height;
-        if (bottom > top) {
-            ui->back_gesture_override = 0;
-            ui->navigation_back_tap_armed = 0;
-            ui->navigation_back_tap_target = NULL;
-            back_gesture = lv_obj_create(ui->root);
-            style_plain(back_gesture);
-            lv_obj_set_pos(back_gesture, 0, top);
-            lv_obj_set_size(back_gesture,
-                            edge_width + layout.safe_area.x, bottom - top);
-            lv_obj_set_style_bg_opa(back_gesture, LV_OPA_TRANSP, 0);
-            pxsys_lvgl_add_flags(back_gesture,
-                            LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
-            lv_obj_add_event_cb(back_gesture, navigation_back_gesture_event,
-                                LV_EVENT_PRESSED, ui);
-            lv_obj_add_event_cb(back_gesture, navigation_back_gesture_event,
-                                LV_EVENT_PRESSING, ui);
-            lv_obj_add_event_cb(back_gesture, navigation_back_gesture_event,
-                                LV_EVENT_RELEASED, ui);
-            lv_obj_add_event_cb(back_gesture, navigation_back_gesture_event,
-                                LV_EVENT_PRESS_LOST, ui);
-        }
-    }
-    /* Content is constructed after the status bar, so creation order alone
-     * would put Home/Settings above system chrome. Reassert the invariant at
-     * the end of every rebuild; this also protects against scroll overflow and
-     * page transition transforms. */
-    if (ui->status_bar != NULL) lv_obj_move_foreground(ui->status_bar);
-    if (back_gesture != NULL) lv_obj_move_foreground(back_gesture);
-    if (ui->navigation_bar != NULL) lv_obj_move_foreground(ui->navigation_bar);
+    if (!keep_chrome) build_navigation_chrome(ui, &layout);
     /* A root hosted directly on layer_top is already above application
      * surfaces. Reordering that root on every status/locale refresh would
      * jump it over newer global overlays such as the lock screen. Custom
@@ -11447,6 +12532,12 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
     toast_reposition(ui);
     if (ui->toast_visible) toast_restack(ui);
     if (ui->volume_osd_visible) volume_osd_restack(ui);
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    if (!ui->content_active) {
+        pxa_lvgl_motion_finish(&ui->toast_motion.timeline);
+        pxa_lvgl_motion_finish(&ui->volume_osd_motion.timeline);
+    }
+#endif
     if (ui->notification_shade_open)
         build_notification_shade(ui, ui->notification_dragging
                                          ? ui->notification_progress : 256);
@@ -11460,6 +12551,14 @@ static void rebuild(pxsys_reference_lvgl_t* ui) {
                     (unsigned)ui->active_page, (unsigned)ui->content_active,
                     (unsigned long)rebuild_started,
                     (unsigned long)lv_tick_elaps(rebuild_started));
+}
+
+static void rebuild(pxsys_reference_lvgl_t* ui) {
+    rebuild_view(ui, false);
+}
+
+static void rebuild_page(pxsys_reference_lvgl_t* ui) {
+    rebuild_view(ui, true);
 }
 
 static void lock_badge_draw(lv_event_t* event) {
@@ -11490,6 +12589,13 @@ static void lock_badge_draw(lv_event_t* event) {
     lv_draw_rect(layer, &draw, &body);
 }
 
+static void lock_hint_text(pxsys_reference_lvgl_t* ui) {
+    const bool ready = lv_obj_has_state(ui->lock_hint, LV_STATE_CHECKED);
+    lv_label_set_text_fmt(ui->lock_hint, "%s  %s", ready ? LV_SYMBOL_OK : LV_SYMBOL_UP,
+        ready ? translated(ui, "lock.release", "Release to unlock")
+              : translated(ui, "lock.swipe", "Swipe up to unlock"));
+}
+
 static void lock_screen_layout(pxsys_reference_lvgl_t* ui) {
     pxsys_reference_layout_t layout;
     if (ui->lock_screen == NULL ||
@@ -11498,42 +12604,46 @@ static void lock_screen_layout(pxsys_reference_lvgl_t* ui) {
     const pxsys_rect_t safe = layout.safe_area;
     const int32_t pad = ui_px(ui, 14);
     const int32_t gap = ui_px(ui, 8);
-    const int32_t width = LV_MAX(1,
-        LV_MIN(ui_px(ui, 356), (int32_t)safe.width - 2 * gap));
-    const int32_t inner_width = LV_MAX(1, width - pad * 2);
+    const int32_t safe_width = LV_MAX(1, (int32_t)safe.width - 2 * gap);
     const lv_font_t* hint_font = typography_font(ui, PXSYS_TYPOGRAPHY_LABEL);
     const lv_font_t* date_font = typography_font(ui, PXSYS_TYPOGRAPHY_BODY);
     if (hint_font == NULL) hint_font = LV_FONT_DEFAULT;
     if (date_font == NULL) date_font = LV_FONT_DEFAULT;
-    const int32_t hint_height = hint_font->line_height;
-    const int32_t hint_y = safe.y + (int32_t)safe.height - hint_height - pad;
+    const int32_t hint_inset = ui_px(ui, 5);
+    const int32_t hint_height = hint_font->line_height + 2 * hint_inset;
+    const int32_t hint_y = safe.y + (int32_t)safe.height - hint_height - pad - ui_px(ui, 4);
     const int32_t available = hint_y - safe.y - gap;
-    const int32_t date_height = date_font->line_height;
+    const int32_t date_inset = ui_px(ui, 4);
+    const int32_t date_height = date_font->line_height + date_inset * 2;
+    const int32_t date_width = LV_MAX(text_width("0000-00-00", date_font),
+        text_width(translated(ui, "lock.time_unavailable", "Time unavailable"), date_font))
+        + ui_px(ui, 24);
     const bool show_badge = available >= ui_px(ui, 116);
-    const int32_t badge_size = show_badge ? ui_px(ui, 36) : 0;
-    const int32_t badge_row = show_badge ? badge_size + gap : 0;
+    const int32_t badge_size = show_badge ? ui_px(ui, 34) : 0;
+    const int32_t badge_row = show_badge ? badge_size + ui_px(ui, 10) : 0;
     const lv_font_t* time_font = &pxsys_reference_lock_digits_72;
-    if (text_width("88:88", time_font) > inner_width ||
-        time_font->line_height + date_height + badge_row + pad * 2 + gap > available)
+    if (text_width("88:88", time_font) + 2 > safe_width ||
+        time_font->line_height + date_height + badge_row + gap > available)
         time_font = typography_font(ui, PXSYS_TYPOGRAPHY_DISPLAY);
     if (time_font == NULL) time_font = LV_FONT_DEFAULT;
     const int32_t time_height = time_font->line_height;
-    const int32_t card_height = pad * 2 + badge_row + time_height + gap + date_height;
+    const int32_t width = LV_MIN(safe_width,
+        LV_MAX(text_width("88:88", time_font) + 2, date_width));
+    const int32_t card_height = badge_row + time_height + gap + date_height;
     const int32_t centered_x = safe.x + ((int32_t)safe.width - width) / 2;
-    const int32_t card_y = safe.y + LV_MAX(0, (available - card_height) / 2);
+    const int32_t card_y = safe.y + LV_MAX(0, (available - card_height) * 2 / 5);
+    const int32_t center_offset = safe.x + ((int32_t)safe.width - (int32_t)ui->display.width) / 2;
 
     lv_obj_set_size(ui->lock_screen, (int32_t)ui->display.width,
                     (int32_t)ui->display.height);
-    lv_obj_set_style_bg_color(ui->lock_screen,
-                             color_token(ui, PXSYS_COLOR_BACKGROUND), 0);
+    lv_obj_set_style_bg_color(ui->lock_screen, lv_color_mix(
+        color_token(ui, PXSYS_COLOR_PRIMARY_CONTAINER),
+        color_token(ui, PXSYS_COLOR_BACKGROUND), LV_OPA_20), 0);
     lv_obj_set_pos(ui->lock_clock_card, centered_x, card_y);
     lv_obj_set_size(ui->lock_clock_card, width, card_height);
-    lv_obj_set_style_radius(ui->lock_clock_card, ui_px(ui, 24), 0);
-    lv_obj_set_style_bg_color(ui->lock_clock_card,
-                             color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_LOW), 0);
     if (show_badge) {
         lv_obj_set_size(ui->lock_badge, badge_size, badge_size);
-        lv_obj_align(ui->lock_badge, LV_ALIGN_TOP_MID, 0, pad);
+        lv_obj_align(ui->lock_badge, LV_ALIGN_TOP_MID, 0, 0);
         lv_obj_set_style_bg_color(ui->lock_badge,
                                  color_token(ui, PXSYS_COLOR_PRIMARY_CONTAINER), 0);
         pxsys_lvgl_remove_flags(ui->lock_badge, LV_OBJ_FLAG_HIDDEN);
@@ -11544,25 +12654,42 @@ static void lock_screen_layout(pxsys_reference_lvgl_t* ui) {
     lv_obj_set_style_text_font(ui->lock_time, time_font, 0);
     lv_obj_set_style_text_color(ui->lock_time,
                                color_token(ui, PXSYS_COLOR_TEXT_PRIMARY), 0);
-    lv_obj_set_size(ui->lock_time, inner_width, time_height);
-    lv_obj_align(ui->lock_time, LV_ALIGN_TOP_MID, 0, pad + badge_row);
+    lv_obj_set_size(ui->lock_time, width, time_height);
+    lv_obj_align(ui->lock_time, LV_ALIGN_TOP_MID, 0, badge_row);
 
     lv_obj_set_style_text_font(ui->lock_date, date_font, 0);
     lv_obj_set_style_text_color(ui->lock_date,
                                color_token(ui, PXSYS_COLOR_TEXT_SECONDARY), 0);
-    lv_obj_set_size(ui->lock_date, inner_width, date_height);
-    lv_obj_align(ui->lock_date, LV_ALIGN_TOP_MID, 0,
-                 pad + badge_row + time_height + gap);
+    lv_obj_set_size(ui->lock_date, LV_MIN(width, date_width), date_height);
+    lv_obj_align(ui->lock_date, LV_ALIGN_TOP_MID, 0, badge_row + time_height + gap);
+    lv_obj_set_style_bg_color(ui->lock_date, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH), 0);
+    lv_obj_set_style_pad_top(ui->lock_date, date_inset, 0);
+    lv_obj_set_style_radius(ui->lock_date, LV_RADIUS_CIRCLE, 0);
 
     lv_obj_set_style_text_font(ui->lock_hint, hint_font, 0);
     lv_obj_set_style_text_color(ui->lock_hint,
-                               color_token(ui, PXSYS_COLOR_TEXT_SECONDARY), 0);
-    lv_label_set_text_fmt(ui->lock_hint, "%s  %s", LV_SYMBOL_UP,
-                         translated(ui, "lock.swipe", "Swipe up to unlock"));
-    lv_obj_set_style_max_width(ui->lock_hint, width, 0);
-    lv_obj_align(ui->lock_hint, LV_ALIGN_TOP_MID,
-                 safe.x + ((int32_t)safe.width - (int32_t)ui->display.width) / 2,
-                 hint_y);
+                               color_token(ui, PXSYS_COLOR_TEXT_PRIMARY), 0);
+    lv_obj_set_style_text_color(ui->lock_hint, color_token(ui, PXSYS_COLOR_ON_ACCENT), LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(ui->lock_hint, color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_HIGH), 0);
+    lv_obj_set_style_bg_color(ui->lock_hint, color_token(ui, PXSYS_COLOR_ACCENT), LV_STATE_CHECKED);
+    lv_obj_set_style_bg_opa(ui->lock_hint, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(ui->lock_hint, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_ver(ui->lock_hint, hint_inset, 0);
+    lv_obj_set_style_pad_hor(ui->lock_hint, ui_px(ui, 12), 0);
+    lock_hint_text(ui);
+    lv_obj_set_style_max_width(ui->lock_hint, safe_width, 0);
+    lv_obj_align(ui->lock_hint, LV_ALIGN_TOP_MID, center_offset, hint_y);
+    if (ui->lock_gesture_indicator != NULL) {
+        lv_obj_t* indicator = ui->lock_gesture_indicator;
+        const int32_t indicator_width = LV_MIN(width, ui_px(ui, 56));
+        lv_obj_set_size(indicator, indicator_width, ui_px(ui, 3));
+        if (lv_bar_get_max_value(indicator) != indicator_width)
+            lv_bar_set_range(indicator, 0, indicator_width);
+        lv_obj_align(indicator, LV_ALIGN_TOP_MID, center_offset,
+            safe.y + (int32_t)safe.height - ui_px(ui, 8));
+        lv_obj_set_style_bg_color(indicator, color_token(ui, PXSYS_COLOR_BORDER), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(indicator, color_token(ui, PXSYS_COLOR_ACCENT), LV_PART_INDICATOR);
+    }
     lv_obj_move_foreground(ui->lock_screen);
 }
 
@@ -11591,9 +12718,50 @@ static void lock_screen_refresh(pxsys_reference_lvgl_t* ui) {
     }
     if (strcmp(lv_label_get_text(ui->lock_time), time_text) != 0)
         lv_label_set_text(ui->lock_time, time_text);
-    if (strcmp(lv_label_get_text(ui->lock_date), date_text) != 0)
+    if (strcmp(lv_label_get_text(ui->lock_date), date_text) != 0) {
         lv_label_set_text(ui->lock_date, date_text);
+        lv_obj_set_style_bg_opa(ui->lock_date, date_text[0] != '\0' ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    }
 }
+
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+static void lock_gesture_set(pxsys_reference_lvgl_t* ui, int32_t progress) {
+    const bool ready = progress == 256;
+    if ((ui->lock_gesture_progress == 256) != ready) {
+        if (ready) lv_obj_add_state(ui->lock_hint, LV_STATE_CHECKED);
+        else lv_obj_remove_state(ui->lock_hint, LV_STATE_CHECKED);
+        lock_hint_text(ui);
+    }
+    ui->lock_gesture_progress = progress;
+    const int32_t card_offset = -(ui_px(ui, 18) * progress + 128) / 256;
+    const int32_t hint_offset = -(ui_px(ui, 10) * progress + 128) / 256;
+    if (lv_obj_get_style_translate_y(ui->lock_clock_card, 0) != card_offset)
+        lv_obj_set_style_translate_y(ui->lock_clock_card, card_offset, 0);
+    if (lv_obj_get_style_translate_y(ui->lock_hint, 0) != hint_offset)
+        lv_obj_set_style_translate_y(ui->lock_hint, hint_offset, 0);
+    if (ui->lock_gesture_indicator != NULL)
+        lv_bar_set_value(ui->lock_gesture_indicator,
+            progress * lv_bar_get_max_value(ui->lock_gesture_indicator) / 256, LV_ANIM_OFF);
+}
+
+static void lock_return_frame(void* context, const int32_t* values, size_t count) {
+    (void)count;
+    lock_gesture_set(context, values[0]);
+}
+
+static void lock_return(pxsys_reference_lvgl_t* ui) {
+    if (ui->lock_gesture_progress == 0) return;
+    const pxa_lvgl_motion_track_t track = {ui->lock_gesture_progress, 0};
+    const pxa_lvgl_motion_spec_t spec = {
+        .tracks = &track, .count = 1,
+        .duration_ms = gesture_settle_ms(165, (uint16_t)ui->lock_gesture_progress),
+        .easing = pxa_lvgl_motion_path_critical_damped, .frame = lock_return_frame,
+        .context = ui,
+    };
+    if (!pxa_lvgl_motion_start(&ui->lock_return_motion, ui->lock_screen, &spec))
+        lock_gesture_set(ui, 0);
+}
+#endif
 
 static void lock_screen_event(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui =
@@ -11617,29 +12785,37 @@ static void lock_screen_event(lv_event_t* event) {
     lv_indev_get_point(indev, &point);
     code = lv_event_get_code(event);
     if (code == LV_EVENT_PRESSED) {
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+        pxa_lvgl_motion_cancel(&ui->lock_return_motion);
+        ui->lock_drag_origin = LV_MIN(255, ui->lock_gesture_progress);
+#endif
         ui->lock_dragging = 1;
         ui->lock_press_y = point.y;
         return;
     }
     if (!ui->lock_dragging) return;
     offset = point.y - ui->lock_press_y;
+    threshold = LV_MAX(48, (int32_t)ui->display.height / 5);
     if (code == LV_EVENT_PRESSING) {
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
         if (ui->animations_enabled) {
-            const int32_t lift = LV_CLAMP(-ui_px(ui, 12), offset / 6, 0);
-            if (lv_obj_get_style_translate_y(ui->lock_hint, 0) != lift)
-                lv_obj_set_style_translate_y(ui->lock_hint, lift, 0);
+            const int32_t remaining = offset < 0 ? 256 - ui->lock_drag_origin : 256;
+            const int32_t progress = LV_CLAMP(0, ui->lock_drag_origin - offset * remaining / threshold, 256);
+            if (ui->lock_gesture_progress != progress) lock_gesture_set(ui, progress);
         }
+#endif
         return;
     }
     if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         ui->lock_dragging = 0;
-        threshold = (int32_t)ui->display.height / 5;
-        if (threshold < 48) threshold = 48;
         if (code == LV_EVENT_RELEASED && offset <= -threshold) {
             (void)pxsys_reference_lvgl_set_locked(ui, false);
-        } else if (ui->animations_enabled) {
-            lv_obj_set_style_translate_y(ui->lock_hint, 0, 0);
         }
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+        else if (ui->animations_enabled) {
+            lock_return(ui);
+        }
+#endif
     }
 }
 
@@ -11680,7 +12856,6 @@ static int lock_screen_create(pxsys_reference_lvgl_t* ui) {
     }
     style_plain(ui->lock_clock_card);
     style_plain(ui->lock_badge);
-    lv_obj_set_style_bg_opa(ui->lock_clock_card, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_opa(ui->lock_badge, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(ui->lock_badge, LV_RADIUS_CIRCLE, 0);
     lv_obj_add_event_cb(ui->lock_badge, lock_badge_draw, LV_EVENT_DRAW_MAIN, ui);
@@ -11690,6 +12865,15 @@ static int lock_screen_create(pxsys_reference_lvgl_t* ui) {
     lv_label_set_long_mode(ui->lock_time, LV_LABEL_LONG_MODE_CLIP);
     lv_label_set_long_mode(ui->lock_date, LV_LABEL_LONG_MODE_CLIP);
     lv_label_set_long_mode(ui->lock_hint, LV_LABEL_LONG_MODE_DOTS);
+    ui->lock_gesture_indicator = lv_bar_create(ui->lock_screen);
+    if (ui->lock_gesture_indicator != NULL) {
+        lv_obj_t* indicator = ui->lock_gesture_indicator;
+        style_plain(indicator);
+        lv_obj_set_style_bg_opa(indicator, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(indicator, LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_obj_set_style_radius(indicator, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_set_style_radius(indicator, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    }
     lock_screen_layout(ui);
     lock_screen_refresh(ui);
     return 1;
@@ -11703,7 +12887,12 @@ static void lock_screen_destroy(pxsys_reference_lvgl_t* ui) {
     ui->lock_time = NULL;
     ui->lock_date = NULL;
     ui->lock_hint = NULL;
+    ui->lock_gesture_indicator = NULL;
     ui->lock_dragging = 0;
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    ui->lock_gesture_progress = 0;
+    ui->lock_drag_origin = 0;
+#endif
 }
 
 static void power_menu_cancel_clicked(lv_event_t* event) {
@@ -11815,10 +13004,37 @@ static void display_changed(void* context,
 #endif
 }
 
+static void task_switcher_apply_theme(pxsys_reference_lvgl_t* ui) {
+    if (ui->task_switcher == NULL) return;
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+    /* Cards can survive a theme switch. Keep their scroll position and guest images. */
+    lv_obj_set_style_bg_color(ui->task_switcher, color_token(ui, PXSYS_COLOR_BACKGROUND), 0);
+    const lv_color_t muted = color_token(ui, PXSYS_COLOR_TEXT_SECONDARY);
+    if (ui->task_switcher_memory != NULL)
+        lv_obj_set_style_text_color(ui->task_switcher_memory, muted, 0);
+    if (ui->task_switcher_empty != NULL)
+        lv_obj_set_style_text_color(ui->task_switcher_empty, muted, 0);
+    lv_obj_t* panel = lv_obj_get_child(ui->task_switcher, 0);
+    lv_obj_t* strip = lv_obj_get_child(panel, 0);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(strip); ++i) {
+        lv_obj_t* card = lv_obj_get_child(strip, i);
+        lv_obj_t* preview = lv_obj_get_child(card, 0);
+        lv_obj_set_style_bg_color(preview, color_token(ui, PXSYS_COLOR_SURFACE), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(preview, 1), muted, 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(card, 1), color_token(ui, PXSYS_COLOR_TEXT_PRIMARY), 0);
+    }
+#else
+    schedule_task_switcher_refresh(ui);
+#endif
+}
+
 static void theme_changed(void* context,
                           const pxsys_theme_snapshot_t* theme) {
     pxsys_reference_lvgl_t* ui = (pxsys_reference_lvgl_t*)context;
     if (!ui_valid(ui)) return;
+#if LV_USE_SNAPSHOT
+    launcher_discard_thumbnails(ui);
+#endif
     ui->theme = *theme;
     rebuild(ui);
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
@@ -11826,12 +13042,16 @@ static void theme_changed(void* context,
 #endif
     toast_apply_theme(ui, ui->toast_tone);
     volume_osd_apply_theme(ui);
+    task_switcher_apply_theme(ui);
 }
 
 static void locale_changed(void* context,
                            const pxsys_locale_snapshot_t* locale) {
     pxsys_reference_lvgl_t* ui = (pxsys_reference_lvgl_t*)context;
     if (!ui_valid(ui) || locale == NULL) return;
+#if LV_USE_SNAPSHOT
+    launcher_discard_thumbnails(ui);
+#endif
     ui->locale = *locale;
     ui->managed_apps_loaded = 0;
     rebuild(ui);
@@ -11860,40 +13080,57 @@ static void level_slider_refresh(lv_obj_t* slider, int32_t percent) {
 
 static void notification_refresh_values(pxsys_reference_lvgl_t* ui) {
     char text[40];
-    if (!ui->notification_shade_open) return;
+    if (!ui->notification_shade_open || ui->notification_shade == NULL) return;
+    bool changed = ui->notification_controls_pending && notification_refresh_controls(ui);
     snprintf(text, sizeof(text),
              ui->system_status.time_valid ? "%02u:%02u" : "--:--",
              (unsigned)ui->system_status.hour, (unsigned)ui->system_status.minute);
     if (ui->notification_time != NULL &&
-        strcmp(lv_label_get_text(ui->notification_time), text) != 0)
+        strcmp(lv_label_get_text(ui->notification_time), text) != 0) {
         lv_label_set_text(ui->notification_time, text);
+        changed = true;
+    }
     if (ui->system_status.date_valid)
         snprintf(text, sizeof(text), "%04u-%02u-%02u",
                  (unsigned)ui->system_status.year, (unsigned)ui->system_status.month,
                  (unsigned)ui->system_status.day);
     else text[0] = '\0';
     if (ui->notification_date != NULL &&
-        strcmp(lv_label_get_text(ui->notification_date), text) != 0)
+        strcmp(lv_label_get_text(ui->notification_date), text) != 0) {
         lv_label_set_text(ui->notification_date, text);
+        lv_obj_set_style_bg_opa(ui->notification_date, text[0] != '\0' ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        changed = true;
+    }
     level_slider_refresh(ui->notification_volume, ui->system_status.volume_percent);
     level_slider_refresh(ui->notification_brightness, ui->system_status.brightness_percent);
     if (ui->notification_volume != NULL)
         shade_level_refresh(ui->notification_volume, &ui->shade_levels[0], false);
     if (ui->notification_brightness != NULL)
         shade_level_refresh(ui->notification_brightness, &ui->shade_levels[1], false);
+    if (changed) notification_content_changed(ui);
 }
 
 static void status_refresh_poll(lv_timer_t* timer) {
     pxsys_reference_lvgl_t* ui = lv_timer_get_user_data(timer);
     if (!ui_valid(ui)) return;
-    if (ui->wifi_join_target && lv_tick_elaps(ui->wifi_join_tick) >= 300) {
+    if ((ui->wifi_join_status || ui->wifi_join_target) && lv_tick_elaps(ui->wifi_join_tick) >= 300) {
         ui->wifi_join_tick = lv_tick_get();
         char target[PXSYS_REFERENCE_WIFI_SSID_MAX] = {0};
-        if (ui->wifi_join_target(ui->wifi_context, target, sizeof(target))) {
+        pxsys_reference_wifi_failure_t failure = {0};
+        const bool ready = ui->wifi_join_status
+            ? ui->wifi_join_status(ui->wifi_context, target, sizeof(target), &failure)
+            : ui->wifi_join_target(ui->wifi_context, target, sizeof(target));
+        if (ready) {
+            if (failure.reason != ui->wifi_failure.reason || failure.driver_code != ui->wifi_failure.driver_code ||
+                strcmp(failure.ssid, ui->wifi_failure.ssid) != 0) {
+                ui->wifi_failure = failure;
+                ui->status_settings_pending |= REFERENCE_SETTINGS_STATUS_NETWORK_VALUES;
+                ui->status_refresh_pending = 1;
+            }
             const bool changed = strcmp(ui->wifi_join_ssid, target) != 0;
             if (changed) {
                 snprintf(ui->wifi_join_ssid, sizeof(ui->wifi_join_ssid), "%s", target);
-                ui->status_settings_pending |= REFERENCE_SETTINGS_STATUS_NETWORK;
+                ui->status_settings_pending |= REFERENCE_SETTINGS_STATUS_NETWORK_VALUES;
                 ui->status_refresh_pending = 1;
             }
             if (changed || *target) {
@@ -11908,8 +13145,8 @@ static void status_refresh_poll(lv_timer_t* timer) {
         settings_bluetooth_refresh(ui);
 #endif
     if (!ui->status_refresh_pending) {
-        /* Pay the initial layout and font-metrics cost once, on idle Home. */
-        if (!ui->notification_shade_initialized && ui->content_active &&
+        /* Prepare the current tree on idle Home, including after a chrome rebuild. */
+        if (ui->notification_shade == NULL && ui->content_active &&
             ui->active_page == REFERENCE_PAGE_HOME && ui->status_bar != NULL &&
             (ui->features & PXSYS_REFERENCE_UI_NOTIFICATION_SHADE) &&
             !ui->locked && !ui->launcher_editing && ui->power_menu == NULL &&
@@ -11926,18 +13163,27 @@ static void status_refresh_poll(lv_timer_t* timer) {
 #endif
     const unsigned pending = ui->status_settings_pending;
     ui->status_settings_pending = 0;
-    if (ui->content_active &&
-        (((pending & REFERENCE_SETTINGS_STATUS_NETWORK) &&
-          (ui->active_page == REFERENCE_PAGE_SETTINGS ||
-           (ui->active_page == REFERENCE_PAGE_WIFI &&
-            ui->wifi_input_stage == 0 && ui->app_dialog == NULL))) ||
+    const bool refresh_settings = ui->content_active &&
+        (((pending & REFERENCE_SETTINGS_STATUS_NETWORK_LAYOUT) &&
+          ui->active_page == REFERENCE_PAGE_SETTINGS) ||
+         ((pending & REFERENCE_SETTINGS_STATUS_NETWORK_VALUES) &&
+          ui->active_page == REFERENCE_PAGE_WIFI &&
+          ui->wifi_input_stage == 0 && ui->app_dialog == NULL) ||
          ((pending & REFERENCE_SETTINGS_STATUS_LEVEL_SUPPORT) &&
-          ui->active_page == REFERENCE_PAGE_SOUND_SETTINGS))) {
-        ui->status_rebuild_pending = 0;
+          ui->active_page == REFERENCE_PAGE_SOUND_SETTINGS));
+    if (refresh_settings && !ui->notification_shade_open) {
         rebuild(ui);
     } else {
         pxsys_reference_layout_t layout;
         int refresh_overlay = 0;
+        if (refresh_settings) ui->status_settings_pending = pending;
+#if PXSYS_REFERENCE_UI_WIFI || PXSYS_REFERENCE_UI_CELLULAR
+        if (!refresh_settings && (pending & REFERENCE_SETTINGS_STATUS_NETWORK_VALUES) &&
+            ui->content_active && ui->active_page == REFERENCE_PAGE_SETTINGS) {
+            settings_network_row_refresh(ui, 0);
+            settings_network_row_refresh(ui, 1);
+        }
+#endif
         level_slider_refresh(ui->settings_volume, ui->system_status.volume_percent);
         level_slider_refresh(ui->settings_brightness, ui->system_status.brightness_percent);
         /* Only controls that changed shape require rebuilding the shade.
@@ -11969,6 +13215,10 @@ static void system_status_changed(
         ui->system_status.volume_percent != status->volume_percent;
     const pxsys_system_status_snapshot_t* old = &ui->system_status;
 #define CONTROL_CHANGED(field) (old->field != status->field)
+    const int network_support_changed = CONTROL_CHANGED(wifi_supported) ||
+        CONTROL_CHANGED(cellular_supported) ||
+        (!radio_has_explicit_capabilities(old) && !radio_has_explicit_capabilities(status) &&
+         CONTROL_CHANGED(network_type));
     const int network_changed =
         CONTROL_CHANGED(network_type) || CONTROL_CHANGED(network_connected) ||
         CONTROL_CHANGED(wifi_supported) || CONTROL_CHANGED(wifi_enabled) ||
@@ -11976,11 +13226,11 @@ static void system_status_changed(
         CONTROL_CHANGED(cellular_enabled) || CONTROL_CHANGED(cellular_connected);
     const int level_support_changed =
         CONTROL_CHANGED(volume_supported) || CONTROL_CHANGED(brightness_supported);
-    const int controls_changed = network_changed || level_support_changed ||
-        CONTROL_CHANGED(bluetooth_supported) || CONTROL_CHANGED(bluetooth_enabled) ||
-        CONTROL_CHANGED(do_not_disturb_supported) || CONTROL_CHANGED(do_not_disturb_enabled) ||
-        CONTROL_CHANGED(flashlight_supported) || CONTROL_CHANGED(flashlight_enabled) ||
-        CONTROL_CHANGED(airplane_mode_supported) || CONTROL_CHANGED(airplane_mode_enabled);
+    const int control_layout_changed = network_support_changed || level_support_changed ||
+        CONTROL_CHANGED(bluetooth_supported) || CONTROL_CHANGED(do_not_disturb_supported) ||
+        CONTROL_CHANGED(flashlight_supported);
+    const int control_state_changed = network_changed || CONTROL_CHANGED(bluetooth_enabled) ||
+        CONTROL_CHANGED(do_not_disturb_enabled) || CONTROL_CHANGED(flashlight_enabled);
     if (CONTROL_CHANGED(battery_valid) || CONTROL_CHANGED(battery_percent) ||
         CONTROL_CHANGED(charging) || CONTROL_CHANGED(external_power_supported) ||
         CONTROL_CHANGED(external_power_connected) ||
@@ -11991,7 +13241,8 @@ static void system_status_changed(
         CONTROL_CHANGED(cellular_supported) || CONTROL_CHANGED(cellular_enabled) ||
         CONTROL_CHANGED(cellular_connected) || CONTROL_CHANGED(cellular_signal_level))
         ui->status_bar_rebuild_pending = 1;
-    if (CONTROL_CHANGED(bluetooth_supported)) ui->status_settings_pending |= REFERENCE_SETTINGS_STATUS_NETWORK;
+    if (network_support_changed || CONTROL_CHANGED(bluetooth_supported))
+        ui->status_settings_pending |= REFERENCE_SETTINGS_STATUS_NETWORK_LAYOUT;
 #if REFERENCE_BT_SETTINGS
     if (CONTROL_CHANGED(bluetooth_enabled) && ui->settings_bluetooth_switch)
         ui->settings_bluetooth_watch = true;
@@ -11999,8 +13250,10 @@ static void system_status_changed(
 #undef CONTROL_CHANGED
     ui->system_status = *status;
     ui->status_refresh_pending = 1;
-    if (controls_changed) ui->status_rebuild_pending = 1;
-    if (network_changed) ui->status_settings_pending |= REFERENCE_SETTINGS_STATUS_NETWORK;
+    if (control_layout_changed) ui->status_rebuild_pending = 1;
+    if (control_state_changed) ui->notification_controls_pending = 1;
+    if (network_changed)
+        ui->status_settings_pending |= REFERENCE_SETTINGS_STATUS_NETWORK_VALUES;
     if (level_support_changed)
         ui->status_settings_pending |= REFERENCE_SETTINGS_STATUS_LEVEL_SUPPORT;
     /* Keep pressed and scrolling objects alive until their interaction ends.
@@ -12142,7 +13395,8 @@ static pxsys_status_t app_background(void* context, void* instance) {
     pxsys_reference_lvgl_t* ui = app->ui;
     if (page_is_content(app->page)) {
         if (!ui->content_active || ui->content_owner != app->page) return PXSYS_STATUS_OK;
-        if (app->page == REFERENCE_PAGE_SETTINGS) ui->settings_resume_page = ui->active_page;
+        if (app->page == REFERENCE_PAGE_SETTINGS) ui->settings_resume_page = ui->active_page == REFERENCE_PAGE_APP_DETAIL
+            ? REFERENCE_PAGE_INPUT_METHOD_APPS : ui->active_page;
         if (app->page == REFERENCE_PAGE_HOME) ui->launcher_editing = ui->launcher_long_pressed = 0;
         ui->content_active = 0;
     } else {
@@ -12283,7 +13537,7 @@ static pxsys_status_t register_apps(pxsys_reference_lvgl_t* ui) {
         "app.system-file-manager.name"};
     static const char* const descriptions[] = {
         "Standard system launcher", "System and device settings", "", "",
-        "Volume and brightness", "Firmware and hardware information",
+        "Volume and brightness", "PXA version, hardware and storage",
         "Installed applications", "Browse and organize device files"};
     static const char* const description_resource_keys[] = {
         "app.system-home.description", "app.system-settings.description", "",
@@ -12404,6 +13658,11 @@ pxsys_status_t pxsys_reference_lvgl_create(
     ui->resolve_font = config->resolve_font;
     ui->app_icon_context = config->app_icon_context;
     ui->resolve_app_icon = config->resolve_app_icon;
+#if LV_USE_SNAPSHOT
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, launcher_thumbnail_bytes) +
+                               sizeof(config->launcher_thumbnail_bytes))
+        ui->launcher_thumbnail_bytes = config->launcher_thumbnail_bytes;
+#endif
     ui->app_metadata_context = config->app_metadata_context;
     ui->resolve_app_metadata = config->resolve_app_metadata;
     ui->content_insets_context = config->content_insets_context;
@@ -12466,6 +13725,10 @@ pxsys_status_t pxsys_reference_lvgl_create(
     ui->file_action = config->file_action;
     ui->file_install = config->file_install;
     ui->file_size = config->file_size;
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, app_data_size) + sizeof(config->app_data_size))
+        ui->app_data_size = config->app_data_size;
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, file_modified) + sizeof(config->file_modified))
+        ui->file_modified = config->file_modified;
     ui->idle_policy = config->idle_policy;
     ui->idle_context = config->idle_context;
     ui->idle_save = config->idle_save;
@@ -12509,8 +13772,16 @@ pxsys_status_t pxsys_reference_lvgl_create(
 #endif
     if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, wifi_connect_saved) + sizeof(config->wifi_connect_saved))
         ui->wifi_connect_saved = config->wifi_connect_saved;
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, screenshot_result) +
+                               sizeof(config->screenshot_result)) {
+        ui->screenshot_context = config->screenshot_context;
+        ui->screenshot_start = config->screenshot_start;
+        ui->screenshot_result = config->screenshot_result;
+    }
     if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, wifi_join_target) + sizeof(config->wifi_join_target))
         ui->wifi_join_target = config->wifi_join_target;
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, wifi_join_status) + sizeof(config->wifi_join_status))
+        ui->wifi_join_status = config->wifi_join_status;
     ui->wifi_current = config->wifi_current;
     ui->wifi_saved_list = config->wifi_saved_list;
     ui->wifi_forget = config->wifi_forget;
@@ -12671,12 +13942,16 @@ pxsys_status_t pxsys_reference_lvgl_home(pxsys_reference_lvgl_t* ui) {
 
 void pxsys_reference_lvgl_refresh_apps(pxsys_reference_lvgl_t* ui) {
     if (!ui_valid(ui)) return;
+#if LV_USE_SNAPSHOT
+    launcher_discard_thumbnails(ui);
+#endif
 #if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
     prune_task_previews(ui);
     schedule_task_switcher_refresh(ui);
 #endif
     ui->managed_apps_loaded = 0;
     if (!ui->content_active) return;
+    if (ui->active_page == REFERENCE_PAGE_APP_DETAIL) ui->active_page = app_detail_parent(ui);
     if (ui->active_page == REFERENCE_PAGE_HOME || ui->active_page == REFERENCE_PAGE_APP_MANAGER ||
         ui->active_page == REFERENCE_PAGE_INPUT_METHOD || ui->active_page == REFERENCE_PAGE_INPUT_METHOD_APPS) {
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
@@ -12703,12 +13978,24 @@ pxsys_status_t pxsys_reference_lvgl_set_animations_enabled(
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
     ui->animations_enabled = enabled ? 1 : 0;
     if (!enabled) {
-        if (ui->title != NULL && lv_anim_delete(ui->title, settings_title_offset))
-            settings_title_offset(ui->title, 0);
-#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
-        page_dialog_finish_motion(ui);
+        pxa_lvgl_label_motion_stop(&ui->settings_title_motion);
+        pxa_lvgl_motion_finish(&ui->navigation_back_motion);
+        pxa_lvgl_motion_finish(&ui->application_restore_motion);
+        pxa_lvgl_motion_finish(&ui->toast_motion.timeline);
+        pxa_lvgl_motion_finish(&ui->volume_osd_motion.timeline);
+        pxa_lvgl_motion_finish(&ui->notification_settle_motion);
+        if (ui->lock_screen != NULL) {
+            pxa_lvgl_motion_cancel(&ui->lock_return_motion);
+            lock_gesture_set(ui, 0);
+            ui->lock_drag_origin = 0;
+        }
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+        pxa_lvgl_motion_finish(&ui->task_transition_motion);
 #endif
     }
+#if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+    if (!enabled) page_dialog_finish_motion(ui);
+#endif
 #else
     (void)enabled;
     ui->animations_enabled = 0;
@@ -12732,8 +14019,8 @@ bool pxsys_reference_lvgl_dismiss_overlay(pxsys_reference_lvgl_t* ui) {
         close_task_switcher(ui);
         return true;
     }
-    if (ui->notification_shade_open) {
-        settle_notification_shade(ui, 0);
+    if (notification_shade_visible(ui)) {
+        if (ui->notification_shade_open) settle_notification_shade(ui, 0);
         return true;
     }
     if (has_transient_chrome(ui) &&
@@ -12754,7 +14041,7 @@ pxsys_status_t pxsys_reference_lvgl_view_file(pxsys_reference_lvgl_t* ui,
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     if (!ui_valid(ui) || !path || path[0]!='/' || !epoch) return PXSYS_STATUS_INVALID_ARGUMENT;
     if (ui->locked || ui->content_active || task_switcher_is_open(ui) || ui->power_menu ||
-        ui->notification_shade_open || ui->app_ime) return PXSYS_STATUS_DENIED;
+        notification_shade_visible(ui) || ui->app_ime) return PXSYS_STATUS_DENIED;
     if (ui->app_dialog || ui->confirm_dialog) return PXSYS_STATUS_BUSY;
     const char* leaf=strrchr(path,'/')+1;
     if (!*leaf || strlen(leaf)>=sizeof(ui->file_selected.name) ||
@@ -12779,7 +14066,7 @@ pxsys_status_t pxsys_reference_lvgl_back(pxsys_reference_lvgl_t* ui) {
     if (!ui_valid(ui)) return PXSYS_STATUS_INVALID_ARGUMENT;
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
     if (ui->app_ime != NULL && !ui->locked && ui->power_menu == NULL &&
-        !task_switcher_is_open(ui) && !ui->notification_shade_open) {
+        !task_switcher_is_open(ui) && !notification_shade_visible(ui)) {
         app_input_method_close(ui);
         return PXSYS_STATUS_OK;
     }
@@ -12801,7 +14088,7 @@ lv_obj_t* pxsys_reference_lvgl_key_navigation_scope(pxsys_reference_lvgl_t* ui) 
     if (ui->power_menu != NULL) return ui->power_menu;
     if (ui->locked) return ui->lock_screen;
     if (task_switcher_is_open(ui)) return ui->task_switcher;
-    if (ui->notification_shade_open) return ui->notification_panel;
+    if (notification_shade_visible(ui)) return ui->notification_panel;
     if (ui->app_ime != NULL && !lv_obj_is_hidden(ui->app_ime)) return ui->app_ime;
     if (ui->confirm_dialog != NULL) return ui->confirm_dialog;
     if (ui->app_dialog != NULL) return ui->app_dialog;
@@ -12812,10 +14099,14 @@ lv_obj_t* pxsys_reference_lvgl_key_navigation_scope(pxsys_reference_lvgl_t* ui) 
         ui->rendered_view_key == (uint32_t)REFERENCE_PAGE_HOME + 1u) {
         lv_group_t* group = navigation_keypad_group(ui);
         if (group != NULL && launcher_materialize_all(ui) &&
-            ui->launcher_focus_key != 0 && lv_group_get_obj_count(group) == 0)
+            lv_group_get_obj_count(group) == 0)
             navigation_state_restore(ui);
     }
     return NULL;
+}
+
+lv_obj_t* pxsys_reference_lvgl_launcher_focus_scope(pxsys_reference_lvgl_t* ui) {
+    return pxsys_reference_lvgl_is_launcher_visible(ui) ? ui->content : NULL;
 }
 
 pxsys_status_t pxsys_reference_lvgl_key_activate(pxsys_reference_lvgl_t* ui,
@@ -13046,12 +14337,17 @@ pxsys_status_t pxsys_reference_lvgl_destroy(pxsys_reference_lvgl_t* ui) {
     if (ui->notification_refresh_hook)
         lv_display_remove_event_cb_with_user_data(lv_obj_get_display(ui->root),
                                                    notification_refresh_event, ui);
+    screenshot_clear(ui);
     if (ui->root != NULL) lv_obj_delete(ui->root);
 #if PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
-    release_managed_app_view(ui);
+    release_settings_list_view(ui);
     release_file_entries(ui);
 #endif
+    release_settings_row_styles(ui);
     release_managed_apps(ui);
+#if LV_USE_SNAPSHOT
+    launcher_discard_thumbnails(ui);
+#endif
     release_launcher_icons(ui);
     allocator = ui->allocator;
     ui->magic = 0;

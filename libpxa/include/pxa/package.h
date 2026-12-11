@@ -202,6 +202,17 @@ typedef struct pxa_package_manifest {
     uint32_t file_view_types; /* Optional signed VIEW capabilities. */
 } pxa_package_manifest_t;
 
+/* Logical size of the signed inventory plus its manifest. Zero if unknown. */
+static inline uint64_t pxa_package_manifest_file_bytes(const pxa_package_manifest_t *manifest) {
+    if (!manifest || !manifest->encoded.size || (manifest->file_count && !manifest->files)) return 0;
+    uint64_t bytes = manifest->encoded.size;
+    for (uint16_t i = 0; i < manifest->file_count; ++i) {
+        if (manifest->files[i].size > UINT64_MAX - bytes) return 0;
+        bytes += manifest->files[i].size;
+    }
+    return bytes;
+}
+
 typedef struct {
     uint16_t algorithm;
     const uint8_t *publisher_key_id;

@@ -14,6 +14,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(_WIN32)
+#include <direct.h>
+#endif
 
 #include <SDL2/SDL.h>
 
@@ -74,6 +77,7 @@ typedef struct {
     pxsys_desktop_runtime_t *runtime;
     const char* installed_packages_root;
     const char* state_root;
+    pxsys_desktop_data_scan_t *data_scan;
     char pending_id[PXSYS_REFERENCE_MANAGED_APP_IDENTITY_MAX];
     pxsys_reference_app_action_t pending_action;
 } simulator_catalog_t;
@@ -107,6 +111,7 @@ typedef struct {
     uint32_t bt_scan_started, bt_cache_session;
     uint8_t scheme;
     uint8_t palette;
+    uint8_t contrast;
     uint8_t volume;
     uint8_t brightness;
 } simulator_preferences_t;
@@ -114,7 +119,7 @@ typedef struct {
 static void simulator_preferences_init(simulator_preferences_t* prefs,
                                        const char* state_root) {
     const char* root = state_root != NULL ? state_root : getenv("HOME");
-    unsigned version, scheme, palette, volume, brightness;
+    unsigned version, scheme, palette, volume, brightness, contrast;
     FILE* file;
     if (root == NULL || snprintf(prefs->path, sizeof(prefs->path), "%s/%s",
                                  root, state_root != NULL ? "user-preferences" :
@@ -123,14 +128,17 @@ static void simulator_preferences_init(simulator_preferences_t* prefs,
         return;
     file = fopen(prefs->path, "rb");
     if (file == NULL) return;
-    if (fscanf(file, "%u %u %u %u %u", &version, &scheme, &palette,
-               &volume, &brightness) == 5 && version == 1 &&
+    const int fields = fscanf(file, "%u %u %u %u %u %u", &version, &scheme, &palette,
+                              &volume, &brightness, &contrast);
+    if (fields >= 5 && version == 1 &&
         scheme <= PXSYS_COLOR_SCHEME_DARK &&
         palette < PXSYS_THEME_PALETTE_COUNT &&
         volume <= 100 && brightness >= 2 && brightness <= 100) {
         prefs->loaded = 1;
         prefs->scheme = (uint8_t)scheme;
         prefs->palette = (uint8_t)palette;
+        prefs->contrast = fields == 6 && contrast <= PXSYS_CONTRAST_HIGH
+            ? (uint8_t)contrast : PXSYS_CONTRAST_NORMAL;
         prefs->volume = (uint8_t)volume;
         prefs->brightness = (uint8_t)brightness;
     }
@@ -146,8 +154,8 @@ static void simulator_preferences_save(simulator_preferences_t* prefs) {
         return;
     file = fopen(temp, "wb");
     if (file == NULL) return;
-    int ok = fprintf(file, "1 %u %u %u %u\n", prefs->scheme, prefs->palette,
-                     prefs->volume, prefs->brightness) > 0;
+    int ok = fprintf(file, "1 %u %u %u %u %u\n", prefs->scheme, prefs->palette,
+                     prefs->volume, prefs->brightness, prefs->contrast) > 0;
     if (fclose(file) != 0) ok = 0;
     if (!ok || rename(temp, prefs->path) != 0) (void)unlink(temp);
 }
@@ -176,9 +184,10 @@ static void simulator_preferences_theme_changed(
         if (!found) return;
     }
     if (prefs->scheme == (uint8_t)theme->effective_scheme &&
-        prefs->palette == palette) return;
+        prefs->palette == palette && prefs->contrast == (uint8_t)theme->contrast) return;
     prefs->scheme = (uint8_t)theme->effective_scheme;
     prefs->palette = palette;
+    prefs->contrast = (uint8_t)theme->contrast;
     simulator_preferences_save(prefs);
 }
 
@@ -1209,6 +1218,7 @@ static size_t simulator_list_apps(
             (app->flags & PXSYS_APP_FLAG_ENABLED) != 0 ? 1 : 0;
         /* Installed-catalog publication already checked package presence. */
         managed->installed = (app->flags & PXSYS_APP_FLAG_REMOVABLE) != 0;
+        managed->package_bytes = app->package_bytes;
     }
     return written;
 }
@@ -1247,6 +1257,22 @@ static const pxsys_app_descriptor_t* find_managed_app(simulator_catalog_t* catal
             return app;
     }
     return NULL;
+}
+
+static bool simulator_app_data_size(void* context, const char* id, uint64_t* size, bool* done) {
+    simulator_catalog_t* catalog = context;
+    if (!size || !done) {
+        pxsys_desktop_data_scan_close(&catalog->data_scan);
+        return true;
+    }
+    if (id) {
+        uint8_t publisher[32];
+        pxsys_desktop_data_scan_close(&catalog->data_scan);
+        if (!managed_data_publisher(catalog, id, publisher) ||
+            !pxsys_desktop_data_scan_begin(catalog->state_root, id, publisher, &catalog->data_scan))
+            return false;
+    }
+    return pxsys_desktop_data_scan_step(catalog->data_scan, size, done);
 }
 
 static void simulator_app_detail(void* context, pxsys_reference_managed_app_t* managed) {
@@ -1972,46 +1998,37 @@ static void print_usage(const char* program) {
             program);
 }
 
-static int save_png(lv_display_t* display, const char* path) {
-    lv_draw_buf_t* draw_buffer;
+static uint8_t* copy_screenshot_pixels(lv_display_t* display, int width, int height) {
+    lv_draw_buf_t* draw_buffer = lv_display_get_buf_active(display);
+    const uint32_t source_stride = lv_draw_buf_width_to_stride(
+        (uint32_t)width, lv_display_get_color_format(display));
+    if (draw_buffer == NULL || draw_buffer->data == NULL || width <= 0 ||
+        height <= 0 || (size_t)width > SIZE_MAX / 4u / (size_t)height ||
+        draw_buffer->data_size < (size_t)source_stride * (size_t)height)
+        return NULL;
+    uint8_t* pixels = malloc((size_t)width * (size_t)height * 4u);
+    if (pixels == NULL) return NULL;
+    if (SDL_ConvertPixels(width, height, SDL_PIXELFORMAT_RGB888,
+                          draw_buffer->data, (int)source_stride,
+                          SDL_PIXELFORMAT_RGBA32, pixels, width * 4) != 0) {
+        free(pixels);
+        return NULL;
+    }
+    return pixels;
+}
+
+static int write_screenshot_png(const char* path, uint8_t* pixels, int width, int height,
+                                const pxsys_display_profile_t* profile) {
     png_structp png = NULL;
     png_infop info = NULL;
     FILE* file = NULL;
-    uint8_t* pixels = NULL;
-    png_bytep* rows = NULL;
-    int width;
-    int height;
-    uint32_t source_stride;
-    int x;
-    int y;
+    png_bytep* rows = malloc((size_t)height * sizeof(*rows));
     int ok = 0;
-    if (display == NULL || path == NULL) return 0;
-    lv_refr_now(display);
-    draw_buffer = lv_display_get_buf_active(display);
-    width = lv_display_get_horizontal_resolution(display);
-    height = lv_display_get_vertical_resolution(display);
-    source_stride = lv_draw_buf_width_to_stride(
-        (uint32_t)width, lv_display_get_color_format(display));
-    if (draw_buffer == NULL || draw_buffer->data == NULL || width <= 0 ||
-        height <= 0 ||
-        draw_buffer->data_size < (size_t)source_stride * (size_t)height)
-        return 0;
-    pixels = malloc((size_t)width * (size_t)height * 4u);
-    rows = malloc((size_t)height * sizeof(*rows));
-    if (pixels == NULL || rows == NULL) goto done;
-    if (SDL_ConvertPixels(width, height, SDL_PIXELFORMAT_RGB888,
-                          draw_buffer->data, (int)source_stride,
-                          SDL_PIXELFORMAT_RGBA32, pixels, width * 4) != 0)
-        goto done;
-    for (y = 0; y < height; ++y) {
-        for (x = 0; x < width; ++x) {
-            uint8_t* pixel = pixels + ((size_t)y * (size_t)width + (size_t)x) * 4u;
-            if (!pxsys_display_contains_point(&s_display_profile, x, y)) {
-                pixel[0] = 0;
-                pixel[1] = 0;
-                pixel[2] = 0;
-                pixel[3] = 0;
-            }
+    if (rows == NULL) return 0;
+    if (profile->shape != PXSYS_DISPLAY_SHAPE_RECTANGLE) {
+        for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
+            if (!pxsys_display_contains_point(profile, x, y))
+                memset(pixels + ((size_t)y * (size_t)width + (size_t)x) * 4u, 0, 4);
         }
     }
     file = fopen(path, "wb");
@@ -2020,7 +2037,7 @@ static int save_png(lv_display_t* display, const char* path) {
     if (png == NULL) goto done;
     info = png_create_info_struct(png);
     if (info == NULL) goto done;
-    for (y = 0; y < height; ++y)
+    for (int y = 0; y < height; ++y)
         rows[y] = pixels + (size_t)y * (size_t)width * 4u;
     ok = pxsys_png_write(png,info,file,(png_uint_32)width,(png_uint_32)height,rows);
 done:
@@ -2028,8 +2045,97 @@ done:
         png_destroy_write_struct(&png, info == NULL ? NULL : &info);
     if (file != NULL && fclose(file) != 0) ok = 0;
     free(rows);
+    return ok;
+}
+
+static int save_png(lv_display_t* display, const char* path) {
+    if (display == NULL || path == NULL) return 0;
+    lv_refr_now(display);
+    const int width = lv_display_get_horizontal_resolution(display);
+    const int height = lv_display_get_vertical_resolution(display);
+    uint8_t* pixels = copy_screenshot_pixels(display, width, height);
+    const int ok = pixels != NULL && write_screenshot_png(path, pixels, width, height,
+                                                            &s_display_profile);
     free(pixels);
     return ok;
+}
+
+typedef struct {
+    lv_display_t* display;
+    const char* state_root;
+    SDL_Thread* thread;
+    SDL_atomic_t result;
+    uint8_t* pixels;
+    pxsys_display_profile_t profile;
+} simulator_screenshot_t;
+
+static bool screenshot_mkdir(const char* path) {
+    struct stat info;
+#if defined(_WIN32)
+    const int created = _mkdir(path);
+#else
+    const int created = mkdir(path, 0755);
+#endif
+    return created == 0 ||
+        (errno == EEXIST && stat(path, &info) == 0 && S_ISDIR(info.st_mode));
+}
+
+static int save_user_screenshot(void* context) {
+    simulator_screenshot_t* shot = context;
+    char* pref_path = shot->state_root == NULL ? SDL_GetPrefPath("PXA", "Simulator") : NULL;
+    const char* root = shot->state_root != NULL ? shot->state_root : pref_path;
+    char pictures[512], directory[sizeof(pictures) + sizeof("/Screenshots")];
+    char path[sizeof(directory) + 64], temporary[sizeof(path) + 5];
+    bool saved = false;
+    if (root != NULL && screenshot_mkdir(root)) {
+        const int length = snprintf(pictures, sizeof(pictures), "%s/Pictures", root);
+        if (length > 0 && length < (int)sizeof(pictures)) {
+            snprintf(directory, sizeof(directory), "%s/Screenshots", pictures);
+            if (screenshot_mkdir(pictures) && screenshot_mkdir(directory)) {
+                snprintf(path, sizeof(path), "%s/Screenshot-%lld-%lx-%lx.png", directory,
+                         (long long)time(NULL), (unsigned long)getpid(), (unsigned long)SDL_GetTicks());
+                snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+                saved = write_screenshot_png(temporary, shot->pixels, shot->profile.width,
+                                             shot->profile.height, &shot->profile) &&
+                        rename(temporary, path) == 0;
+                if (!saved) unlink(temporary);
+            }
+        }
+    }
+    free(shot->pixels);
+    shot->pixels = NULL;
+    SDL_free(pref_path);
+    SDL_AtomicSet(&shot->result, saved ? PXSYS_STATUS_OK : PXSYS_STATUS_INTERNAL);
+    return 0;
+}
+
+static pxsys_status_t simulator_screenshot_start(void* context, uint16_t width, uint16_t height) {
+    simulator_screenshot_t* shot = context;
+    if (shot->thread != NULL) return PXSYS_STATUS_BUSY;
+    if (width != lv_display_get_horizontal_resolution(shot->display) ||
+        height != lv_display_get_vertical_resolution(shot->display))
+        return PXSYS_STATUS_UNAVAILABLE;
+    shot->pixels = copy_screenshot_pixels(shot->display, width, height);
+    if (shot->pixels == NULL) return PXSYS_STATUS_NO_MEMORY;
+    shot->profile = s_display_profile;
+    SDL_AtomicSet(&shot->result, PXSYS_STATUS_PENDING);
+    shot->thread = SDL_CreateThread(save_user_screenshot, "pxa-screenshot", shot);
+    if (shot->thread == NULL) {
+        free(shot->pixels);
+        shot->pixels = NULL;
+        return PXSYS_STATUS_NO_MEMORY;
+    }
+    return PXSYS_STATUS_PENDING;
+}
+
+static pxsys_status_t simulator_screenshot_result(void* context) {
+    simulator_screenshot_t* shot = context;
+    const pxsys_status_t result = SDL_AtomicGet(&shot->result);
+    if (result != PXSYS_STATUS_PENDING && shot->thread != NULL) {
+        SDL_WaitThread(shot->thread, NULL);
+        shot->thread = NULL;
+    }
+    return result;
 }
 
 static pxsys_status_t launch_app(pxsys_standard_system_t* system,
@@ -2083,6 +2189,7 @@ static int run_simulator(const simulator_options_t* options) {
     simulator_power_state_t power_state = {0};
     pxsys_pxadb_control_t pxadb_control = {.listener = -1};
     simulator_pump_t pump = {0};
+    simulator_screenshot_t screenshot = {.state_root = options->state_root};
     uint32_t started;
     uint8_t publisher_root[PXSYS_PUBLISHER_ROOT_BYTES];
     int result = 1;
@@ -2172,10 +2279,12 @@ static int run_simulator(const simulator_options_t* options) {
                                   preferences.loaded
                                       ? (pxsys_color_scheme_t)preferences.scheme
                                       : options->scheme);
-        if (preferences.loaded)
+        if (preferences.loaded) {
+            system_config.initial_theme.contrast = (pxsys_contrast_t)preferences.contrast;
             (void)pxsys_theme_snapshot_apply_palette(
                 &system_config.initial_theme,
                 (pxsys_theme_palette_t)preferences.palette);
+        }
     }
     if (!preferences.loaded) {
         preferences.scheme =
@@ -2252,10 +2361,10 @@ static int run_simulator(const simulator_options_t* options) {
     catalog.system = system;
     catalog.installed_packages_root = options->installed_packages_root;
     catalog.state_root = options->state_root;
-    device_info.density_dpi = options->density_dpi;
     device_info.width = options->width;
     device_info.height = options->height;
     device_info.storage_bytes = options->storage_bytes;
+    device_info.density_dpi = options->density_dpi;
     if (pxsys_desktop_runtime_create(system, renderer, &runtime_fixture, allocator,
                                      &simulator_runtime) != PXSYS_STATUS_OK)
         goto done;
@@ -2281,6 +2390,10 @@ static int run_simulator(const simulator_options_t* options) {
     ui_config.input_method_preferences=simulator_ime_preferences;
     ui_config.input_method_select=simulator_ime_select; ui_config.input_method_managed=simulator_ime_managed;
     ui_config.system = system;
+    screenshot.display = display;
+    ui_config.screenshot_context = &screenshot;
+    ui_config.screenshot_start = simulator_screenshot_start;
+    ui_config.screenshot_result = simulator_screenshot_result;
     simulated_wifi.connected = options->network == PXSYS_NETWORK_WIFI;
     snprintf(simulated_wifi.ssid, sizeof(simulated_wifi.ssid), "PXA Simulator");
     snprintf(simulated_wifi.saved[0].ssid,
@@ -2319,6 +2432,7 @@ static int run_simulator(const simulator_options_t* options) {
     ui_config.app_list = simulator_list_apps;
     ui_config.app_action = simulator_app_action;
     ui_config.app_detail = simulator_app_detail;
+    ui_config.app_data_size = simulator_app_data_size;
     ui_config.launcher_order_context = (void*)options->state_root;
     ui_config.launcher_order_load = simulator_launcher_load;
     ui_config.launcher_order_save = simulator_launcher_save;
@@ -2421,11 +2535,13 @@ static int run_simulator(const simulator_options_t* options) {
         /* SDL has already destroyed the display and every LVGL object below
          * it. Do not run App-stop or UI-destroy callbacks against those stale
          * objects; this desktop process is terminating immediately. */
+        if (screenshot.thread != NULL) SDL_WaitThread(screenshot.thread, NULL);
         return launch_failed ? 1 : 0;
     }
     result = launch_failed ? 1 : 0;
 
 done:
+    if (screenshot.thread != NULL) SDL_WaitThread(screenshot.thread, NULL);
     if (power_event_watch_added)
         SDL_DelEventWatch(simulator_power_event_watch, &power_state);
     if (preferences_status_subscribed)

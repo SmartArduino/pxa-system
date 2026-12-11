@@ -92,7 +92,7 @@ static void check_launcher_raster(lv_display_t* display, int32_t size) {
     lv_obj_center(image);
     lv_draw_buf_t* original = lv_snapshot_take(image, LV_COLOR_FORMAT_ARGB8888);
     assert(original != NULL && lv_image_get_scale(image) < LV_SCALE_NONE);
-    rasterize_downscaled_icon(image, &item.icon);
+    rasterize_icon(image, &item.icon, NULL);
     assert(item.icon.source != &source && lv_image_get_scale(image) == LV_SCALE_NONE);
     lv_draw_buf_t* raster = lv_snapshot_take(image, LV_COLOR_FORMAT_ARGB8888);
     assert(raster != NULL && raster->header.w == (uint32_t)size &&
@@ -218,6 +218,7 @@ static void check_paging(lv_display_t* display, bool animations) {
     lv_indev_set_display(keypad, display);
     lv_indev_set_group(keypad, group);
     assert(pxsys_reference_lvgl_key_navigation_scope(ui) == NULL);
+    assert(pxsys_reference_lvgl_launcher_focus_scope(ui) == ui->content);
     assert(lv_obj_get_child_count(ui->content) == count + 1u);
     collect_launcher(ui, group);
     /* Exposing the neighboring page must not resolve files synchronously.
@@ -287,6 +288,40 @@ static void check_paging(lv_display_t* display, bool animations) {
         collect_launcher(ui, group);
         assert(navigation_object_key(ui->content, lv_group_get_focused(group)) == selected_key);
     }
+#if LV_USE_SNAPSHOT
+    /* Exercise the opt-in cache with the same input, focus and paging setup.
+     * The cache must restore final images synchronously, without retaining the
+     * provider's source or reopening its files on an intervening rebuild. */
+    ui->launcher_thumbnail_bytes = 288 * 1024;
+    rebuild(ui);
+    const size_t first = ui->launcher_page * per_page;
+    assert(first + per_page <= count);
+    assert(launcher_load_icons(ui, ui->launcher_page, 0, per_page) == 0);
+    launcher_item_t* sample = launcher_item_at(ui, first);
+    assert(sample->icon.release == release_icon_raster);
+    lv_draw_buf_t* previous = sample->icon.release_context;
+    const size_t bytes_per_icon = previous->data_size + sizeof(*previous);
+    const size_t before_return = icons.acquired;
+    assert(app_background(NULL, &home) == PXSYS_STATUS_OK);
+    const size_t kept = LV_MIN(per_page, ui->launcher_thumbnail_bytes / bytes_per_icon);
+    assert(ui->launcher_thumbnail_count == kept && !icons.live);
+    rebuild(ui);
+    assert(ui->launcher_thumbnail_count == kept);
+    assert(app_foreground(NULL, &home) == PXSYS_STATUS_OK);
+    sample = launcher_item_at(ui, first);
+    assert(sample->icon.source == previous && sample->icon_attempted);
+    assert(!ui->launcher_thumbnail_count && icons.acquired == before_return);
+    for (size_t i = 0; i < kept; ++i)
+        assert(launcher_item_at(ui, first+i)->icon.release == release_icon_raster);
+    ui->launcher_thumbnail_bytes = bytes_per_icon;
+    assert(app_background(NULL, &home) == PXSYS_STATUS_OK);
+    assert(ui->launcher_thumbnail_count == 1);
+    pxsys_reference_lvgl_refresh_apps(ui);
+    assert(!ui->launcher_thumbnail_count);
+    assert(app_foreground(NULL, &home) == PXSYS_STATUS_OK);
+    assert(launcher_item_at(ui, first)->icon.source == NULL);
+    ui->launcher_thumbnail_bytes = 0;
+#endif
     /* Desktop selection survives eviction of the bounded page/folder cache. */
     memset(ui->navigation_states, 0, sizeof(ui->navigation_states));
     lv_group_remove_all_objs(group);
@@ -313,6 +348,12 @@ static void check_paging(lv_display_t* display, bool animations) {
         }
     }
     assert(removable == 1);
+    assert(lv_group_get_focused(group) == lv_obj_get_child(ui->content, (int32_t)per_page));
+    /* A touch-selected page has no focus bookmark. Restore its first tile
+     * when the keypad is attached, before applying the directional input. */
+    lv_group_remove_all_objs(group);
+    ui->launcher_focus_key = 0;
+    assert(pxsys_reference_lvgl_key_navigation_scope(ui) == NULL);
     assert(lv_group_get_focused(group) == lv_obj_get_child(ui->content, (int32_t)per_page));
     lv_indev_delete(keypad);
     lv_group_delete(group);

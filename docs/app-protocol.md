@@ -135,6 +135,10 @@ A saved full publisher/app identity is checked against the current catalog
 before use. The file's Open with menu can open once, remember a different
 application or clear the default. A single matching app opens directly.
 
+A foreground file manager can use `Directory::open_with(relative_path)` or the C SDK's `pxa_fs_request_open_with_at()` from `pxa_fs_roots.h` with a readable directory handle. The optional FS 0.7 feature `open-with` uses bit 10. Success means that the system chooser is visible. Selecting an application delivers the file. The receiver verifies the original mount generation, so removing or replacing the volume invalidates a pending handoff.
+
+For an ordinary tap, FS 0.8 adds `Directory::open_default(relative_path)` and `pxa_fs_request_open_default_at()` (optional feature `open-default`, bit 11). It launches a valid default or the sole matching handler and presents the chooser when several handlers match without a valid default. No match yields `NOT_FOUND`. Success acknowledges an accepted launch or a visible chooser. Both policies carry the same single-file authority and mount epoch. Use `open_with` for an explicit choice even with a single handler.
+
 Guest applications include `pxa_file_view.h` and call `pxa_file_view_parse()`
 from the event callback. Successful events carry the display name and one
 read-only file handle. Close it with `pxa_fs_close()`. The Host resolves the

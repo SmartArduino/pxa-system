@@ -470,13 +470,16 @@ def render_cpp_audio_protocol() -> str:
     return "\n".join(lines)
 
 
+def shared_header(name):
+    path = f"libpxa/include/pxa/{name}.h"
+    return f"/* Generated from {path}. */\n" + (SYSTEM / path).read_text()
+
+
 RENDERERS = (
-    (SYSTEM / "sdk/guest-c/include/pxa_display_rotation.h",
-     lambda: "/* Generated from libpxa/include/pxa/display_rotation.h. */\n" +
-         (SYSTEM / "libpxa/include/pxa/display_rotation.h").read_text()),
-    (SYSTEM / "sdk/guest-cpp/include/pxa/display_rotation.h",
-     lambda: "/* Generated from libpxa/include/pxa/display_rotation.h. */\n" +
-         (SYSTEM / "libpxa/include/pxa/display_rotation.h").read_text()),
+    *((SYSTEM / directory / filename, lambda name=name: shared_header(name))
+      for name in ("display_rotation", "tween")
+      for directory, filename in (("sdk/guest-c/include", f"pxa_{name}.h"),
+                                  ("sdk/guest-cpp/include/pxa", f"{name}.h"))),
     (OUTPUTS[0], render_header),
     (OUTPUTS[1], lambda: render_header(guest=True)),
     (WINDOW_OUTPUTS[0], render_window_header),

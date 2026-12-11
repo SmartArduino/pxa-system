@@ -14,16 +14,20 @@ pxa_status_t pxa_posix_ime_provider_open(pxa_posix_installer_t *installer,
     const pxa_component_engine_t *engine,
     const pxa_package_activation_profile_t *services,
     const pxa_package_host_profile_t *host, pxa_posix_ime_provider_t **output);
-/* Cooperative variant: read metadata now, authenticate and hash in steps.
- * engine is borrowed until verification completes; caller serializes access
- * to installer and keeps the installed source immutable until start. No
- * component exists until step returns OK and start is called. */
+/* Read metadata from a committed installation. Installation/update owns
+ * package authentication. Keep the installation stable through start.
+ * finish_open prepares the coordinator on the next owner turn, leaving
+ * an opportunity to cancel before Guest initialization. */
 pxa_status_t pxa_posix_ime_provider_open_begin(pxa_posix_installer_t *,
     const char *directory, pxa_runtime_t *, const pxa_component_engine_t *,
     const pxa_package_activation_profile_t *, const pxa_package_host_profile_t *,
     pxa_posix_ime_provider_t **);
+pxa_status_t pxa_posix_ime_provider_finish_open(pxa_posix_ime_provider_t *);
+/* Compatibility with stepped loaders. Any nonzero budget finishes preparation. */
 pxa_status_t pxa_posix_ime_provider_open_step(pxa_posix_ime_provider_t *, size_t byte_budget);
 bool pxa_posix_ime_provider_loading(const pxa_posix_ime_provider_t *);
+/* Borrowed installed metadata, valid until close. */
+const pxa_package_manifest_t *pxa_posix_ime_provider_manifest(const pxa_posix_ime_provider_t *);
 pxa_status_t pxa_posix_ime_provider_start(pxa_posix_ime_provider_t *provider,
     uint64_t instance, pxa_component_t *component);
 /* Called by the engine's prepare_start hook. NOT_FOUND means another component.
@@ -34,8 +38,8 @@ pxa_status_t pxa_posix_ime_provider_prepare(pxa_posix_ime_provider_t *provider,
 void pxa_posix_ime_provider_close(pxa_posix_ime_provider_t *provider);
 size_t pxa_posix_ime_provider_metadata_bytes(const pxa_posix_ime_provider_t *provider);
 /* Installed registry discovery reads committed metadata without starting a
- * Guest. Only use a Host-managed installation root; execution authenticates
- * the selected package again. No resident manifest/catalog cache is kept. */
+ * Guest. Use a Host-managed installation root. No resident manifest/catalog
+ * cache is kept. */
 typedef void (*pxa_posix_ime_visit_fn)(void *context, const char *identity, pxa_bytes_t name);
 pxa_status_t pxa_posix_ime_registry_visit(const char *packages,
     pxa_posix_ime_visit_fn visit, void *context);

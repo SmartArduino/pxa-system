@@ -420,7 +420,8 @@ static pxa_status_t open_relative(int root, const char *relative, int *file,
             separator == NULL ? strlen(segment) : (size_t)(separator - segment);
         char name[PXA_POSIX_INSTALLER_MAX_PACKAGE_PATH + 1];
         int child;
-        if (remaining == 0 ||
+        if (remaining == 0 || (remaining == 1 && segment[0] == '.') ||
+            (remaining == 2 && segment[0] == '.' && segment[1] == '.') ||
             remaining > PXA_POSIX_INSTALLER_MAX_PACKAGE_PATH) {
             close(current);
             return PXA_STATUS_INVALID_ARGUMENT;
@@ -428,7 +429,7 @@ static pxa_status_t open_relative(int root, const char *relative, int *file,
         memcpy(name, segment, remaining);
         name[remaining] = '\0';
         if (separator == NULL) {
-            child = openat(current, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+            child = openat(current, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
             close(current);
             if (child < 0 || fstat(child, metadata) != 0 ||
                 !S_ISREG(metadata->st_mode) ||
@@ -4007,6 +4008,25 @@ failed:
     *result->manifest=NULL;return status;
 }
 
+pxa_status_t pxa_posix_installer_open_member(const char *directory,
+    const char *relative, int *fd, uint64_t *size) {
+    if (!directory || !relative || !fd || !size) return PXA_STATUS_INVALID_ARGUMENT;
+    *fd = -1;
+    *size = 0;
+    int root = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (root < 0) return errno == ENOENT ? PXA_STATUS_NOT_FOUND : PXA_STATUS_IO_ERROR;
+    struct stat metadata;
+    pxa_status_t status = open_relative(root, relative, fd, &metadata);
+    close(root);
+    if (status != PXA_STATUS_OK) return status;
+    if (metadata.st_size < 0) {
+        close(*fd); *fd = -1;
+        return PXA_STATUS_DENIED;
+    }
+    *size = (uint64_t)metadata.st_size;
+    return PXA_STATUS_OK;
+}
+
 pxa_status_t pxa_posix_installer_load_directory(pxa_posix_installer_t *installer,
     const char *directory, pxa_posix_installer_result_t *result) {
     if (!installer || installer->magic != PXA_POSIX_INSTALLER_MAGIC || !directory)
@@ -4016,6 +4036,41 @@ pxa_status_t pxa_posix_installer_load_directory(pxa_posix_installer_t *installer
     pxa_status_t status = fill_result(installer,fd,directory,result);
     close(fd);
     return status;
+}
+
+pxa_status_t pxa_posix_installer_load_directory_owned(pxa_posix_installer_t *installer,
+    const char *directory, pxa_posix_installer_result_t *result) {
+    if (!installer || installer->magic != PXA_POSIX_INSTALLER_MAGIC || !directory ||
+        !result || result->struct_size < sizeof(*result) || !result->manifest ||
+        !result->root || strlen(directory) >= result->root_capacity ||
+        result->encoded || result->manifest_workspace) return PXA_STATUS_INVALID_ARGUMENT;
+    *result->manifest = NULL;
+    int root = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (root < 0) return errno == ENOENT ? PXA_STATUS_NOT_FOUND : PXA_STATUS_IO_ERROR;
+    uint8_t *encoded = NULL;
+    size_t bytes = 0;
+    pxa_status_t status = read_alloc_bounded(root, "manifest.pxm", PXA_PACKAGE_MAX_MANIFEST_BYTES, &encoded, &bytes);
+    close(root);
+    if (status != PXA_STATUS_OK) return status;
+    pxa_bytes_t data = {encoded, bytes};
+    pxa_package_limits_t limits;
+    void *workspace = NULL;
+    size_t required = 0;
+    status = pxa_package_manifest_measure(data, &installer->limits, &limits);
+    if (status == PXA_STATUS_OK) {
+        required = pxa_package_manifest_workspace_size(&limits);
+        workspace = required ? malloc(required) : NULL;
+        status = workspace ? pxa_package_manifest_parse(workspace, required, data, &limits, result->manifest)
+                           : PXA_STATUS_RESOURCE_LIMIT;
+    }
+    if (status != PXA_STATUS_OK) {
+        free(workspace); free(encoded);
+        return status;
+    }
+    result->manifest_workspace = workspace; result->manifest_workspace_size = required;
+    result->encoded = encoded; result->encoded_capacity = bytes;
+    strcpy(result->root, directory);
+    return PXA_STATUS_OK;
 }
 
 pxa_status_t pxa_posix_installer_publish_transfer(

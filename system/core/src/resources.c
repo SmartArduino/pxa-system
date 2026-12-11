@@ -43,6 +43,7 @@ static int canonical_locale(pxsys_string_t value, int allow_empty) {
 
 static int catalog_valid(const pxsys_resource_service_t* service,
                          const pxsys_resource_catalog_t* catalog) {
+    uint8_t slots[256];
     size_t index;
     if (catalog == NULL || catalog->struct_size < sizeof(*catalog) ||
         !pxsys_identifier_validate(catalog->resource_namespace,
@@ -50,17 +51,29 @@ static int catalog_valid(const pxsys_resource_service_t* service,
         !canonical_locale(catalog->locale, 1) || catalog->entries == NULL ||
         catalog->entry_count == 0)
         return 0;
+    const int indexed = catalog->entry_count >= 16 && catalog->entry_count <= UINT8_MAX;
+    if (indexed) memset(slots, 0, sizeof(slots));
     for (index = 0; index < catalog->entry_count; ++index) {
-        size_t previous;
-        if (!pxsys_identifier_validate(catalog->entries[index].key,
-                                       service->max_key_bytes) ||
+        const pxsys_string_t key = catalog->entries[index].key;
+        if (!pxsys_identifier_validate(key, service->max_key_bytes) ||
             !pxsys_display_text_validate(catalog->entries[index].value,
                                          service->max_value_bytes))
             return 0;
-        for (previous = 0; previous < index; ++previous) {
-            if (string_equal(catalog->entries[index].key,
-                             catalog->entries[previous].key))
-                return 0;
+        if (indexed) {
+            /* One-based entry indices fit in a byte. Keep a free slot even
+             * for the largest indexed catalog, and compare keys on collision. */
+            uint32_t hash = 5381;
+            for (size_t i = 0; i < key.size; ++i)
+                hash = hash * 33u + (uint8_t)key.data[i];
+            uint8_t slot = (uint8_t)hash;
+            while (slots[slot] != 0) {
+                if (string_equal(key, catalog->entries[slots[slot] - 1u].key)) return 0;
+                ++slot;
+            }
+            slots[slot] = (uint8_t)(index + 1u);
+        } else {
+            for (size_t previous = 0; previous < index; ++previous)
+                if (string_equal(key, catalog->entries[previous].key)) return 0;
         }
     }
     return 1;

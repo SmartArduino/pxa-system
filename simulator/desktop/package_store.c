@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
 #include <sys/file.h>
@@ -11,15 +12,18 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static bool safe_id(const char *id) {
-    size_t size;
-    if (id == NULL || strncmp(id, "pxa-", 4) != 0 ||
-        (size = strlen(id)) <= 4 || size > 64) return false;
-    for (size_t i = 4; i < size; ++i)
+static bool valid_data_id(const char *id) {
+    if (!id || id[0] < 'a' || id[0] > 'z') return false;
+    size_t size = strlen(id);
+    if (size > 64) return false;
+    for (size_t i = 1; i < size; ++i)
         if (!((id[i] >= 'a' && id[i] <= 'z') ||
               (id[i] >= '0' && id[i] <= '9') ||
               id[i] == '.' || id[i] == '-' || id[i] == '_')) return false;
     return true;
+}
+static bool safe_id(const char *id) {
+    return valid_data_id(id) && strncmp(id, "pxa-", 4) == 0 && id[4] != '\0';
 }
 static int open_directory(const char *path) {
     return path == NULL ? -1 : open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
@@ -86,6 +90,85 @@ bool pxsys_desktop_package_has_data(const char *state, const char *id,
     close(root);
     return result;
 }
+struct pxsys_desktop_data_scan {
+    DIR *directories[64];
+    size_t count;
+    uint64_t bytes;
+};
+
+void pxsys_desktop_data_scan_close(pxsys_desktop_data_scan_t **owner) {
+    pxsys_desktop_data_scan_t *scan = *owner;
+    if (!scan) return;
+    while (scan->count) closedir(scan->directories[--scan->count]);
+    free(scan);
+    *owner = NULL;
+}
+
+static bool push_data_directory(pxsys_desktop_data_scan_t *scan, int fd) {
+    DIR *stream = scan->count < 64 ? fdopendir(fd) : NULL;
+    if (!stream) { close(fd); return false; }
+    scan->directories[scan->count++] = stream;
+    return true;
+}
+
+bool pxsys_desktop_data_scan_begin(const char *state, const char *id, const uint8_t publisher[32],
+                                   pxsys_desktop_data_scan_t **owner) {
+    if (!owner || *owner || !valid_data_id(id) || !publisher) return false;
+    pxsys_desktop_data_scan_t *scan = calloc(1, sizeof(*scan));
+    if (!scan) return false;
+    *owner = scan;
+    if (!state) return true;
+    int root = open_directory(state);
+    if (root < 0) {
+        if (errno == ENOENT) return true;
+        pxsys_desktop_data_scan_close(owner);
+        return false;
+    }
+    char name[131];
+    data_name(name, id, publisher);
+    const char *parents[] = {"app-data", "private-files"};
+    bool ok = true;
+    for (size_t i = 0; ok && i < 2; ++i) {
+        int parent = open_child(root, parents[i]);
+        if (parent < 0) { ok = errno == ENOENT; continue; }
+        int fd = open_child(parent, name);
+        ok = fd < 0 ? errno == ENOENT : push_data_directory(scan, fd);
+        close(parent);
+    }
+    close(root);
+    if (!ok) pxsys_desktop_data_scan_close(owner);
+    return ok;
+}
+
+bool pxsys_desktop_data_scan_step(pxsys_desktop_data_scan_t *scan, uint64_t *size, bool *done) {
+    if (!scan || !size || !done) return false;
+    for (unsigned budget = 0; budget < 12 && scan->count; ++budget) {
+        DIR *directory = scan->directories[scan->count - 1];
+        errno = 0;
+        struct dirent *entry = readdir(directory);
+        if (!entry) {
+            if (errno) return false;
+            closedir(directory);
+            --scan->count;
+            continue;
+        }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        const int parent = dirfd(directory);
+        struct stat st;
+        if (fstatat(parent, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) return false;
+        if (S_ISDIR(st.st_mode)) {
+            int child = open_child(parent, entry->d_name);
+            if (child < 0 || !push_data_directory(scan, child)) return false;
+        } else if (S_ISREG(st.st_mode)) {
+            if (st.st_size < 0 || (uint64_t)st.st_size > UINT64_MAX - scan->bytes) return false;
+            scan->bytes += (uint64_t)st.st_size;
+        }
+    }
+    *size = scan->bytes;
+    *done = scan->count == 0;
+    return true;
+}
+
 /* Walk through directory descriptors; symlinks are unlinked, never followed.
  * Bound nesting even if a test package contains a malicious directory tree. */
 static int remove_at(int parent, const char *name, unsigned depth) {

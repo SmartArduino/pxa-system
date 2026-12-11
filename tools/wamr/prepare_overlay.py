@@ -153,7 +153,10 @@ def build_patches(metadata: pathlib.Path, profile: str) -> list[pathlib.Path]:
     patches = [directory / "pxa-runtime.patch"]
     if profile == "compiler":
         patches.extend((directory / "pxa-compiler.patch",
-                        directory / "pxa-rv32-byte-swap.patch"))
+                        directory / "pxa-rv32-byte-swap.patch",
+                        directory / "pxa-xtensa-s3-linear-access.patch",
+                        directory / "pxa-rv32-saturating-conversion.patch",
+                        directory / "pxa-runtime-intrinsic-table.patch"))
     else:
         patches.extend(series_patches(directory / "series"))
         if profile == "esp-idf":

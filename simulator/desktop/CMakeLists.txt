@@ -265,7 +265,7 @@ add_executable(pxsys_system_gestures_test tests/system_gestures_test.c)
 target_include_directories(pxsys_system_gestures_test PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../../libpxa/adapters/include")
 target_link_libraries(pxsys_system_gestures_test PRIVATE
-    pxsys::standard pxsys::reference_lvgl pxsys::renderer_lvgl lvgl)
+    pxsys::standard pxsys::reference_lvgl pxsys::renderer_lvgl pxa::pxa lvgl)
 if(PXSYS_BUILD_TESTS OR BUILD_TESTING)
     add_test(NAME pxsys_system_gestures_test COMMAND pxsys_system_gestures_test)
 else()
@@ -305,6 +305,9 @@ foreach(_test ime audio audio_sdk audio_app i18n_app sdk_patterns declarative_ui
         set(_source tests/raster_backend_test.c)
     endif()
     add_executable(pxsys_${_test}_test ${_source} desktop_net.c pxadb_control.c)
+    if(_test STREQUAL "ime")
+        add_dependencies(pxsys_ime_test pxsys_package_installer)
+    endif()
     if(NOT PXSYS_BUILD_TESTS AND NOT BUILD_TESTING)
         set_target_properties(pxsys_${_test}_test PROPERTIES EXCLUDE_FROM_ALL TRUE)
     endif()
@@ -326,7 +329,7 @@ foreach(_test ime audio audio_sdk audio_app i18n_app sdk_patterns declarative_ui
                 "${CMAKE_CURRENT_LIST_DIR}/../../tools/package/test_cpp_ime_app.sh"
                 $<TARGET_FILE:pxsys_ime_test> "${PXA_TEST_IME_PACKAGE}" "${PXA_TEST_IME_SIGNING_KEY}")
             # Includes a cold C++/AOT build, 14 display profiles, and all six
-            # rejected-provider variants. Each profile retains its own 15 s
+            # rejected-installation variants. Each profile retains its own 15 s
             # assertion; allow the complete matrix to finish before CTest kills it.
             set_tests_properties(pxsys_ime_app_test PROPERTIES TIMEOUT 900)
         elseif(_test STREQUAL "audio")

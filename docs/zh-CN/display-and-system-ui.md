@@ -22,8 +22,62 @@ Host 在显示 profile 变化时推送 UI 环境更新；圆形显示的交互 U
 - `ui/reference/lvgl` 负责 LVGL 呈现。
 - 未来 Qt、Skia 或厂商 renderer 复用相同布局、主题和 display service。
 
+参考系统界面按安全区域较短的一边和 UI 缩放比例，选择紧凑、常规或扩展布局。
+系统界面在 200 DPI 及以下使用 100% 的缩放比例，在 300 DPI 达到 150%。
+布局输出使用显示像素。Guest UI 通过环境快照分别获取密度和字体缩放。
+
 Home 与 Settings 是普通 Native 应用，以完整身份注册并声明可替换角色。launcher
 枚举同一 app registry，Native 与 PXA 不使用不同命名空间。
+
+## Native LVGL 标题栏与动效
+
+### PXA 动效时间轴
+
+`pxa/lvgl/pxa_lvgl_motion.h` 为 Native LVGL 页面提供属性动效。每个时间轴最多同步
+四条整数属性轨道，由一个 LVGL 动画按实际经过时间推进。调用方在同一次帧回调中
+应用所有属性，并自行决定局部重绘或提交方式。
+
+```c
+/* motion 是随界面保存的零初始化 pxa_lvgl_motion_t。 */
+const pxa_lvgl_motion_track_t tracks[] = {{0, 70}, {12, 0}, {220, 256}};
+const pxa_lvgl_motion_spec_t spec = {
+    .tracks = tracks, .count = 3, .duration_ms = 180,
+    .frame = apply_card_transform, .completed = card_transition_done,
+    .context = card,
+};
+pxa_lvgl_motion_start(&motion, card, &spec);
+```
+
+`pxa_lvgl_motion_start()` 会复制轨道，帧回调按原顺序收到属性值。
+`pxa_lvgl_motion_retarget()` 从最后提交的值重定向，位置连续，缓动曲线重新起步。
+`pxa_lvgl_motion_cancel()` 停在当前值，`pxa_lvgl_motion_finish()` 到达目标并触发完成回调。
+销毁绑定的 LVGL 对象会取消动效，提前释放状态前须 `pxa_lvgl_motion_detach()`。
+接口在 LVGL UI 线程调用，状态地址在回调及相关调用返回前保持有效。
+动效时长为零会同步应用目标。应用手势回位、最近任务预览和边缘返回收回已使用此时间轴。
+
+Guest 绘制的控件可在 C 中包含 `pxa_tween.h`，或在 C++ 中包含 `pxa/tween.h`。
+用零初始化的 `pxa_tween_t` 保存一个整数属性，在现有帧回调中传入单调毫秒时间并调用 `pxa_tween_sample()`。
+手势中途改向时调用 `pxa_tween_retarget(&tween, target, now_ms, duration_ms, curve)`，新曲线从该时刻的位置开始。
+可选匀速 `PXA_TWEEN_LINEAR` 和先快后慢的 `PXA_TWEEN_EASE_OUT_CUBIC`。时长为零会直接到达目标。这些函数无需堆分配、定时器或 Host 调用。
+同一时间线上的位置和透明度可共用一次 `pxa_tween_phase()` 采样，再用 `pxa_tween_lerp()` 映射到各属性。
+`PXA_TWEEN_CRITICAL_DAMPED` 使用与系统归位动画相同的无过冲曲线。`pxa_tween_remaining_ms()` 按剩余距离计算归位时长。
+反复收到同一目标值时，`pxa_tween_set_target()` 保留原到达时间。需要显式重启动画时使用 `pxa_tween_retarget()`。
+
+### 标题栏控件
+
+`pxa/lvgl/pxa_lvgl_page_header.h` 提供标题栏、返回键和自定义操作按钮。
+通过 `pxa_lvgl_page_header_style_t` 传入主题颜色、字体和已按显示配置缩放的尺寸。
+标题占用剩余宽度，并在窄屏上使用省略号。操作按钮可挂接自己的图标和回调。
+
+`pxa/lvgl/pxa_lvgl_label_motion.h` 提供 `pxa_lvgl_label_slide_in()`。
+为每个标题准备一个零初始化的 `pxa_lvgl_label_motion_t`，并将它保留到标题销毁。
+以像素传入带方向的起始偏移和毫秒时长，可选用 LVGL 缓动函数。
+动效只移动字形并刷新其覆盖范围，标签的布局位置保持固定。
+关闭动效时调用 `pxa_lvgl_label_motion_stop()`，标题会回到最终位置。
+
+`pxa/lvgl/pxa_lvgl_motion_curves.h` 提供可直接传给 `lv_anim_set_path_cb()` 的临界阻尼曲线。
+它根据实际经过时间采样，适合需要从当前位置收回且没有过冲的手势反馈。
+系统边缘返回指示器在未达到提交阈值时用它收回。
 
 ## 替换与裁剪
 

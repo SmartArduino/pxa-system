@@ -126,7 +126,11 @@ def build(project: Project, *, root=SDK_ROOT, targets=('simulator',), output=Non
     if not source.is_relative_to(project.path) or not (source / 'CMakeLists.txt').is_file():
         raise ToolError('Invalid CMake source directory')
     maximum = maximum_for_targets(project.metadata.get('build', {}).get('linear_memory'), targets)
-    config = {'sdk': lock['sdk'], 'toolchain': lock['toolchain'], 'type': build_type,
+    # wamrc consumes the linked Wasm below. Changing it invalidates the AOT
+    # recipe without discarding a compatible CMake/WASI build directory.
+    wasm_toolchain = {name: value for name, value in lock['toolchain'].items()
+                      if name != 'wamrc_sha256'}
+    config = {'sdk': lock['sdk'], 'toolchain': wasm_toolchain, 'type': build_type,
               'definitions': list(definitions), 'maximum': maximum,
               # CMake caches absolute compiler/source locations. Keep that local
               # state separate from the portable lock and content-addressed AOT.

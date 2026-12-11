@@ -21,7 +21,7 @@ struct pxa_posix_ime_provider {
     pxa_activation_coordinator_t *coordinator;
     pxa_package_manifest_t *manifest;
     void *manifest_workspace;
-    union { void *coordinator_workspace; pxa_posix_verification_t *verification; } work;
+    void *coordinator_workspace;
     const pxa_component_engine_t *engine;
     uint8_t *encoded;
     size_t manifest_bytes, workspace_bytes, coordinator_bytes;
@@ -56,8 +56,7 @@ static const pxa_resource_ops_t dictionary_ops = {sizeof(pxa_resource_ops_t), di
 void pxa_posix_ime_provider_close(pxa_posix_ime_provider_t *p) {
     if (!p) return;
     if (p->coordinator) pxa_activation_deactivate_all(p->coordinator, PXA_STOP_SHUTDOWN);
-    if (p->coordinator) free(p->work.coordinator_workspace);
-    else pxa_posix_installer_verify_close(p->work.verification);
+    free(p->coordinator_workspace);
     free(p->manifest_workspace); free(p->encoded); free(p);
 }
 pxa_status_t pxa_posix_ime_provider_open_begin(pxa_posix_installer_t *installer,
@@ -72,44 +71,12 @@ pxa_status_t pxa_posix_ime_provider_open_begin(pxa_posix_installer_t *installer,
     pxa_posix_ime_provider_t *p = calloc(1, sizeof(*p) + root_bytes);
     if (!p) return PXA_STATUS_RESOURCE_LIMIT;
     p->runtime = runtime; p->engine = engine;
-    pxa_status_t status;
-    /* This preliminary read only sizes metadata. verify_begin reopens and
-     * verifies the exact manifest, signature and every inventory file below. */
-    char path[1536];
-    int n = snprintf(path, sizeof(path), "%s/manifest.pxm", directory);
-    if (n < 0 || (size_t)n >= sizeof(path)) { status = PXA_STATUS_RESOURCE_LIMIT; goto fail; }
-    int file = open(path, O_RDONLY);
-    if (file < 0) { status = PXA_STATUS_NOT_FOUND; goto fail; }
-    struct stat metadata;
-    if (fstat(file, &metadata) || !S_ISREG(metadata.st_mode) ||
-        metadata.st_size <= 0 || (uint64_t)metadata.st_size > SIZE_MAX) {
-        close(file); status = PXA_STATUS_DENIED; goto fail;
-    }
-    p->manifest_bytes = (size_t)metadata.st_size;
-    p->encoded = malloc(p->manifest_bytes);
-    if (!p->encoded) { close(file); status = PXA_STATUS_RESOURCE_LIMIT; goto fail; }
-    size_t got = 0;
-    while (got < p->manifest_bytes) {
-        ssize_t count;
-        do { count = read(file, p->encoded + got, p->manifest_bytes - got); }
-        while (count < 0 && errno == EINTR);
-        if (count <= 0) break;
-        got += (size_t)count;
-    }
-    close(file);
-    if (got != p->manifest_bytes) { status = PXA_STATUS_IO_ERROR; goto fail; }
-    pxa_package_limits_t limits, required; pxa_package_limits_init(&limits);
-    status = pxa_package_manifest_measure((pxa_bytes_t){p->encoded, got}, &limits, &required);
+    pxa_posix_installer_result_t result = {.struct_size=sizeof(result), .manifest=&p->manifest,
+        .root=p->root, .root_capacity=root_bytes};
+    pxa_status_t status = pxa_posix_installer_load_directory_owned(installer,directory,&result);
     if (status != PXA_STATUS_OK) goto fail;
-    p->workspace_bytes = pxa_package_manifest_workspace_size(&required);
-    p->manifest_workspace = malloc(p->workspace_bytes);
-    if (!p->manifest_workspace) { status = PXA_STATUS_RESOURCE_LIMIT; goto fail; }
-    pxa_posix_installer_result_t result = {0}; result.struct_size = sizeof(result);
-    result.encoded = p->encoded; result.encoded_capacity = p->manifest_bytes;
-    result.manifest_workspace = p->manifest_workspace; result.manifest_workspace_size = p->workspace_bytes;
-    result.manifest = &p->manifest; result.root = p->root; result.root_capacity = root_bytes;
-    status = pxa_posix_installer_verify_begin(installer, directory, &result, &p->work.verification);
-    if (status != PXA_STATUS_OK) goto fail;
+    p->encoded = result.encoded; p->manifest_bytes = result.encoded_capacity;
+    p->manifest_workspace = result.manifest_workspace; p->workspace_bytes = result.manifest_workspace_size;
     status = pxa_ime_select_provider(p->manifest, (pxa_bytes_t){0}, services, host, &p->entry);
     if (status != PXA_STATUS_OK) goto fail;
     /* The provider may use the IME protocol and sandboxed clocks only. Other
@@ -127,23 +94,25 @@ fail:
     pxa_posix_ime_provider_close(p); return status;
 }
 bool pxa_posix_ime_provider_loading(const pxa_posix_ime_provider_t *p) {
-    return p && !p->coordinator && p->work.verification;
+    return p && p->engine;
+}
+const pxa_package_manifest_t *pxa_posix_ime_provider_manifest(const pxa_posix_ime_provider_t *p) {
+    return p ? p->manifest : NULL;
+}
+pxa_status_t pxa_posix_ime_provider_finish_open(pxa_posix_ime_provider_t *p) {
+    if (!p) return PXA_STATUS_INVALID_ARGUMENT;
+    if (p->coordinator) return PXA_STATUS_OK;
+    if (!p->engine) return PXA_STATUS_BAD_STATE;
+    const pxa_component_engine_t *engine = p->engine;
+    p->engine = NULL;
+    p->coordinator_bytes = pxa_activation_coordinator_workspace_size(&p->plan);
+    p->coordinator_workspace = malloc(p->coordinator_bytes);
+    return p->coordinator_workspace ? pxa_activation_coordinator_init(
+        p->coordinator_workspace, p->coordinator_bytes, p->runtime, &p->plan, engine, &p->coordinator)
+        : PXA_STATUS_RESOURCE_LIMIT;
 }
 pxa_status_t pxa_posix_ime_provider_open_step(pxa_posix_ime_provider_t *p, size_t budget) {
-    if (!p || !budget) return PXA_STATUS_INVALID_ARGUMENT;
-    if (p->coordinator) return PXA_STATUS_OK;
-    if (!p->work.verification) return PXA_STATUS_BAD_STATE;
-    pxa_status_t status = pxa_posix_installer_verify_step(p->work.verification, budget);
-    if (status == PXA_STATUS_WOULD_BLOCK) return status;
-    pxa_posix_installer_verify_close(p->work.verification); p->work.verification = NULL;
-    if (status != PXA_STATUS_OK) return status;
-    p->coordinator_bytes = pxa_activation_coordinator_workspace_size(&p->plan);
-    p->work.coordinator_workspace = malloc(p->coordinator_bytes);
-    status = p->work.coordinator_workspace ? pxa_activation_coordinator_init(
-        p->work.coordinator_workspace, p->coordinator_bytes, p->runtime, &p->plan, p->engine, &p->coordinator)
-        : PXA_STATUS_RESOURCE_LIMIT;
-    if (status != PXA_STATUS_OK) { free(p->work.coordinator_workspace); p->work.coordinator_workspace=NULL; }
-    return status;
+    return budget ? pxa_posix_ime_provider_finish_open(p) : PXA_STATUS_INVALID_ARGUMENT;
 }
 pxa_status_t pxa_posix_ime_provider_open(pxa_posix_installer_t *installer,
     const char *directory, pxa_runtime_t *runtime, const pxa_component_engine_t *engine,
@@ -151,7 +120,7 @@ pxa_status_t pxa_posix_ime_provider_open(pxa_posix_installer_t *installer,
     pxa_posix_ime_provider_t **output) {
     pxa_status_t status=pxa_posix_ime_provider_open_begin(installer,directory,runtime,engine,services,host,output);
     if (status!=PXA_STATUS_OK) return status;
-    do { status=pxa_posix_ime_provider_open_step(*output,16384); } while(status==PXA_STATUS_WOULD_BLOCK);
+    status=pxa_posix_ime_provider_finish_open(*output);
     if (status!=PXA_STATUS_OK) { pxa_posix_ime_provider_close(*output); *output=NULL; }
     return status;
 }
@@ -177,17 +146,16 @@ pxa_status_t pxa_posix_ime_provider_prepare(pxa_posix_ime_provider_t *p,
     }
     if (!entry) { *size = 0; return PXA_STATUS_OK; }
     if (!entry->size || entry->size > LONG_MAX) return PXA_STATUS_INVALID_ARGUMENT;
-    char path[1200]; int n = snprintf(path, sizeof(path), "%s/%s", p->root, name);
-    if (n < 0 || (size_t)n >= sizeof(path)) return PXA_STATUS_RESOURCE_LIMIT;
     struct dictionary *d = calloc(1, sizeof(*d));
     if (!d) return PXA_STATUS_RESOURCE_LIMIT;
     /* Read directly into the Guest's final model buffers. Newlib's unbuffered
      * fread can split a bulk request into one-byte VFS reads; a buffered FILE
      * adds an unnecessary cache. The capability itself owns this descriptor. */
-    d->fd = open(path, O_RDONLY); d->size = entry->size;
-    if (d->fd < 0) { free(d); return PXA_STATUS_IO_ERROR; }
+    pxa_status_t status = pxa_posix_installer_open_member(p->root,name,&d->fd,&d->size);
+    if (status != PXA_STATUS_OK) { free(d); return status; }
+    if (d->size != entry->size) { dictionary_close(d); return PXA_STATUS_IO_ERROR; }
     pxa_resource_t resource = {d, &dictionary_ops, dictionary_close}; pxa_handle64_t handle;
-    pxa_status_t status = pxa_handle_open64(p->runtime, component, PXA_RESOURCE_FILE, 0, &resource, &handle);
+    status = pxa_handle_open64(p->runtime, component, PXA_RESOURCE_FILE, 0, &resource, &handle);
     if (status != PXA_STATUS_OK) { dictionary_close(d); return status; }
     pxa_write_u16(config, PXA_IME_CONFIG_DICTIONARY); pxa_write_u16(config+2, 16);
     pxa_write_u64(config+4, handle); pxa_write_u64(config+12, d->size); *size = 20;

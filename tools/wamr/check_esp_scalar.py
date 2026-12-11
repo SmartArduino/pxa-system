@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Check ESP RISC-V AOT instruction selection using wamrc, Clang and objdump."""
 import argparse
+import json
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
 
-def compile_source(clang, source, wasm):
-    subprocess.run([clang, '--target=wasm32', '-O2', '-nostdlib', '-Wl,--no-entry',
+def compile_source(clang, source, wasm, *flags):
+    subprocess.run([clang, '--target=wasm32', '-O2', '-nostdlib', *flags, '-Wl,--no-entry',
                     '-Wl,--export-all', '-x', 'c', '-', '-o', wasm],
                    input=source, text=True, check=True)
 
@@ -23,6 +24,53 @@ def instructions(args, work, wasm, features):
     listing = subprocess.check_output([args.objdump, '-d', '-M', 'max,no-aliases', obj],
                                       text=True)
     return re.findall(r'^\s*[0-9a-f]+:\s+[0-9a-f]+\s+(\S+)', listing, re.M)
+
+
+def check_saturating_conversions(args, work, wasm):
+    recipes = json.loads((Path(__file__).resolve().parents[2] /
+                          'config/aot-targets.json').read_text())
+    compile_source(args.clang, """
+        int s(float x) { return __builtin_wasm_trunc_saturate_s_i32_f32(x); }
+        unsigned u(float x) { return __builtin_wasm_trunc_saturate_u_i32_f32(x); }
+    """, wasm, '-mnontrapping-fptoint')
+    for board in ('esp32s31', 'esp32p4'):
+        recipe = recipes[board]
+        flags = ['--target=' + recipe['cpu'], *recipe['flags']]
+        obj = work / (board + '.o')
+        subprocess.run([args.wamrc, *flags, '--format=object', '-o', obj, wasm],
+                       check=True, stdout=subprocess.DEVNULL)
+        listing = subprocess.check_output([args.objdump, '-d', '-M', 'max,no-aliases', obj],
+                                          text=True)
+        functions = re.split(r'^\s*[0-9a-f]+ <[^>]+>:\s*$', listing, flags=re.M)
+        for op in ('fcvt.w.s', 'fcvt.wu.s'):
+            conversion = re.compile(r'\t' + re.escape(op) + r'\s+[^\n]+,rtz\b')
+            assert any(conversion.search(body) and 'feq.s' in body for body in functions), (board, op)
+        assert 'fle.s' not in listing and 'flt.s' not in listing, board
+
+    def optimized_ir(features, abi='ilp32f', options=('--opt-level=3',)):
+        ir = work / 'probe.ll'
+        subprocess.run([args.wamrc, '--target=riscv32', '--cpu=generic-rv32',
+                        '--cpu-features=' + features, '--target-abi=' + abi, *options,
+                        '--format=llvmir-opt', '-o', ir, wasm], check=True, stdout=subprocess.DEVNULL)
+        return ir.read_text()
+
+    for features, abi in (('+m,+a,+f,+c,+xesppie,-xesppie', 'ilp32f'),
+                          ('+m,+a,+c,+xesppie', 'ilp32')):
+        ir = optimized_ir(features, abi)
+        assert 'llvm.fptosi.sat' not in ir and 'llvm.fptoui.sat' not in ir, features
+    for options in (('--opt-level=0',), ('--enable-indirect-mode',),
+                    ('--disable-llvm-intrinsics',), ('--xip',)):
+        ir = optimized_ir('+m,+a,+f,+c,+xesppie', options=options)
+        assert 'llvm.fptosi.sat' not in ir and 'llvm.fptoui.sat' not in ir, options
+    compile_source(args.clang, """
+        int s(float x) { return __builtin_wasm_trunc_s_i32_f32(x); }
+        unsigned u(float x) { return __builtin_wasm_trunc_u_i32_f32(x); }
+    """, wasm)
+    ir = optimized_ir('+m,+a,+f,+c,+xesppie')
+    bodies = re.findall(r'^define [^\n]+\{\n(.*?)^}', ir, re.M | re.S)
+    for op in ('fptosi', 'fptoui'):
+        assert any(op + ' float' in body and '@aot_set_exception_with_id' in body
+                   for body in bodies), op
 
 
 def main():
@@ -68,7 +116,8 @@ def main():
         """, wasm)
         listing = instructions(args, work, wasm, ',+xesppie,+zbb')
         assert all(op not in listing for op in ops), listing
-    print('RV32 PIE/Zbb instruction selection passed')
+        check_saturating_conversions(args, work, wasm)
+    print('RV32 PIE/Zbb and saturating conversion instruction selection passed')
 
 
 if __name__ == '__main__':

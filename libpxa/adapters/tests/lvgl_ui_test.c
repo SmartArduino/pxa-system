@@ -163,6 +163,13 @@ static pxa_status_t canvas_execute(
     return sync_execute(callback, callback_data, user_data);
 }
 
+static unsigned glyph_executor_calls;
+static pxa_status_t glyph_execute(
+    pxa_lvgl_ui_execute_callback_fn callback, void *callback_data, void *user_data) {
+    ++glyph_executor_calls;
+    return sync_execute(callback, callback_data, user_data);
+}
+
 static uint64_t test_now_us(void *user_data) {
     (void)user_data;
     return g_now_us;
@@ -1303,6 +1310,7 @@ int main(void) {
     adapter_config.execute = sync_execute;
     adapter_config.execute_canvas = canvas_execute;
     adapter_config.alpha_canvas_compositor_refresh = true;
+    adapter_config.execute_font_glyph = glyph_execute;
     adapter_config.execute_user_data = &allocator;
     adapter_config.resolve_asset = resolve_asset;
     adapter_config.acquire_image = acquire_image;
@@ -1344,6 +1352,43 @@ int main(void) {
         assert(backend.font_glyph(backend.context, 'A', 14, &glyph, coverage, 1) == PXA_STATUS_UNSUPPORTED);
         assert(!backend.font_glyph(backend.context, ' ', 14, &glyph, coverage, sizeof(coverage)));
         assert(glyph.advance > 0 && (!glyph.width || !glyph.height));
+        /* Compare different shapes, then return to the smallest one. */
+        const uint32_t codepoints[] = {'i', 'W', 'g', 'i'};
+        for (size_t i = 0; i < sizeof(codepoints) / sizeof(codepoints[0]); ++i) {
+            lv_font_glyph_dsc_t reference = {0};
+            assert(lv_font_get_glyph_dsc(&lv_font_montserrat_14, &reference,
+                                         codepoints[i], 0));
+            lv_draw_buf_t *scratch = lv_draw_buf_create(reference.box_w,
+                reference.box_h, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO);
+            assert(scratch);
+            const lv_draw_buf_t *bitmap = lv_font_get_glyph_bitmap(&reference, scratch);
+            assert(bitmap && bitmap->header.cf == LV_COLOR_FORMAT_A8);
+            assert(!backend.font_glyph(backend.context, codepoints[i], 14,
+                                        &glyph, coverage, sizeof(coverage)));
+            assert(glyph.width == reference.box_w && glyph.height == reference.box_h);
+            for (uint16_t y = 0; y < glyph.height; ++y)
+                assert(!memcmp(coverage + (size_t)y * glyph.width,
+                               bitmap->data + (size_t)y * bitmap->header.stride,
+                               glyph.width));
+            lv_font_glyph_release_draw_data(&reference);
+            lv_draw_buf_destroy(scratch);
+        }
+        assert(glyph_executor_calls == 3 + sizeof(codepoints) / sizeof(codepoints[0]));
+
+        pxa_lvgl_ui_config_t older = adapter_config;
+        older.struct_size = offsetof(pxa_lvgl_ui_config_t, execute_font_glyph);
+        void *workspace = malloc(pxa_lvgl_ui_workspace_size());
+        pxa_lvgl_ui_t *older_ui = NULL;
+        pxa_ui_backend_t older_backend;
+        assert(workspace);
+        assert(!pxa_lvgl_ui_init(workspace, pxa_lvgl_ui_workspace_size(), &older,
+                                  &older_ui, &older_backend));
+        unsigned calls = glyph_executor_calls;
+        assert(!older_backend.font_glyph(older_backend.context, 'i', 14,
+                                           &glyph, coverage, sizeof(coverage)));
+        assert(glyph_executor_calls == calls);
+        pxa_lvgl_ui_deinit(older_ui);
+        free(workspace);
     }
 
     assert(pxa_component_create(g_runtime, 1, &g_component) == PXA_STATUS_OK);

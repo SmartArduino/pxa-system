@@ -32,6 +32,28 @@ int main(void) {
     assert(pxsys_desktop_package_installed("packages", "pxa-two"));
     assert(pxsys_desktop_package_enabled("packages", "pxa-one"));
     assert(pxsys_desktop_package_has_data(state, "pxa-one", publisher));
+    for (unsigned i = 0; i < 15; ++i) {
+        snprintf(nested, sizeof(nested), "%s/key-%u", data, i);
+        file(nested);
+    }
+    pxsys_desktop_data_scan_t *scan = NULL;
+    uint64_t bytes = 0;
+    bool done = false;
+    assert(pxsys_desktop_data_scan_begin(state, "pxa-one", publisher, &scan));
+    assert(pxsys_desktop_data_scan_step(scan, &bytes, &done) && !done);
+    pxsys_desktop_data_scan_close(&scan);
+    assert(!scan && pxsys_desktop_data_scan_begin(state, "pxa-one", publisher, &scan));
+    while (!done) assert(pxsys_desktop_data_scan_step(scan, &bytes, &done));
+    assert(bytes == 64); /* Both private roots, excluding the symlink and sibling app. */
+    pxsys_desktop_data_scan_close(&scan);
+    assert(!pxsys_desktop_data_scan_begin(state, "../reader", publisher, &scan));
+    const char *reader = "app-data/0000000000000000000000000000000000000000000000000000000000000000-reader";
+    directory(reader);
+    snprintf(nested, sizeof(nested), "%s/bookmark", reader); file(nested);
+    assert(pxsys_desktop_data_scan_begin(state, "reader", publisher, &scan));
+    do { assert(pxsys_desktop_data_scan_step(scan, &bytes, &done)); } while (!done);
+    assert(bytes == 4);
+    pxsys_desktop_data_scan_close(&scan);
     assert(!pxsys_desktop_package_installed("packages", "../pxa-one"));
     assert(pxsys_desktop_package_manage("packages", state, "../pxa-one", publisher, PXSYS_DESKTOP_PACKAGE_UNINSTALL) == PXA_STATUS_INVALID_ARGUMENT);
     int lock = open("packages/pxa-one.lock", O_RDWR | O_CREAT, 0600);

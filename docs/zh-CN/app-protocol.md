@@ -35,6 +35,10 @@ Intent 描述 action、目标、URI、MIME、flags 和 bounded extras。解析�
 文件管理在用户打开文件时匹配已启用的应用，并按完整的发布者和应用身份校验默认项。
 只有一个匹配应用时直接打开。长按文件进入「打开方式」，可选本次使用、设为默认或清除默认。
 
+前台文件管理应用可以调用 `Directory::open_with(relative_path)`，或引入 C SDK 的 `pxa_fs_roots.h` 后调用 `pxa_fs_request_open_with_at()`。FS 0.7 的可选能力 `open-with`（bit 10）需要可读目录句柄。成功表示系统已显示选择器。只有用户选定应用后才会投递文件。接收端重新核对挂载代次，旧挂载上的请求在换卡后失效。
+
+普通点按可调用 FS 0.8 的 `Directory::open_default(relative_path)` 或 `pxa_fs_request_open_default_at()`。可选能力 `open-default`（bit 11）优先解析有效默认应用，只有一个候选时直接启动，有多个候选且没有有效默认时显示选择器。没有匹配项返回 `NOT_FOUND`，可回退到应用内预览。成功表示启动请求已接受或选择器已显示。长按「打开方式」继续使用 `open_with`，即使只有一个候选也会显示。两种方式使用相同的单文件授权和挂载代次校验。
+
 Guest 在事件回调中通过 `pxa_file_view.h` 的 `pxa_file_view_parse()` 接收文件名和
 只读句柄，用完调用 `pxa_fs_close()`。Host 从选中的存储卷直接读取原文件，并将句柄绑定到
 接收组件。授权范围是用户选中的单个文件。旧版 Host 可跳过这项可选声明并正常启动应用。

@@ -101,10 +101,52 @@ int main(void) {
     assert(pxsys_reference_display_scale_px(&display, 50) == 75);
     assert(pxsys_reference_display_scale_px(&display, UINT16_MAX) == UINT16_MAX);
 
+    pxsys_display_profile_init(&display, 480, 360);
+    display.density_dpi = 300;
+    assert(pxsys_reference_layout_compute(&display, &layout) == PXSYS_STATUS_OK);
+    assert(layout.size_class == PXSYS_UI_SIZE_COMPACT);
+    display.height++;
+    assert(pxsys_reference_layout_compute(&display, &layout) == PXSYS_STATUS_OK);
+    assert(layout.size_class == PXSYS_UI_SIZE_REGULAR);
+
+    pxsys_display_profile_init(&display, 412, 412);
+    display.shape = PXSYS_DISPLAY_SHAPE_CIRCLE;
+    display.safe_insets = (pxsys_insets_t){60, 60, 60, 60};
+    assert(pxsys_reference_layout_compute(&display, &layout) == PXSYS_STATUS_OK);
+    assert(layout.size_class == PXSYS_UI_SIZE_REGULAR);
+    display.density_dpi = 284;
+    assert(pxsys_reference_layout_compute(&display, &layout) == PXSYS_STATUS_OK);
+    assert(layout.size_class == PXSYS_UI_SIZE_COMPACT);
+    assert(layout.safe_area.width == 292 && layout.safe_area.height == 292);
+
+    assert(layout.round_bands && layout.status_bar.height == 48);
+    assert(pxsys_reference_layout_status_content_rect(&display, &layout, 24, &status_content) == PXSYS_STATUS_OK);
+    assert(status_content.y < 60 && status_content.x > 60);
+    for (uint32_t d = 128; d <= 481; d += 7) {
+        pxsys_display_profile_init(&display, d, d);
+        display.shape = PXSYS_DISPLAY_SHAPE_CIRCLE;
+        for (uint32_t h = 1; h <= d; h += 9) for (uint32_t y = 0; y <= d - h; y += 13) {
+            pxsys_rect_t band = pxsys_reference_circle_band(d, y, h, 0);
+            assert(band.width && band.y == (int32_t)y && band.height == h);
+            int32_t last = band.x + (int32_t)band.width - 1;
+            assert(pxsys_display_contains_point(&display, band.x, y));
+            assert(pxsys_display_contains_point(&display, last, y + h - 1));
+            assert(!pxsys_display_contains_point(&display, last + 1, y) ||
+                   !pxsys_display_contains_point(&display, last + 1, y + h - 1));
+        }
+    }
+    display.safe_insets = (pxsys_insets_t){14, 20, 5, 7};
+    assert(pxsys_reference_layout_compute(&display, &layout) == PXSYS_STATUS_OK && !layout.round_bands);
     pxsys_display_profile_init(&display, 1280, 720);
     assert(pxsys_reference_layout_compute(&display, &layout) == PXSYS_STATUS_OK);
     assert(layout.size_class == PXSYS_UI_SIZE_EXPANDED);
     assert(layout.grid_columns == 6);
+    display.density_dpi = 300;
+    assert(pxsys_reference_layout_compute(&display, &layout) == PXSYS_STATUS_OK);
+    assert(layout.size_class == PXSYS_UI_SIZE_REGULAR);
+    display.height++;
+    assert(pxsys_reference_layout_compute(&display, &layout) == PXSYS_STATUS_OK);
+    assert(layout.size_class == PXSYS_UI_SIZE_EXPANDED);
     assert(pxsys_reference_layout_gesture_strip_height(
                PXSYS_UI_SIZE_COMPACT) == 20);
     assert(pxsys_reference_layout_gesture_strip_height(

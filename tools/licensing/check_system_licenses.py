@@ -14,7 +14,7 @@ import re
 import shlex
 import subprocess
 
-ALLOWED = frozenset({'MIT','MIT-0','BSD-2-Clause','BSD-2-Clause-FreeBSD','BSD-3-Clause','BSD-4-Clause',
+ALLOWED = frozenset({'MIT','MIT-0','BSD-2-Clause','BSD-2-Clause-FreeBSD','BSD-3-Clause','BSD-3-Clause-Clear','BSD-4-Clause',
     'Apache-2.0','ISC','Zlib','BSL-1.0','CC0-1.0','Unlicense','WTFPL','FTL',
     'libpng-2.0','Libpng','IJG','OpenSSL','SSLeay','Unicode-DFS-2016',
     'Unicode-3.0','LicenseRef-Espressif-Modified-MIT','curl'})

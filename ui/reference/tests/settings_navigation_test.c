@@ -15,19 +15,56 @@ typedef struct {
     unsigned order[TEST_APP_ITEMS];
     size_t app_count;
     unsigned app_list_calls;
+    unsigned data_scan_starts;
+    unsigned data_scan_closes;
     unsigned settings_bt_toggles;
     unsigned retired_trees;
     unsigned loaded_icons;
     unsigned released_icons;
     const char* wifi_joining;
+    pxsys_reference_wifi_failure_t wifi_failure;
     unsigned wifi_opens;
     unsigned wifi_scans;
     unsigned wifi_saved_joins;
     unsigned wifi_password_joins;
+    unsigned network_changes;
+    unsigned toggle_changes;
+    unsigned screenshot_starts;
+    pxsys_status_t screenshot_status;
     bool wifi_test_switch;
     bool wifi_reject_join;
     const char* wifi_ssid;
 } fixture_t;
+
+static pxsys_status_t record_network_change(void* context, pxsys_network_type_t network,
+                                            uint8_t enabled) {
+    (void)network;
+    (void)enabled;
+    ++((fixture_t*)context)->network_changes;
+    return PXSYS_STATUS_OK;
+}
+
+static pxsys_status_t record_toggle_change(void* context, pxsys_toggle_control_t control,
+                                           uint8_t enabled) {
+    (void)enabled;
+    fixture_t* f = context;
+    ++f->toggle_changes;
+    if (control == PXSYS_TOGGLE_BLUETOOTH) ++f->settings_bt_toggles;
+    return PXSYS_STATUS_OK;
+}
+
+static pxsys_status_t screenshot_start_test(void* context, uint16_t width, uint16_t height) {
+    fixture_t* f = context;
+    assert(width == f->ui->display.width && height == f->ui->display.height);
+    assert(!f->ui->notification_shade_open && f->ui->notification_progress == 0);
+    ++f->screenshot_starts;
+    f->screenshot_status = PXSYS_STATUS_PENDING;
+    return PXSYS_STATUS_PENDING;
+}
+
+static pxsys_status_t screenshot_result_test(void* context) {
+    return ((fixture_t*)context)->screenshot_status;
+}
 
 static void child_deleted(lv_event_t* event) {
     fixture_t* f = lv_event_get_user_data(event);
@@ -89,6 +126,20 @@ static size_t files(void* context, const char* path,
     }
     return count;
 }
+
+static size_t mixed_files(void* context, const char* path,
+                          pxsys_reference_file_entry_t* output, size_t capacity) {
+    (void)context;
+    (void)path;
+    for (size_t i = 0; i < capacity; ++i) {
+        memset(&output[i], 0, sizeof(output[i]));
+        snprintf(output[i].name, sizeof(output[i].name), "item-%02u", (unsigned)i);
+        snprintf(output[i].path, sizeof(output[i].path), "/item-%02u", (unsigned)i);
+        output[i].is_directory = i % 2u == 0u;
+        output[i].size = i * 1024u;
+    }
+    return capacity;
+}
 static bool file_action(void* context, const char* path, const char* destination,
                         pxsys_reference_file_action_t action) {
     (void)context; (void)path; (void)destination; (void)action;
@@ -118,8 +169,13 @@ static size_t mounted_files(void* context, const char* path,
 static void device_info(void* context,
     char values[PXSYS_REFERENCE_DEVICE_FIELD_COUNT][PXSYS_REFERENCE_DEVICE_VALUE_MAX]) {
     (void)context;
-    for (size_t i = 0; i < PXSYS_REFERENCE_DEVICE_FIELD_COUNT; ++i)
-        snprintf(values[i], PXSYS_REFERENCE_DEVICE_VALUE_MAX, "Navigation test");
+    strcpy(values[PXSYS_REFERENCE_DEVICE_SYSTEM_VERSION], "0.12.0");
+    strcpy(values[PXSYS_REFERENCE_DEVICE_MODEL], "Test board");
+    strcpy(values[PXSYS_REFERENCE_DEVICE_PROCESSOR], "Test processor");
+    strcpy(values[PXSYS_REFERENCE_DEVICE_DISPLAY], "320 × 240 · 160 dpi");
+    strcpy(values[PXSYS_REFERENCE_DEVICE_MEMORY], "320 KiB SRAM");
+    strcpy(values[PXSYS_REFERENCE_DEVICE_STORAGE], "1.5 / 4.0 MiB");
+    strcpy(values[PXSYS_REFERENCE_DEVICE_FIRMWARE_VERSION], "test-2026");
 }
 static bool wifi_pxadb_enabled;
 static bool performance_get(void* context, pxsys_reference_performance_option_t option) {
@@ -155,6 +211,10 @@ static bool wifi_join_target(void* context, char* target, size_t capacity) {
     const fixture_t* f = context;
     snprintf(target, capacity, "%s", f->wifi_joining ? f->wifi_joining : "");
     return true;
+}
+static bool wifi_join_status(void* context, char* target, size_t capacity, pxsys_reference_wifi_failure_t* failure) {
+    *failure = ((fixture_t*)context)->wifi_failure;
+    return wifi_join_target(context, target, capacity);
 }
 static void wifi_scan_open(void* context) {
     ++((fixture_t*)context)->wifi_opens;
@@ -262,15 +322,6 @@ static int32_t scroll_to(fixture_t* f, lv_obj_t* focused, int32_t y) {
     lv_obj_scroll_to_y(f->ui->content, y, LV_ANIM_OFF);
     return lv_obj_get_scroll_y(f->ui->content);
 }
-static pxsys_status_t record_settings_bt_toggle(void* context, pxsys_toggle_control_t control,
-                                                 uint8_t enabled) {
-    fixture_t* f = context;
-    (void)enabled;
-    if (control != PXSYS_TOGGLE_BLUETOOTH) return PXSYS_STATUS_UNSUPPORTED;
-    ++f->settings_bt_toggles;
-    return PXSYS_STATUS_OK;
-}
-
 static void create(fixture_t* f, lv_display_t* display, bool animations, lv_indev_type_t type) {
     memset(f, 0, sizeof(*f));
     f->app_count = TEST_ITEMS;
@@ -288,14 +339,16 @@ static void create(fixture_t* f, lv_display_t* display, bool animations, lv_inde
     pxsys_standard_system_config_init(&system_config);
     system_config.allocator.allocate = allocate;
     system_config.allocator.release = release;
-    system_config.control_context = f;
-    system_config.set_toggle = record_settings_bt_toggle;
     pxsys_display_profile_init(&system_config.initial_display,
         lv_display_get_horizontal_resolution(display), lv_display_get_vertical_resolution(display));
     system_config.initial_system_status.wifi_supported = 1;
     system_config.initial_system_status.wifi_enabled = 1;
     system_config.initial_system_status.volume_supported = 1;
     system_config.initial_system_status.brightness_supported = 1;
+    system_config.network_control_context = f;
+    system_config.set_network_enabled = record_network_change;
+    system_config.control_context = f;
+    system_config.set_toggle = record_toggle_change;
     assert(pxsys_standard_system_create(&system_config, &f->system) == PXSYS_STATUS_OK);
     pxsys_reference_lvgl_config_t config;
     pxsys_reference_lvgl_config_init(&config);
@@ -314,6 +367,9 @@ static void create(fixture_t* f, lv_display_t* display, bool animations, lv_inde
     config.wifi_current = wifi_current;
     config.wifi_saved_list = wifi_saved_list;
     config.wifi_connect_saved = wifi_connect_saved;
+    config.screenshot_context = f;
+    config.screenshot_start = screenshot_start_test;
+    config.screenshot_result = screenshot_result_test;
     assert(pxsys_reference_lvgl_create(&config, &f->ui) == PXSYS_STATUS_OK);
     assert(pxsys_reference_lvgl_set_animations_enabled(f->ui, animations) == PXSYS_STATUS_OK);
     assert(pxsys_reference_lvgl_start(f->ui) == PXSYS_STATUS_OK);
@@ -331,6 +387,38 @@ static void destroy(fixture_t* f) {
     assert(pxsys_reference_lvgl_destroy(f->ui) == PXSYS_STATUS_OK);
     assert(pxsys_standard_system_destroy(f->system) == PXSYS_STATUS_OK);
 }
+static void check_screenshot(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    const unsigned before = f->screenshot_starts;
+    build_notification_shade(ui, 256);
+    lv_obj_t* button = control(ui->notification_content, shade_screenshot_clicked, NULL);
+    assert(button != NULL);
+    assert(lv_obj_get_parent(button) == ui->notification_content);
+    assert(control(button, shade_screenshot_draw, NULL) != NULL);
+    click(button);
+    assert(!ui->notification_shade_open && ui->screenshot_waiting_for_frame);
+    assert(f->screenshot_starts == before);
+    assert(pxsys_reference_lvgl_take_screenshot(ui) == PXSYS_STATUS_BUSY);
+    lv_refr_now(lv_obj_get_display(ui->root));
+    assert(f->screenshot_starts == before + 1 && !ui->screenshot_waiting_for_frame);
+    assert(ui->screenshot_timer != NULL);
+    f->screenshot_status = PXSYS_STATUS_OK;
+    screenshot_poll(ui->screenshot_timer);
+    assert(ui->screenshot_timer == NULL && ui->toast_tone == PXSYS_TOAST_SUCCESS);
+    toast_hide(ui->toast_timer);
+
+    assert(pxsys_reference_lvgl_take_screenshot(ui) == PXSYS_STATUS_PENDING);
+    assert(f->screenshot_starts == before + 2);
+    f->screenshot_status = PXSYS_STATUS_NO_MEMORY;
+    screenshot_poll(ui->screenshot_timer);
+    assert(ui->screenshot_timer == NULL && ui->toast_tone == PXSYS_TOAST_ERROR);
+    toast_hide(ui->toast_timer);
+    assert(pxsys_reference_lvgl_set_locked(ui, true) == PXSYS_STATUS_OK);
+    assert(pxsys_reference_lvgl_take_screenshot(ui) == PXSYS_STATUS_DENIED);
+    assert(f->screenshot_starts == before + 2);
+    assert(pxsys_reference_lvgl_set_locked(ui, false) == PXSYS_STATUS_OK);
+}
+
 static void check_toast(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     pxsys_toast_service_t* service = pxsys_standard_system_toasts(f->system);
@@ -342,6 +430,35 @@ static void check_toast(fixture_t* f) {
     lv_timer_t* timer = ui->toast_timer;
     assert(label != NULL && timer != NULL && ui->toast_visible);
     assert(!strcmp(lv_label_get_text(label), LV_SYMBOL_OK "  Saved"));
+    if (pxsys_reference_lvgl_animations_enabled(ui)) {
+        assert(lv_obj_get_style_opa(label, 0) < LV_OPA_COVER);
+        assert(lv_obj_get_style_translate_y(label, 0) > 0);
+        lv_tick_inc(180);
+        lv_anim_refr_now();
+        assert(lv_obj_get_style_opa(label, 0) == LV_OPA_COVER);
+        assert(lv_obj_get_style_translate_y(label, 0) == 0);
+        toast_hide(timer);
+        lv_tick_inc(80);
+        lv_anim_refr_now();
+        const lv_opa_t fading = lv_obj_get_style_opa(label, 0);
+        const int32_t offset = lv_obj_get_style_translate_y(label, 0);
+        assert(fading > LV_OPA_TRANSP && fading < LV_OPA_COVER && offset > 0);
+        message.message = pxsys_string_from_cstr("Saved again");
+        assert(pxsys_toast_service_post(service, &message) == PXSYS_STATUS_OK);
+        assert(!strcmp(lv_label_get_text(label), LV_SYMBOL_OK "  Saved again"));
+        assert(lv_obj_get_style_opa(label, 0) == fading);
+        assert(lv_obj_get_style_translate_y(label, 0) == offset);
+        assert(ui->toast == label && ui->toast_timer == timer && !lv_timer_get_paused(timer));
+        lv_anim_t* reversal = lv_anim_get(&ui->toast_motion.timeline, NULL);
+        assert(reversal != NULL && reversal->duration > 0 && reversal->duration < 150);
+        assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
+        assert(lv_obj_get_style_opa(label, 0) == LV_OPA_COVER);
+        assert(lv_obj_get_style_translate_y(label, 0) == 0);
+        toast_hide(timer);
+        assert(lv_obj_is_hidden(label) && lv_timer_get_paused(timer));
+        assert(pxsys_reference_lvgl_set_animations_enabled(ui, true) == PXSYS_STATUS_OK);
+        return;
+    }
     toast_hide(timer);
     assert(lv_obj_is_hidden(label) && lv_timer_get_paused(timer));
     assert(pxsys_toast_service_post(service, &message) == PXSYS_STATUS_OK);
@@ -349,11 +466,146 @@ static void check_toast(fixture_t* f) {
     assert(!lv_obj_is_hidden(label) && !lv_timer_get_paused(timer));
     toast_hide(timer);
 }
+
+static void count_shade_deleted(lv_event_t* event) {
+    ++*(unsigned*)lv_event_get_user_data(event);
+}
+
+static void check_shade_updates(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    const pxsys_system_status_snapshot_t saved = ui->system_status;
+    pxsys_system_status_snapshot_t status = saved;
+    status.wifi_supported = status.wifi_enabled = 1;
+    status.bluetooth_supported = 1;
+    status.bluetooth_enabled = 0;
+    system_status_changed(ui, &status);
+    build_notification_shade(ui, 256);
+    assert(ui->active_page == REFERENCE_PAGE_SETTINGS);
+    assert(ui->notification_native_page);
+    lv_area_t mid, open, back;
+    notification_shade_progress_set(ui, 180);
+    lv_obj_get_coords(ui->notification_panel, &mid);
+    notification_shade_progress_set(ui, 256);
+    lv_obj_get_coords(ui->notification_panel, &open);
+    notification_shade_progress_set(ui, 180);
+    lv_obj_get_coords(ui->notification_panel, &back);
+    assert(mid.y1 == open.y1 && lv_area_is_equal(&mid, &back));
+    notification_shade_progress_set(ui, 256);
+    lv_obj_t* shade = ui->notification_shade;
+    lv_obj_t* volume = ui->notification_volume;
+    lv_obj_t* bluetooth = ui->shade_toggles[0].button;
+    assert(bluetooth != NULL && !lv_obj_has_state(bluetooth, LV_STATE_CHECKED));
+    assert(ui->theme.effective_scheme == PXSYS_COLOR_SCHEME_LIGHT);
+    lv_obj_t* icon = ui->shade_toggles[0].icon;
+    assert(lv_color_eq(lv_obj_get_style_text_color(icon, 0), color_token(ui, PXSYS_COLOR_TEXT_SECONDARY)));
+    assert(lv_obj_get_style_bg_opa(icon, 0) == LV_OPA_TRANSP);
+    unsigned deleted = 0;
+    lv_obj_add_event_cb(shade, count_shade_deleted, LV_EVENT_DELETE, &deleted);
+    status.wifi_enabled = 0;
+    status.bluetooth_enabled = 1;
+    system_status_changed(ui, &status);
+    assert(deleted == 0 && ui->notification_shade == shade && ui->notification_volume == volume);
+    assert(ui->shade_toggles[0].button == bluetooth && lv_obj_has_state(bluetooth, LV_STATE_CHECKED));
+    assert(lv_color_eq(lv_obj_get_style_text_color(icon, 0), color_token(ui, PXSYS_COLOR_ON_PRIMARY_CONTAINER)));
+#if PXSYS_REFERENCE_UI_WIFI
+    assert(!lv_obj_has_state(ui->shade_radios[0].button, LV_STATE_CHECKED));
+    assert(lv_color_eq(lv_obj_get_style_text_color(ui->shade_radios[0].icon, 0),
+                       color_token(ui, PXSYS_COLOR_TEXT_SECONDARY)));
+    assert(strcmp(lv_label_get_text(ui->shade_radios[0].detail), "Off") == 0);
+    assert(!lv_obj_has_state(ui->settings_network_rows[0].toggle, LV_STATE_CHECKED));
+#endif
+    assert(ui->status_settings_pending == 0);
+    close_notification_shade(ui);
+    status_refresh_poll(ui->status_refresh_timer);
+    assert(ui->status_settings_pending == 0);
+    if (deleted == 0) lv_obj_remove_event_cb_with_user_data(shade, count_shade_deleted, &deleted);
+    system_status_changed(ui, &saved);
+}
+
+static void check_volume_osd_motion(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    volume_osd_show(ui, 30);
+    lv_obj_t* osd = ui->volume_osd;
+    lv_timer_t* timer = ui->volume_osd_timer;
+    assert(osd != NULL && timer != NULL && ui->volume_osd_visible);
+    assert(lv_obj_get_style_translate_y(osd, 0) < 0);
+    lv_tick_inc(45);
+    lv_anim_refr_now();
+    const lv_opa_t entering = lv_obj_get_style_opa(osd, 0);
+    assert(entering > LV_OPA_30 && entering < LV_OPA_COVER);
+    volume_osd_show(ui, 70);
+    assert(lv_bar_get_value(ui->volume_osd_bar) == 70);
+    assert(ui->volume_osd == osd && ui->volume_osd_timer == timer);
+    assert(lv_obj_get_style_opa(osd, 0) == entering);
+    lv_tick_inc(115);
+    lv_anim_refr_now();
+    assert(lv_obj_get_style_opa(osd, 0) == LV_OPA_COVER);
+    volume_osd_hide(timer);
+    lv_tick_inc(80);
+    lv_anim_refr_now();
+    const lv_opa_t fading = lv_obj_get_style_opa(osd, 0);
+    assert(fading > LV_OPA_TRANSP && fading < LV_OPA_COVER);
+    volume_osd_show(ui, 0);
+    assert(ui->volume_osd_visible && lv_bar_get_value(ui->volume_osd_bar) == 0);
+    assert(lv_obj_get_style_opa(osd, 0) == fading);
+    volume_osd_hide(timer);
+    lv_tick_inc(130);
+    lv_anim_refr_now();
+    assert(!ui->volume_osd_visible && lv_obj_is_hidden(osd) && lv_timer_get_paused(timer));
+}
+static bool has_label(lv_obj_t* root, const char* text);
+
+#if PXA_ENABLE_PERMISSIONS
+static size_t sample_permissions(void* context, const char* id,
+                                 pxsys_reference_app_permission_t* output, size_t capacity) {
+    assert(!strcmp(id, "test.app-00") && output && capacity >= 1);
+    ++*(unsigned*)context;
+    output[0] = (pxsys_reference_app_permission_t){.name = "photos.read", .scope = "library", .granted = 1};
+    return 1;
+}
+
+static void check_permission_disclosure(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    unsigned reads = 0;
+    ui->app_permission_list = sample_permissions;
+    ui->app_permission_context = &reads;
+    assert(open_role(ui, PXSYS_ROLE_APP_MANAGER) == PXSYS_STATUS_OK);
+    click(list_row_at(ui->managed_app_rows, 0));
+    lv_obj_t* header = control(ui->content, app_permissions_clicked, NULL);
+    assert(header && reads == 0 && !has_label(ui->content, "photos.read"));
+    click(header);
+    lv_obj_t* toggle = control(ui->content, app_permission_changed, NULL);
+    assert(toggle && reads == 1 && lv_obj_has_state(toggle, LV_STATE_CHECKED));
+    lv_obj_remove_state(toggle, LV_STATE_CHECKED);
+    lv_obj_send_event(toggle, LV_EVENT_VALUE_CHANGED, NULL);
+    assert(lv_obj_has_state(toggle, LV_STATE_CHECKED)); /* Failed save restores the decision. */
+    click(header);
+    assert(!has_label(ui->content, "photos.read") && reads == 1);
+    click(header_back(ui));
+    click(header_back(ui));
+    ui->app_permission_list = NULL;
+    ui->app_permission_context = NULL;
+}
+#endif
+
 static void check_settings_header(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     assert(ui->active_page == REFERENCE_PAGE_SETTINGS);
     assert(ui->page_frame != NULL && lv_obj_get_parent(ui->title) == ui->page_frame);
     lv_obj_update_layout(ui->content);
+    lv_obj_t* sound = control(ui->content, settings_action_clicked, PXSYS_ROLE_SOUND_SETTINGS);
+    lv_obj_t* appearance = control(ui->content, theme_clicked, NULL);
+    lv_obj_t* wifi = control(ui->content, wifi_settings_clicked, NULL);
+    lv_area_t sound_area, appearance_area, wifi_area;
+    assert(sound != NULL && appearance != NULL && wifi != NULL);
+    lv_obj_get_coords(sound, &sound_area);
+    lv_obj_get_coords(appearance, &appearance_area);
+    lv_obj_get_coords(wifi, &wifi_area);
+    assert(wifi_area.y2 < appearance_area.y1 && appearance_area.y2 < sound_area.y1);
+    assert(has_label(lv_obj_get_parent(lv_obj_get_parent(sound)),
+                     translated(ui, "settings.section.device", "Device")));
+    assert(has_label(lv_obj_get_parent(lv_obj_get_parent(appearance)),
+                     translated(ui, "settings.section.personalization", "Personalization")));
     lv_area_t title_before, title_after;
     lv_obj_get_coords(ui->title, &title_before);
     lv_obj_scroll_to_y(ui->content, 70, LV_ANIM_OFF);
@@ -395,16 +647,24 @@ static void check_roles(fixture_t* f) {
             assert(f->retired_trees == deleted + 1);
             assert(ui->settings_volume == volume && lv_slider_get_value(volume) == 46);
             assert(ui->settings_brightness == brightness && lv_slider_get_value(brightness) == 52);
+            if (ui->display.width == 320 && ui->display.height == 240) {
+                lv_area_t viewport, volume_area, brightness_area;
+                lv_obj_get_coords(ui->content, &viewport);
+                lv_obj_get_coords(volume, &volume_area);
+                lv_obj_get_coords(brightness, &brightness_area);
+                assert(viewport.y1 <= volume_area.y1 && volume_area.y2 < brightness_area.y1);
+                assert(brightness_area.y2 <= viewport.y2);
+            }
         }
         if (pages[i] == REFERENCE_PAGE_APP_MANAGER) {
             assert(f->app_list_calls == app_list_calls + 1);
             click(control(ui->content, app_row_clicked, NULL));
-            lv_obj_t* dialog = ui->app_dialog;
-            assert(dialog != NULL);
+            lv_obj_t* detail = ui->content;
+            assert(ui->active_page == REFERENCE_PAGE_APP_DETAIL && !ui->app_dialog && !ui->managed_icon_timer);
             if (ui->display.width == 480) {
-                lv_obj_t* first = control(dialog, app_action_clicked, NULL);
+                lv_obj_t* first = control(detail, app_action_clicked, NULL);
                 lv_obj_t* next = lv_obj_get_child(lv_obj_get_parent(first), 1);
-                lv_obj_update_layout(dialog);
+                lv_obj_update_layout(detail);
                 lv_area_t first_area, next_area;
                 lv_obj_get_coords(first, &first_area);
                 lv_obj_get_coords(next, &next_area);
@@ -414,16 +674,15 @@ static void check_roles(fixture_t* f) {
             status.wifi_connected = !status.wifi_connected;
             system_status_changed(ui, &status);
             settle(ui);
-            assert(f->retired_trees == deleted + 1 && ui->app_dialog == dialog);
-            lv_obj_t* page = ui->content;
+            assert(ui->active_page == REFERENCE_PAGE_APP_DETAIL && ui->content == detail);
             show_page_confirm(ui, "Confirm?");
-            assert(ui->confirm_dialog != NULL && lv_obj_is_hidden(dialog));
+            assert(ui->confirm_dialog != NULL && lv_obj_is_visible(detail));
             click(control(ui->confirm_dialog, page_confirm_clicked, NULL));
-            assert(ui->confirm_dialog == NULL && ui->app_dialog == dialog);
-            assert(!lv_obj_is_hidden(dialog));
-            click(dialog);
             settle(ui);
-            assert(ui->app_dialog == NULL && ui->content == page);
+            assert(ui->confirm_dialog == NULL && ui->content == detail);
+            click(header_back(ui));
+            settle(ui);
+            assert(ui->active_page == REFERENCE_PAGE_APP_MANAGER && f->app_list_calls == app_list_calls + 1);
         }
         if (pages[i] == REFERENCE_PAGE_FILE_MANAGER) {
             lv_obj_t* plus = control(navigation_page_root(ui), file_new_folder_clicked, NULL);
@@ -811,6 +1070,167 @@ static void check_files_and_cache(fixture_t* f) {
     assert(lv_obj_get_scroll_y(ui->content) == 0);
     click(header_back(ui));
 }
+
+static void count_deleted(lv_event_t* event) {
+    unsigned* count = lv_event_get_user_data(event);
+    ++*count;
+}
+
+static void check_page_chrome_reuse(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    const pxsys_navigation_mode_t modes[] = {PXSYS_NAVIGATION_BUTTONS, PXSYS_NAVIGATION_GESTURES};
+    for (unsigned i = 0; i < sizeof(modes)/sizeof(modes[0]); ++i) {
+        assert(pxsys_reference_lvgl_set_navigation_mode(ui, modes[i]) == PXSYS_STATUS_OK);
+        lv_obj_t* host = ui->page_host;
+        lv_obj_t* navigation = ui->navigation_bar;
+        lv_obj_t* status = ui->status_bar;
+        assert(host != NULL && navigation != NULL && status != NULL);
+        unsigned chrome_deletes = 0, page_deletes = 0;
+        lv_obj_add_event_cb(navigation, count_deleted, LV_EVENT_DELETE, &chrome_deletes);
+        lv_obj_add_event_cb(status, count_deleted, LV_EVENT_DELETE, &chrome_deletes);
+        lv_obj_add_event_cb(navigation_page_root(ui), count_deleted, LV_EVENT_DELETE, &page_deletes);
+        lv_obj_t* edge = control(ui->root, navigation_back_gesture_event, NULL);
+        click(control(ui->content, theme_clicked, NULL));
+        assert(ui->active_page == REFERENCE_PAGE_APPEARANCE && page_deletes == 1);
+        assert(chrome_deletes == 0 && ui->page_host == host);
+        assert(ui->status_bar == status && ui->navigation_bar == navigation);
+        assert(control(ui->root, navigation_back_gesture_event, NULL) == edge);
+        assert(lv_obj_get_index(host) < lv_obj_get_index(status));
+        assert(lv_obj_get_index(host) < lv_obj_get_index(navigation));
+        click(header_back(ui));
+        assert(ui->active_page == REFERENCE_PAGE_SETTINGS && chrome_deletes == 0);
+        rebuild(ui);
+        assert(chrome_deletes == 2);
+    }
+    assert(pxsys_reference_lvgl_set_navigation_mode(ui, PXSYS_NAVIGATION_BUTTONS) == PXSYS_STATUS_OK);
+}
+
+static void check_theme_preferences(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    lv_obj_t* appearance = control(ui->content, theme_clicked, NULL);
+    lv_obj_t* badge = lv_obj_get_child(appearance, 0);
+    assert(lv_color_eq(lv_obj_get_style_text_color(badge, 0), color_token(ui, PXSYS_COLOR_ON_TERTIARY)));
+    assert(lv_color_eq(lv_obj_get_style_bg_color(badge, 0), lv_color_mix(
+        color_token(ui, PXSYS_COLOR_TERTIARY), color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER_LOW), LV_OPA_90)));
+    lv_obj_t* language_badge = lv_obj_get_child(control(ui->content, language_clicked, NULL), 0);
+    assert(lv_color_eq(lv_obj_get_style_bg_color(language_badge, 0), lv_obj_get_style_bg_color(badge, 0)));
+    click(appearance);
+    assert(ui->active_page == REFERENCE_PAGE_APPEARANCE);
+    lv_obj_t* contrast = control(ui->content, appearance_contrast_clicked, NULL);
+    assert(contrast != NULL && ui->theme.contrast == PXSYS_CONTRAST_NORMAL);
+    badge = lv_obj_get_child(contrast, 0);
+    assert(lv_color_eq(lv_obj_get_style_bg_color(badge, 0), color_token(ui, PXSYS_COLOR_SURFACE_CONTAINER)));
+    assert(lv_color_eq(lv_obj_get_style_text_color(badge, 0), color_token(ui, PXSYS_COLOR_TEXT_SECONDARY)));
+    lv_group_add_obj(f->group, contrast);
+    lv_group_focus_obj(contrast);
+    click(contrast);
+    assert(ui->theme.contrast == PXSYS_CONTRAST_HIGH);
+    badge = lv_obj_get_child(control(ui->content, appearance_contrast_clicked, NULL), 0);
+    assert(lv_color_eq(lv_obj_get_style_text_color(badge, 0), color_token(ui, PXSYS_COLOR_ON_PRIMARY)));
+    assert(lv_color_eq(lv_obj_get_style_bg_color(badge, 0), color_token(ui, PXSYS_COLOR_PRIMARY)));
+    assert(lv_group_get_focused(f->group) ==
+           control(ui->content, appearance_contrast_clicked, NULL));
+    const uint64_t generation = ui->theme.generation;
+    click(control(ui->content, appearance_accent_selected, NULL));
+    assert(ui->theme.generation == generation);
+
+    lv_obj_t* light = control(ui->content, appearance_scheme_selected, NULL);
+    click(lv_obj_get_child(lv_obj_get_parent(light), 1));
+    assert(ui->theme.effective_scheme == PXSYS_COLOR_SCHEME_DARK &&
+           ui->theme.contrast == PXSYS_CONTRAST_HIGH);
+    light = control(ui->content, appearance_scheme_selected, NULL);
+    assert(lv_color_eq(lv_obj_get_style_text_color(lv_obj_get_child(light, 0), 0),
+                       color_token(ui, PXSYS_COLOR_TEXT_SECONDARY)));
+    lv_obj_t* dark = lv_obj_get_child(lv_obj_get_parent(light), 1);
+    assert(lv_color_eq(lv_obj_get_style_text_color(lv_obj_get_child(dark, 0), 0),
+                       color_token(ui, PXSYS_COLOR_ACCENT)));
+    badge = lv_obj_get_child(control(ui->content, appearance_contrast_clicked, NULL), 0);
+    assert(lv_color_eq(lv_obj_get_style_text_color(badge, 0), color_token(ui, PXSYS_COLOR_PRIMARY)));
+    lv_obj_t* blue = control(ui->content, appearance_accent_selected, NULL);
+    click(lv_obj_get_child(lv_obj_get_parent(blue), PXSYS_THEME_PALETTE_TEAL));
+    assert(strcmp(accent_name(&ui->theme), "teal") == 0 &&
+           ui->theme.contrast == PXSYS_CONTRAST_HIGH);
+    click(control(ui->content, appearance_contrast_clicked, NULL));
+    assert(ui->theme.effective_scheme == PXSYS_COLOR_SCHEME_DARK &&
+           ui->theme.contrast == PXSYS_CONTRAST_NORMAL &&
+           strcmp(accent_name(&ui->theme), "teal") == 0);
+    appearance_apply(ui, PXSYS_COLOR_SCHEME_LIGHT, "blue");
+    click(header_back(ui));
+    settle(ui);
+}
+
+#if LV_USE_SNAPSHOT
+static void check_file_row_pixels(pxsys_reference_lvgl_t* ui, lv_obj_t* row, size_t index) {
+    lv_draw_buf_t* image = lv_snapshot_take(row, LV_COLOR_FORMAT_RGB565);
+    assert(image != NULL);
+    const int32_t inset = ((int32_t)image->header.w - lv_obj_get_width(row)) / 2;
+    const int32_t pad = ui->list_row_pad;
+    const int32_t size = ui->list_metrics.icon_size;
+    const int32_t text_x = inset + 2 * pad + size;
+    const int32_t bottom = inset + lv_obj_get_height(row) - 1;
+    const uint16_t rule = lv_color_to_u16(settings_divider_color(ui));
+    assert((*(uint16_t*)lv_draw_buf_goto_xy(image, text_x, inset) == rule) == (index > 0));
+    assert(*(uint16_t*)lv_draw_buf_goto_xy(image, text_x - 1, inset) != rule);
+    assert(*(uint16_t*)lv_draw_buf_goto_xy(image, text_x, bottom) != rule);
+
+    const bool directory = ui->file_entries[index].is_directory;
+    const uint16_t ink = lv_color_to_u16(color_token(ui, directory ? PXSYS_COLOR_WARNING : PXSYS_COLOR_ACCENT));
+    const int32_t icon_y = inset + (ui->list_metrics.height - size) / 2;
+    int32_t min_x = size, max_x = -1, min_y = size, max_y = -1;
+    for (int32_t y = 0; y < size; ++y) {
+        for (int32_t x = 0; x < size; ++x) {
+            if (*(uint16_t*)lv_draw_buf_goto_xy(image, inset + pad + x, icon_y + y) != ink) continue;
+            min_x = LV_MIN(min_x, x);
+            max_x = LV_MAX(max_x, x);
+            min_y = LV_MIN(min_y, y);
+            max_y = LV_MAX(max_y, y);
+        }
+    }
+    assert(max_x - min_x + 1 >= size / 2 && max_y - min_y + 1 >= size / 2);
+    assert(LV_MAX(max_x - min_x + 1, max_y - min_y + 1) >= size * 3 / 4);
+    lv_draw_buf_destroy(image);
+}
+#endif
+
+static void check_file_rows(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    assert(ui->file_entries == NULL);
+    ui->file_list = mixed_files;
+    assert(open_role(ui, PXSYS_ROLE_FILE_MANAGER) == PXSYS_STATUS_OK);
+    assert(ui->file_entry_count == PXSYS_REFERENCE_FILE_ENTRY_MAX);
+    const size_t slots = lv_obj_get_child_count(ui->file_rows);
+    assert(slots == (f->group ? ui->file_entry_count : list_visible_capacity(ui)));
+    settle(ui);
+    lv_obj_t* first = list_row_at(ui->file_rows, 0);
+    lv_obj_t* last = list_row_at(ui->file_rows, ui->file_entry_count - 1);
+    assert(first && !lv_obj_get_child_count(first));
+    assert((last != NULL) == (f->group != NULL));
+#if LV_USE_SNAPSHOT
+    if (!f->group) check_file_row_pixels(ui, first, 0);
+#endif
+    const int32_t saved_y = scroll_to(f, last, ui->list_metrics.height * (int32_t)ui->file_entry_count);
+    assert(saved_y > 0);
+    lv_refr_now(lv_obj_get_display(ui->root));
+    last = list_row_at(ui->file_rows, ui->file_entry_count - 1);
+    assert(last && lv_obj_get_child_count(ui->file_rows) == slots);
+#if LV_USE_SNAPSHOT
+    if (!f->group) check_file_row_pixels(ui, last, ui->file_entry_count - 1);
+#endif
+    for (size_t i = 0; i < slots; ++i)
+        assert(!lv_obj_get_child_count(lv_obj_get_child(ui->file_rows, (int32_t)i)));
+    lv_obj_send_event(last, LV_EVENT_LONG_PRESSED, NULL);
+    assert(ui->app_dialog != NULL && !strcmp(ui->file_selected.path, "/item-63"));
+    page_close_dialogs(ui);
+
+    rebuild(ui);
+    assert(lv_obj_get_scroll_y(ui->content) == saved_y);
+    last = list_row_at(ui->file_rows, ui->file_entry_count - 1);
+    assert(last && lv_obj_get_child_count(last) == 0);
+    assert(f->group == NULL || lv_group_get_focused(f->group) == last);
+    click(header_back(ui));
+    assert(ui->active_page == REFERENCE_PAGE_SETTINGS && ui->file_entries == NULL);
+    ui->file_list = files;
+}
 static void check_storage_mount(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     ui->file_list = mounted_files;
@@ -877,6 +1297,7 @@ typedef struct {
 typedef struct {
     unsigned calls, deliveries;
     char path[48], mime[24];
+    uint64_t epoch;
 } test_viewer_t;
 
 static bool test_file_default_load(void* context, uint32_t type,
@@ -907,9 +1328,17 @@ static pxsys_status_t test_view_event(void* context, void* instance, const pxsys
     assert(intent.flags == PXSYS_INTENT_FLAG_OPEN_FILE && event->caller == NULL);
     assert(intent.action.size == sizeof(PXSYS_INTENT_ACTION_VIEW) - 1 &&
            !memcmp(intent.action.data, PXSYS_INTENT_ACTION_VIEW, intent.action.size));
-    assert(intent.arguments.size < sizeof(viewer->path) && intent.mime_type.size < sizeof(viewer->mime));
-    snprintf(viewer->path, sizeof(viewer->path), "%.*s", (int)intent.arguments.size,
-             (const char*)intent.arguments.data);
+    pxsys_bytes_t file = intent.arguments;
+    viewer->epoch = 0;
+    if (file.size && file.data[0] == 0) {
+        assert(file.size > 9);
+        for (unsigned i = 0; i < 8; ++i)
+            viewer->epoch |= (uint64_t)file.data[i + 1] << (i * 8);
+        file.data += 9;
+        file.size -= 9;
+    }
+    assert(file.size < sizeof(viewer->path) && intent.mime_type.size < sizeof(viewer->mime));
+    snprintf(viewer->path, sizeof(viewer->path), "%.*s", (int)file.size, (const char*)file.data);
     snprintf(viewer->mime, sizeof(viewer->mime), "%.*s", (int)intent.mime_type.size, intent.mime_type.data);
     ++viewer->calls;
     if (event->operation == PXSYS_INTENT_OPERATION_DELIVER) ++viewer->deliveries;
@@ -978,7 +1407,7 @@ static void check_file_view(fixture_t* f) {
     assert(open_role(ui, PXSYS_ROLE_FILE_MANAGER) == PXSYS_STATUS_OK);
     assert(ui->file_entry_count == 2 && preferences.loads == 0);
 
-    open_file(ui, &ui->file_entries[0], false, 0);
+    assert(open_file(ui, &ui->file_entries[0], false, 0) == PXSYS_STATUS_PENDING);
     lv_obj_t* candidate = control(ui->app_dialog, file_open_choice_clicked, NULL);
     assert(candidate && preferences.loads == 1);
     lv_obj_t* checkbox = lv_obj_get_child(lv_obj_get_parent(candidate), 1);
@@ -991,15 +1420,25 @@ static void check_file_view(fixture_t* f) {
 
     assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
     assert(open_role(ui, PXSYS_ROLE_FILE_MANAGER) == PXSYS_STATUS_OK);
-    open_file(ui, &ui->file_entries[0], false, 0);
+    assert(open_file(ui, &ui->file_entries[0], false, 0x123456789ULL) == PXSYS_STATUS_OK);
+    assert(selected->epoch == 0x123456789ULL);
     assert(selected->calls == 2 && selected->deliveries == 1);
     assert(preferences.saves == 1 && ui->app_dialog == NULL);
     assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
-    open_file(ui, &ui->file_entries[0], true, 0);
+    assert(open_file(ui, &ui->file_entries[0], true, 0) == PXSYS_STATUS_PENDING);
     click(control(ui->app_dialog, file_clear_default_clicked, NULL));
     assert(!preferences.key.app_id[0] && preferences.saves == 2);
     const unsigned player_calls = player.calls;
-    open_file(ui, &ui->file_entries[1], false, 0);
+    assert(open_file(ui, &ui->file_entries[1], true, 7) == PXSYS_STATUS_PENDING);
+    assert(ui->app_dialog && player.calls == player_calls);
+    page_close_dialogs(ui);
+    pxsys_reference_file_entry_t pdf = {.name = "book.pdf", .path = "/book.pdf"};
+    assert(open_file(ui, &pdf, false, 7) == PXSYS_STATUS_NOT_FOUND && !ui->app_dialog);
+    strcpy(preferences.key.app_id, "removed.player");
+    assert(open_file(ui, &ui->file_entries[0], false, 7) == PXSYS_STATUS_PENDING);
+    page_close_dialogs(ui);
+    assert(open_file(ui, &ui->file_entries[1], false, 7) == PXSYS_STATUS_OK);
+    assert(player.epoch == 7 && !ui->app_dialog && preferences.saves == 2);
     assert(player.calls == player_calls + 1 && !strcmp(player.path, "/b.avi"));
     assert(!strcmp(player.mime, "video/x-msvideo"));
     assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
@@ -1019,6 +1458,7 @@ static void check_file_view(fixture_t* f) {
 static void check_dynamic_apps(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     assert(open_role(ui, PXSYS_ROLE_APP_MANAGER) == PXSYS_STATUS_OK);
+    if (ui->list_windowed) scroll_to(f, NULL, 4 * ui->list_metrics.height);
     lv_obj_t* row = app_row(ui, ui->content, "test.app-08");
     assert(row != NULL);
     int32_t saved_y = scroll_to(f, row, 137);
@@ -1028,6 +1468,8 @@ static void check_dynamic_apps(fixture_t* f) {
     f->order[0] = moved;
     pxsys_reference_lvgl_refresh_apps(ui);
     assert(lv_obj_get_scroll_y(ui->content) == saved_y);
+    /* The reordered app may now be outside a touch viewport's row pool. */
+    if (ui->list_windowed) scroll_to(f, NULL, 0);
     row = app_row(ui, ui->content, "test.app-08");
     assert(row != NULL && navigation_object_key(ui->content, row) == key);
     if (f->group != NULL) assert(lv_group_get_focused(f->group) == row);
@@ -1073,6 +1515,21 @@ static void record_app_icon_damage(lv_event_t* event) {
     if (width > *max_width) *max_width = width;
 }
 
+static bool app_storage_sample(void* context, const char* identity, uint64_t* size, bool* done) {
+    fixture_t* f = context;
+    if (!size && !done) {
+        ++f->data_scan_closes;
+        return true;
+    }
+    if (identity) {
+        assert(strcmp(identity, "test.app-79") == 0);
+        ++f->data_scan_starts;
+    }
+    *done = identity == NULL;
+    *size = *done ? 321 : 20;
+    return true;
+}
+
 static void check_large_app_list(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     pxsys_app_registry_t* registry = pxsys_standard_system_apps(f->system);
@@ -1092,10 +1549,12 @@ static void check_large_app_list(fixture_t* f) {
         assert(pxsys_app_registry_register(registry, &app) == PXSYS_STATUS_OK);
     }
     ui->resolve_app_icon = resolve_test_app_icon;
+    ui->app_data_size = app_storage_sample;
     ui->app_icon_context = f;
     assert(open_role(ui, PXSYS_ROLE_APP_MANAGER) == PXSYS_STATUS_OK);
     assert(ui->managed_app_count == TEST_APP_ITEMS);
-    assert(lv_obj_get_child_count(ui->managed_app_rows) == TEST_APP_ITEMS);
+    assert(lv_obj_get_child_count(ui->managed_app_rows) ==
+           (f->group ? TEST_APP_ITEMS : list_visible_capacity(ui)));
     assert(f->loaded_icons == 0);
     assert(lv_timer_get_paused(ui->managed_icon_timer));
     lv_refr_now(lv_obj_get_display(ui->content));
@@ -1116,12 +1575,13 @@ static void check_large_app_list(fixture_t* f) {
     assert(max_icon_damage_width > 0 && max_icon_damage_width < lv_obj_get_width(first));
     for (unsigned i = 0; i < 8; ++i) settle(ui);
     lv_obj_t* last = app_row(ui, ui->content, "test.app-79");
-    assert(last != NULL);
+    assert((last != NULL) == (f->group != NULL));
     assert(lv_obj_get_child_count(first) == 1);
-    assert(lv_obj_get_child_count(last) == 0);
+    if (last) assert(lv_obj_get_child_count(last) == 0);
     lv_obj_scroll_to_y(ui->content, lv_obj_get_scroll_bottom(ui->content), LV_ANIM_OFF);
     for (unsigned i = 0; i < 8; ++i) settle(ui);
-    assert(lv_obj_get_child_count(first) == 0);
+    last = app_row(ui, ui->content, "test.app-79");
+    assert(last && (first == last || lv_obj_get_child_count(first) == 0));
     assert(lv_obj_get_child_count(last) == 1);
     assert(f->loaded_icons == 2);
     const managed_app_icon_t* last_icon =
@@ -1130,9 +1590,26 @@ static void check_large_app_list(fixture_t* f) {
     /* A downscaled icon can release its original source before the row is evicted. */
     const bool last_icon_rasterized = last_icon->icon.source != &launcher_gear_image;
     assert(f->released_icons == (last_icon_rasterized ? 2u : 1u));
+    assert(!f->data_scan_starts);
+    const int32_t saved_y = lv_obj_get_scroll_y(ui->content);
     click(last);
-    assert(ui->app_dialog != NULL && strcmp(ui->pending_identity, "test.app-79") == 0);
-    page_close_dialogs(ui);
+    assert(ui->active_page == REFERENCE_PAGE_APP_DETAIL && strcmp(ui->pending_identity, "test.app-79") == 0);
+    assert(!ui->managed_app_rows && !ui->managed_icons && !ui->managed_icon_timer);
+    settle(ui);
+    assert(f->data_scan_starts == 1 && ui->app_data_timer);
+    click(header_back(ui));
+    assert(!ui->app_data_timer && f->data_scan_closes == 1);
+    settle(ui);
+    assert(lv_obj_get_scroll_y(ui->content) == saved_y);
+    click(app_row(ui, ui->content, "test.app-79"));
+    settle(ui);
+    settle(ui);
+    char expected[96];
+    snprintf(expected, sizeof(expected), "%s  321 B", translated(ui, "settings.apps.data_size", "Private storage"));
+    assert(has_label(ui->content, expected));
+    assert(!ui->app_data_timer && f->data_scan_starts == 2 && f->data_scan_closes == 2);
+    click(header_back(ui));
+    ui->app_data_size = NULL;
     click(header_back(ui));
     assert(f->released_icons == f->loaded_icons);
     assert(ui->managed_apps == NULL && ui->managed_icon_timer == NULL);
@@ -1145,6 +1622,199 @@ static bool has_label(lv_obj_t* root, const char* text) {
         if (has_label(lv_obj_get_child(root, (int32_t)i), text)) return true;
     return false;
 }
+
+static void check_shade_level_layout(fixture_t* f, bool landscape) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    const pxsys_locale_snapshot_t original = ui->locale;
+    pxsys_locale_snapshot_t chinese;
+    assert(pxsys_locale_snapshot_init(&chinese, pxsys_string_from_cstr("zh-CN")) ==
+           PXSYS_STATUS_OK);
+    pxsys_locale_service_t* locale = pxsys_standard_system_locale(f->system);
+    assert(pxsys_locale_service_update(locale, &chinese) == PXSYS_STATUS_OK);
+    build_notification_shade(ui, 256);
+    assert(ui->notification_shade != NULL);
+    lv_obj_update_layout(ui->notification_shade);
+    lv_obj_t* volume = ui->notification_volume;
+    lv_obj_t* brightness = ui->notification_brightness;
+    assert(has_label(volume, "音量") && has_label(brightness, "亮度"));
+    if (landscape) {
+        assert(lv_obj_get_y(volume) == lv_obj_get_y(brightness));
+        assert(lv_obj_get_x(volume) + lv_obj_get_width(volume) < lv_obj_get_x(brightness));
+    } else {
+        assert(lv_obj_get_x(volume) == lv_obj_get_x(brightness));
+        assert(lv_obj_get_y(volume) + lv_obj_get_height(volume) < lv_obj_get_y(brightness));
+    }
+    close_notification_shade(ui);
+    assert(pxsys_locale_service_update(locale, &original) == PXSYS_STATUS_OK);
+}
+
+static lv_indev_data_t shade_pointer_sample;
+
+static void read_shade_pointer(lv_indev_t* device, lv_indev_data_t* data) {
+    (void)device;
+    data->point = shade_pointer_sample.point;
+    data->state = shade_pointer_sample.state;
+}
+
+static void shade_test_touch(lv_indev_t* device, int32_t x, int32_t y,
+                             lv_indev_state_t state) {
+    shade_pointer_sample.point = (lv_point_t){x, y};
+    shade_pointer_sample.state = state;
+    lv_indev_read(device);
+}
+
+static void check_shade_switch_tap(lv_indev_t* device, lv_obj_t* button,
+                                   unsigned* changes) {
+    assert(button != NULL);
+    lv_obj_scroll_to_view(button, LV_ANIM_OFF);
+    lv_obj_update_layout(button);
+    lv_area_t area;
+    lv_obj_get_coords(button, &area);
+    const int32_t x = (area.x1 + area.x2) / 2;
+    const int32_t y = (area.y1 + area.y2) / 2;
+    const unsigned before = *changes;
+    shade_test_touch(device, x, y, LV_INDEV_STATE_PRESSED);
+    shade_test_touch(device, x + 16, y, LV_INDEV_STATE_PRESSED);
+    shade_test_touch(device, x + 16, y, LV_INDEV_STATE_RELEASED);
+    assert(*changes == before);
+    shade_test_touch(device, x, y, LV_INDEV_STATE_PRESSED);
+    shade_test_touch(device, x + 2, y + 1, LV_INDEV_STATE_RELEASED);
+    assert(*changes == before + 1);
+}
+
+static void check_shade_button_taps(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    const pxsys_theme_snapshot_t original = ui->theme;
+    const pxsys_system_status_snapshot_t original_status = ui->system_status;
+    pxsys_system_status_snapshot_t status = original_status;
+    status.bluetooth_supported = 1;
+    pxsys_system_status_service_t* service = pxsys_standard_system_status(f->system);
+    assert(pxsys_system_status_service_update(service, &status) == PXSYS_STATUS_OK);
+    lv_indev_set_read_cb(f->device, read_shade_pointer);
+    build_notification_shade(ui, 256);
+    check_shade_switch_tap(f->device, ui->shade_toggles[0].button, &f->toggle_changes);
+#if PXSYS_REFERENCE_UI_WIFI
+    check_shade_switch_tap(f->device, ui->shade_radios[0].button, &f->network_changes);
+#endif
+    lv_obj_t* theme = control(ui->notification_content, quick_theme_clicked, NULL);
+    assert(has_label(theme, "Light mode") && control(theme, appearance_light_draw, NULL));
+    assert(control(ui->notification_brightness, shade_sun_draw, NULL));
+    lv_obj_scroll_to_view(theme, LV_ANIM_OFF);
+    lv_obj_update_layout(theme);
+    lv_area_t area;
+    lv_area_t viewport;
+    lv_obj_t* body = ui->notification_content;
+    lv_obj_get_coords(theme, &area);
+    lv_obj_get_coords(body, &viewport);
+    const int32_t partial_scroll = lv_obj_get_scroll_y(body) -
+                                   (viewport.y2 - area.y2 + 8);
+    assert(partial_scroll >= 0);
+    lv_obj_scroll_to_y(body, partial_scroll, LV_ANIM_OFF);
+    lv_obj_get_coords(theme, &area);
+    const int32_t x = (area.x1 + area.x2) / 2;
+    const int32_t y = (area.y1 + area.y2) / 2;
+    assert(area.y2 > viewport.y2 && y < viewport.y2);
+    shade_test_touch(f->device, x, y, LV_INDEV_STATE_PRESSED);
+    lv_tick_inc(400);
+    lv_anim_refr_now();
+    assert(lv_obj_get_scroll_y(body) == partial_scroll);
+    for (int32_t dx = 3; dx <= 24; dx += 3)
+        shade_test_touch(f->device, x + dx, y, LV_INDEV_STATE_PRESSED);
+    for (int32_t dx = 21; dx >= 0; dx -= 3)
+        shade_test_touch(f->device, x + dx, y, LV_INDEV_STATE_PRESSED);
+    shade_test_touch(f->device, x, y, LV_INDEV_STATE_RELEASED);
+    assert(ui->theme.generation == original.generation);
+    lv_indev_t* keypad = lv_indev_create();
+    assert(keypad != NULL);
+    lv_indev_set_type(keypad, LV_INDEV_TYPE_KEYPAD);
+    lv_obj_send_event(theme, LV_EVENT_FOCUSED, keypad);
+    lv_tick_inc(400);
+    lv_anim_refr_now();
+    assert(lv_obj_get_scroll_y(body) > partial_scroll);
+    lv_obj_get_coords(theme, &area);
+    const int32_t visible_y = (area.y1 + area.y2) / 2;
+    shade_test_touch(f->device, x, visible_y, LV_INDEV_STATE_PRESSED);
+    shade_test_touch(f->device, x + 24, visible_y, LV_INDEV_STATE_RELEASED);
+    assert(ui->theme.generation == original.generation);
+
+    shade_test_touch(f->device, x, visible_y, LV_INDEV_STATE_PRESSED);
+    shade_test_touch(f->device, x + 2, visible_y + 1, LV_INDEV_STATE_RELEASED);
+    assert(ui->theme.effective_scheme != original.effective_scheme);
+    assert(ui->notification_shade_open);
+
+    theme = control(ui->notification_content, quick_theme_clicked, NULL);
+    assert(has_label(theme, "Dark mode") && control(theme, appearance_dark_draw, NULL));
+    lv_obj_send_event(theme, LV_EVENT_CLICKED, keypad);
+    assert(ui->theme.effective_scheme == original.effective_scheme);
+    theme = control(ui->notification_content, quick_theme_clicked, NULL);
+    assert(has_label(theme, "Light mode") && control(theme, appearance_light_draw, NULL));
+    lv_indev_delete(keypad);
+
+    lv_obj_t* settings = control(ui->notification_panel, shade_settings_clicked, NULL);
+    assert(settings != NULL);
+    lv_obj_update_layout(settings);
+    lv_obj_get_coords(settings, &area);
+    const int32_t gear_x = (area.x1 + area.x2) / 2;
+    const int32_t gear_y = (area.y1 + area.y2) / 2;
+    shade_test_touch(f->device, gear_x, gear_y, LV_INDEV_STATE_PRESSED);
+    shade_test_touch(f->device, gear_x - 16, gear_y, LV_INDEV_STATE_PRESSED);
+    shade_test_touch(f->device, gear_x - 16, gear_y, LV_INDEV_STATE_RELEASED);
+    assert(ui->notification_shade_open);
+    shade_test_touch(f->device, gear_x, gear_y, LV_INDEV_STATE_PRESSED);
+    shade_test_touch(f->device, gear_x, gear_y, LV_INDEV_STATE_RELEASED);
+    assert(!ui->notification_shade_open);
+
+    assert(pxsys_theme_service_update(pxsys_standard_system_theme(f->system),
+                                      &original) == PXSYS_STATUS_OK);
+    assert(pxsys_system_status_service_update(service, &original_status) == PXSYS_STATUS_OK);
+    lv_indev_set_read_cb(f->device, read_device);
+}
+
+static void check_shade_regrab(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, true) == PXSYS_STATUS_OK);
+    lv_indev_set_read_cb(f->device, read_shade_pointer);
+    build_notification_shade(ui, 192);
+    lv_obj_update_layout(ui->notification_shade);
+    const int32_t x = ui->display.width / 2;
+    const int32_t y = ui->notification_shade_height / 3;
+    settle_notification_shade(ui, 0);
+    assert(pxa_lvgl_motion_is_running(&ui->notification_settle_motion));
+    lv_obj_update_layout(ui->notification_shade);
+    lv_point_t point = {x, y};
+    assert(lv_indev_search_obj(ui->notification_shade, &point) == ui->notification_gesture_surface);
+    shade_test_touch(f->device, x, y, LV_INDEV_STATE_PRESSED);
+    assert(!pxa_lvgl_motion_is_running(&ui->notification_settle_motion));
+    assert(ui->notification_drag_origin == 192 && ui->notification_dragging);
+    shade_test_touch(f->device, x, y + 16, LV_INDEV_STATE_PRESSED);
+    assert(ui->notification_progress > 192);
+    shade_test_touch(f->device, x, y + 16, LV_INDEV_STATE_RELEASED);
+    settle(ui);
+    assert(ui->notification_applied_progress == 256);
+    assert(lv_indev_search_obj(ui->notification_shade, &point) != ui->notification_gesture_surface);
+    notification_shade_progress_set(ui, 255);
+    settle_notification_shade(ui, 256);
+    lv_tick_inc(16);
+    lv_anim_refr_now();
+    assert(ui->notification_applied_progress == 256);
+    assert(!pxa_lvgl_motion_is_running(&ui->notification_settle_motion));
+    close_notification_shade(ui);
+    lv_indev_set_read_cb(f->device, read_device);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
+}
+
+static void check_lock_retraction(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    assert(pxsys_reference_lvgl_set_locked(ui, true) == PXSYS_STATUS_OK);
+    lock_gesture_set(ui, 8);
+    lock_return(ui);
+    lv_tick_inc(16);
+    lv_anim_refr_now();
+    assert(ui->locked && ui->lock_gesture_progress == 0);
+    assert(!pxa_lvgl_motion_is_running(&ui->lock_return_motion));
+    assert(pxsys_reference_lvgl_set_locked(ui, false) == PXSYS_STATUS_OK);
+}
+
 static void check_landscape_shade(lv_display_t* display) {
     fixture_t fixture;
     lv_display_set_resolution(display, 854, 480);
@@ -1170,22 +1840,52 @@ static void check_connected_wifi(fixture_t* f) {
     pxsys_system_status_service_t* service = pxsys_standard_system_status(f->system);
     pxsys_system_status_snapshot_t before = {.struct_size = sizeof(before)};
     assert(pxsys_system_status_service_get(service, &before) == PXSYS_STATUS_OK);
+    lv_obj_t* page = ui->content;
+    lv_obj_t* wifi_row = control(page, wifi_settings_clicked, NULL);
+    assert(wifi_row != NULL);
+    lv_obj_t* toggle = control(wifi_row, network_switch_changed, NULL);
+    assert(toggle != NULL && lv_obj_has_state(toggle, LV_STATE_CHECKED));
+    const int32_t scroll_y = scroll_to(f, wifi_row, 34);
+    assert(scroll_y > 0);
+    const unsigned retired_trees = f->retired_trees;
     pxsys_system_status_snapshot_t connected = before;
     connected.wifi_connected = 1;
     assert(pxsys_system_status_service_update(service, &connected) == PXSYS_STATUS_OK);
     settle(ui);
-    lv_obj_t* wifi_row = control(ui->content, wifi_settings_clicked, NULL);
-    assert(wifi_row != NULL && has_label(wifi_row, "Studio LAN"));
+    assert(ui->content == page && f->retired_trees == retired_trees);
+    assert(lv_obj_get_scroll_y(page) == scroll_y);
+    if (f->group != NULL) assert(lv_group_get_focused(f->group) == wifi_row);
+    assert(has_label(wifi_row, translated(ui, "settings.wifi", "Wi-Fi")));
+    assert(has_label(wifi_row, "Studio LAN"));
     lv_obj_t* icon = lv_obj_get_child(wifi_row, 0);
     assert(icon == ui->wifi_live_icon && control(icon, live_wifi_icon_event, NULL) == icon);
     build_notification_shade(ui, 256);
     assert(has_label(ui->notification_content, "Studio LAN"));
     close_notification_shade(ui);
+    pxsys_system_status_snapshot_t off = before;
+    off.wifi_enabled = 0;
+    assert(pxsys_system_status_service_update(service, &off) == PXSYS_STATUS_OK);
+    settle(ui);
+    assert(ui->content == page && f->retired_trees == retired_trees);
+    assert(has_label(wifi_row, translated(ui, "state.off", "Off")));
+    assert(!lv_obj_has_state(toggle, LV_STATE_CHECKED));
     assert(pxsys_system_status_service_update(service, &before) == PXSYS_STATUS_OK);
     settle(ui);
-    wifi_row = control(ui->content, wifi_settings_clicked, NULL);
-    assert(wifi_row != NULL && has_label(wifi_row, translated(ui, "settings.wifi", "Wi-Fi")));
+    assert(ui->content == page && f->retired_trees == retired_trees);
+    assert(has_label(wifi_row, translated(ui, "state.on", "On")));
+    assert(lv_obj_has_state(toggle, LV_STATE_CHECKED));
+
+    off.wifi_supported = 0;
+    off.network_type = PXSYS_NETWORK_NONE;
+    assert(pxsys_system_status_service_update(service, &off) == PXSYS_STATUS_OK);
+    settle(ui);
+    assert(f->retired_trees == retired_trees + 1);
+    assert(control(ui->content, wifi_settings_clicked, NULL) == NULL);
+    assert(pxsys_system_status_service_update(service, &before) == PXSYS_STATUS_OK);
+    settle(ui);
+    assert(control(ui->content, wifi_settings_clicked, NULL) != NULL);
 }
+
 static void check_saved_wifi_selection(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     f->wifi_test_switch = true;
@@ -1213,6 +1913,26 @@ static void check_saved_wifi_selection(fixture_t* f) {
     settle(ui);
     assert(!ui->wifi_join_ssid[0] && has_label(ui->wifi_network_list, "Saved secure"));
     ui->wifi_join_target = NULL;
+    ui->wifi_join_status = wifi_join_status;
+    f->wifi_failure = (pxsys_reference_wifi_failure_t){
+        .ssid = "Failed hotspot", .reason = PXSYS_WIFI_FAILURE_ASSOCIATION, .driver_code = 203};
+    lv_tick_inc(350);
+    status_refresh_poll(ui->status_refresh_timer);
+    settle(ui);
+    char expected[160];
+    snprintf(expected, sizeof(expected), "%s (203)", translated(ui, "settings.wifi.failure.association",
+                                                               "Could not establish a link with the access point."));
+    assert(has_label(ui->content, "Failed hotspot") && has_label(ui->content, expected));
+    lv_obj_t* unchanged = ui->wifi_network_list;
+    lv_tick_inc(350);
+    status_refresh_poll(ui->status_refresh_timer);
+    assert(ui->wifi_network_list == unchanged);
+    f->wifi_failure = (pxsys_reference_wifi_failure_t){0};
+    lv_tick_inc(350);
+    status_refresh_poll(ui->status_refresh_timer);
+    settle(ui);
+    assert(!has_label(ui->content, "Failed hotspot"));
+    ui->wifi_join_status = NULL;
     click(control(ui->content, wifi_details_clicked, NULL));
     assert(ui->app_dialog && has_label(ui->app_dialog, "Studio LAN"));
     assert(has_label(ui->app_dialog, "5 GHz") && has_label(ui->app_dialog, "192.0.2.2"));
@@ -1233,6 +1953,8 @@ static void check_saved_wifi_selection(fixture_t* f) {
     assert(has_label(ui->content, "Studio LAN"));
     lv_obj_t* saved = control(ui->wifi_network_list, wifi_network_clicked, NULL);
     assert(saved != NULL && has_label(saved, "Saved secure"));
+    assert(lv_color_eq(lv_obj_get_style_text_color(lv_obj_get_child(saved, 0), 0),
+                       color_token(ui, PXSYS_COLOR_TEXT_SECONDARY)));
     click(saved);
     assert(f->wifi_saved_joins == 1 && f->wifi_password_joins == 0);
     assert(ui->wifi_input_stage == 0 && f->wifi_scans == 1);
@@ -1244,6 +1966,8 @@ static void check_saved_wifi_selection(fixture_t* f) {
     rebuild(ui);
     assert(has_label(ui->content, translated(ui, "state.connected", "Connected")));
     lv_obj_t* list = ui->wifi_network_list;
+    assert(ui->wifi_live_icon != NULL && !has_label(list, "Saved secure"));
+    assert(has_label(control(ui->content, wifi_details_clicked, NULL), "Saved secure"));
     lv_obj_t* last = lv_obj_get_child(list, -1);
     lv_obj_t* new_network = control(last, wifi_network_clicked, NULL);
     assert(new_network != NULL && has_label(new_network, "New secure"));
@@ -1263,6 +1987,21 @@ static void check_saved_wifi_selection(fixture_t* f) {
 static void check_developer_options(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     assert(open_role(ui, PXSYS_ROLE_DEVICE_INFO) == PXSYS_STATUS_OK);
+    settle(ui);
+    lv_obj_t* about_header = NULL;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(ui->content); ++i) {
+        lv_obj_t* child = lv_obj_get_child(ui->content, (int32_t)i);
+        if (has_label(child, "0.12.0")) {
+            about_header = child;
+            break;
+        }
+    }
+    assert(about_header != NULL);
+    lv_obj_t* brand = lv_obj_get_child(about_header, 0);
+    assert(lv_obj_check_type(brand, &lv_image_class) && lv_image_get_src(brand) == &about_logo_image);
+    assert(has_label(ui->content, "Test board") && has_label(ui->content, "Test processor"));
+    assert(has_label(ui->content, "1.5 / 4.0 MiB") && has_label(ui->content, "test-2026"));
+    assert(!has_label(ui->content, translated(ui, "settings.about.storage.removable", "Removable storage")));
     lv_obj_t* version = control(ui->content, system_version_clicked, NULL);
     if (PXSYS_REFERENCE_UI_HIDE_DEVELOPER_OPTIONS) {
         assert(version != NULL && !has_label(ui->content, translated(ui, "settings.pxadb", "PXADB")));
@@ -1298,27 +2037,89 @@ static void check_app_identity_display(fixture_t* f) {
     snprintf(app.name, sizeof(app.name), "GB/GBC emulator");
     snprintf(app.version, sizeof(app.version), "1.0");
     app.installed = app.enabled = 1;
-    show_app_detail(f->ui, &app);
-    assert(f->ui->app_dialog != NULL && !strcmp(f->ui->pending_identity, identity));
+    assert(open_role(f->ui, PXSYS_ROLE_APP_MANAGER) == PXSYS_STATUS_OK);
+    f->ui->managed_apps[0] = app;
+    click(control(f->ui->content, app_row_clicked, NULL));
+    assert(f->ui->active_page == REFERENCE_PAGE_APP_DETAIL && !strcmp(f->ui->pending_identity, identity));
     char expected[160];
     snprintf(expected, sizeof(expected), "%s: game-boy-emulator",
         translated(f->ui, "settings.apps.app_id", "App ID"));
-    assert(has_label(f->ui->app_dialog, expected));
+    assert(has_label(f->ui->content, expected));
     snprintf(expected, sizeof(expected), "%s: f51ae392…789917fa",
         translated(f->ui, "settings.apps.signer", "Signing key"));
-    assert(has_label(f->ui->app_dialog, expected));
-    assert(!has_label(f->ui->app_dialog, identity));
-    page_close_dialogs(f->ui);
+    assert(has_label(f->ui->content, expected));
+    assert(!has_label(f->ui->content, identity));
+    click(header_back(f->ui));
     snprintf(app.identity, sizeof(app.identity), "system.settings");
-    show_app_detail(f->ui, &app);
+    f->ui->managed_apps[0] = app;
+    click(control(f->ui->content, app_row_clicked, NULL));
     snprintf(expected, sizeof(expected), "%s: system.settings",
         translated(f->ui, "settings.apps.app_id", "App ID"));
-    assert(has_label(f->ui->app_dialog, expected));
+    assert(has_label(f->ui->content, expected));
     assert(!strcmp(f->ui->pending_identity, "system.settings"));
-    page_close_dialogs(f->ui);
+    click(header_back(f->ui));
+    click(header_back(f->ui));
 }
 
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+static void check_application_restore_timeline(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    lv_obj_t* app = application_root(ui);
+    application_motion_set(ui, 208, 12, -15, 6);
+    const uint16_t active = lv_anim_count_running();
+    animate_application(ui, LV_SCALE_NONE, 0, 0);
+    assert(lv_anim_count_running() == active + 1);
+    lv_tick_inc(70);
+    lv_anim_refr_now();
+    const int32_t scale = lv_obj_get_style_transform_scale_x(app, LV_PART_MAIN);
+    assert(scale > 208 && scale < LV_SCALE_NONE);
+    assert(application_x_get(app) > 0 && application_x_get(app) < 12);
+    assert(application_y_get(app) < 0 && application_y_get(app) > -15);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
+    assert(lv_obj_get_style_transform_scale_x(app, LV_PART_MAIN) == LV_SCALE_NONE);
+    assert(application_x_get(app) == 0 && application_y_get(app) == 0);
+    assert(lv_obj_get_style_radius(app, LV_PART_MAIN) == 0);
+    assert(ui->application_restore_motion.owner == NULL);
+    assert(lv_anim_get(&ui->application_restore_motion, NULL) == NULL);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, true) == PXSYS_STATUS_OK);
+}
+
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+static void check_recents_preview_timeline(fixture_t* f) {
+    pxsys_reference_lvgl_t* ui = f->ui;
+    task_preview_t preview = {
+        .image = lv_draw_buf_create(20, 12, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO),
+        .capture_bounds = {.x = 7, .y = 10, .width = 40, .height = 24},
+        .transition_pending = 1,
+    };
+    assert(preview.image != NULL && ui->task_switcher == NULL);
+    ui->task_switcher = lv_obj_create(lv_layer_top());
+    lv_obj_t* target = lv_image_create(ui->task_switcher);
+    lv_image_set_src(target, preview.image);
+    lv_obj_set_pos(target, 64, 65);
+    ui->task_transition_target = target;
+    ui->task_transition_preview = &preview;
+    const uint16_t active = lv_anim_count_running();
+    assert(start_task_transition(ui) && lv_anim_count_running() == active + 1);
+    lv_obj_set_hidden(target, true);
+    lv_obj_t* image = ui->task_transition_image;
+    assert(lv_image_get_scale(image) == 512);
+    lv_tick_inc(50);
+    lv_anim_refr_now();
+    assert(lv_obj_get_style_x(image, LV_PART_MAIN) > 7);
+    assert(lv_obj_get_style_y(image, LV_PART_MAIN) > 10);
+    assert(lv_image_get_scale(image) < 512);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
+    assert(ui->task_transition_image == NULL && !lv_obj_is_hidden(target));
+    assert(!preview.transition_pending && ui->task_transition_motion.owner == NULL);
+    assert(lv_anim_get(&ui->task_transition_motion, NULL) == NULL);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, true) == PXSYS_STATUS_OK);
+    lv_obj_delete(ui->task_switcher);
+    ui->task_switcher = NULL;
+    lv_draw_buf_destroy(preview.image);
+}
+#endif
+
 static void check_settings_title_motion(fixture_t* f) {
     pxsys_reference_lvgl_t* ui = f->ui;
     assert(pxsys_reference_lvgl_animations_enabled(ui));
@@ -1327,7 +2128,7 @@ static void check_settings_title_motion(fixture_t* f) {
     const int32_t saved_y = scroll_to(f, appearance, 91);
     click(appearance);
     assert(ui->active_page == REFERENCE_PAGE_APPEARANCE);
-    const int32_t start = ui->settings_title_offset;
+    const int32_t start = ui->settings_title_motion.offset;
     assert(start > 0);
     lv_obj_update_layout(ui->content);
     lv_area_t viewport, moving_viewport, title, moving_title;
@@ -1335,7 +2136,7 @@ static void check_settings_title_motion(fixture_t* f) {
     lv_obj_get_coords(ui->title, &title);
     lv_tick_inc(50);
     (void)lv_timer_handler();
-    const int32_t moving = ui->settings_title_offset;
+    const int32_t moving = ui->settings_title_motion.offset;
     assert(moving > 0 && moving < start);
     lv_obj_get_coords(ui->content, &moving_viewport);
     assert(lv_area_is_equal(&viewport, &moving_viewport));
@@ -1344,17 +2145,17 @@ static void check_settings_title_motion(fixture_t* f) {
 
     /* A status/theme rebuild on the same page must settle the old motion. */
     rebuild(ui);
-    assert(ui->settings_title_offset == 0);
+    assert(ui->settings_title_motion.offset == 0);
     click(header_back(ui));
     assert(ui->active_page == REFERENCE_PAGE_SETTINGS);
-    assert(ui->settings_title_offset < 0);
+    assert(ui->settings_title_motion.offset < 0);
     assert(lv_obj_get_scroll_y(ui->content) == saved_y);
     appearance = control(ui->content, theme_clicked, NULL);
     assert(lv_group_get_focused(f->group) == appearance);
     assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
-    assert(ui->settings_title_offset == 0);
+    assert(ui->settings_title_motion.offset == 0);
     click(appearance);
-    assert(ui->settings_title_offset == 0);
+    assert(ui->settings_title_motion.offset == 0);
     click(header_back(ui));
     assert(pxsys_reference_lvgl_set_animations_enabled(ui, true) == PXSYS_STATUS_OK);
 
@@ -1364,11 +2165,18 @@ static void check_settings_title_motion(fixture_t* f) {
     assert(ui->active_page == REFERENCE_PAGE_INPUT_METHOD_APPS);
     click(header_back(ui));
     assert(ui->active_page == REFERENCE_PAGE_INPUT_METHOD);
-    assert(ui->settings_title_offset < 0);
+    assert(ui->settings_title_motion.offset < 0);
     click(header_back(ui));
     assert(ui->active_page == REFERENCE_PAGE_SETTINGS);
     settle(ui);
-    assert(ui->settings_title_offset == 0);
+    assert(ui->settings_title_motion.offset == 0);
+
+    click(control(ui->content, language_clicked, NULL));
+    assert(ui->active_page == REFERENCE_PAGE_LANGUAGE && ui->settings_title_motion.offset > 0);
+    assert(has_label(ui->content, "English") && has_label(ui->content, "简体中文"));
+    click(header_back(ui));
+    assert(ui->active_page == REFERENCE_PAGE_SETTINGS);
+
 }
 
 static void check_page_dialog_motion(fixture_t* f) {
@@ -1378,57 +2186,30 @@ static void check_page_dialog_motion(fixture_t* f) {
     lv_obj_t* row = control(ui->content, app_row_clicked, NULL);
     assert(row != NULL);
     click(row);
-    lv_obj_t* detail = ui->app_dialog;
-    assert(detail != NULL);
-    lv_obj_t* panel = lv_obj_get_child(detail, 0);
-    const int32_t entry_offset = lv_obj_get_style_translate_y(panel, LV_PART_MAIN);
-    assert(entry_offset > 0);
-    lv_tick_inc(50);
-    (void)lv_timer_handler();
-    const int32_t moving_offset = lv_obj_get_style_translate_y(panel, LV_PART_MAIN);
-    assert(moving_offset > 0 && moving_offset < entry_offset);
-    assert(lv_obj_get_style_bg_opa(detail, LV_PART_MAIN) == LV_OPA_60);
-    settle(ui);
-    assert(lv_obj_get_style_translate_y(panel, LV_PART_MAIN) == 0);
-
+    assert(ui->active_page == REFERENCE_PAGE_APP_DETAIL && !ui->app_dialog);
+    assert(ui->settings_title_motion.offset > 0);
+    lv_obj_t* detail = ui->content;
     show_page_confirm(ui, "Confirm?");
     settle(ui);
     lv_obj_t* confirm = ui->confirm_dialog;
     lv_obj_t* cancel = control(confirm, page_confirm_clicked, NULL);
-    assert(confirm != NULL && cancel != NULL && lv_obj_is_hidden(detail));
+    assert(confirm && cancel && lv_obj_is_visible(detail));
     click(cancel);
     assert(ui->dismissing_dialog == confirm && !lv_obj_is_clickable(cancel));
-    assert(lv_obj_is_clickable(confirm));
     assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
-    assert(ui->confirm_dialog == confirm && ui->app_dialog == detail);
+    assert(ui->confirm_dialog == confirm && ui->content == detail);
     settle(ui);
-    assert(ui->confirm_dialog == NULL && ui->app_dialog == detail && !lv_obj_is_hidden(detail));
-
-    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
-    assert(ui->dismissing_dialog == detail);
-    lv_tick_inc(80);
-    (void)lv_timer_handler();
-    assert(lv_obj_get_style_translate_y(panel, LV_PART_MAIN) > 0);
-    assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
-    assert(ui->app_dialog == NULL && ui->dismissing_dialog == NULL);
-    click(row);
-    assert(lv_obj_get_style_translate_y(lv_obj_get_child(ui->app_dialog, 0), LV_PART_MAIN) == 0);
-    click(ui->app_dialog);
-    assert(ui->app_dialog == NULL);
-
-    assert(pxsys_reference_lvgl_set_animations_enabled(ui, true) == PXSYS_STATUS_OK);
-    click(row);
-    assert(ui->app_dialog != NULL);
+    assert(!ui->confirm_dialog && ui->content == detail);
     rebuild(ui);
-    settle(ui);
-    assert(ui->app_dialog == NULL && ui->confirm_dialog == NULL && ui->dismissing_dialog == NULL);
-
+    assert(ui->active_page == REFERENCE_PAGE_APP_DETAIL && !ui->app_dialog);
+    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
+    assert(ui->active_page == REFERENCE_PAGE_APP_MANAGER && !ui->dismissing_dialog);
     assert(open_role(ui, PXSYS_ROLE_FILE_MANAGER) == PXSYS_STATUS_OK);
     row = control(ui->content, file_entry_long_pressed, NULL);
     assert(row != NULL);
     lv_obj_send_event(row, LV_EVENT_LONG_PRESSED, NULL);
     assert(ui->app_dialog != NULL);
-    panel = lv_obj_get_child(ui->app_dialog, 0);
+    lv_obj_t* panel = lv_obj_get_child(ui->app_dialog, 0);
     assert(lv_obj_get_style_translate_y(panel, LV_PART_MAIN) > 0);
     assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
     assert(lv_obj_get_style_translate_y(panel, LV_PART_MAIN) == 0);
@@ -1437,12 +2218,114 @@ static void check_page_dialog_motion(fixture_t* f) {
 }
 #endif
 
+static void check_damped_motion_curve(void) {
+    lv_anim_t animation;
+    lv_anim_init(&animation);
+    lv_anim_set_values(&animation, INT32_MAX, INT32_MIN);
+    lv_anim_set_duration(&animation, 150);
+    animation.act_time = -3;
+    assert(pxa_lvgl_motion_path_critical_damped(&animation) == INT32_MAX);
+    int32_t previous = INT32_MAX;
+    for (animation.act_time = 0; animation.act_time < 150; animation.act_time += 7) {
+        const int32_t value = pxa_lvgl_motion_path_critical_damped(&animation);
+        assert(value <= previous && value > INT32_MIN);
+        previous = value;
+    }
+    animation.act_time = 156;
+    assert(pxa_lvgl_motion_path_critical_damped(&animation) == INT32_MIN);
+    lv_anim_set_values(&animation, -10, 30);
+    animation.act_time = 60;
+    const int32_t middle = pxa_lvgl_motion_path_critical_damped(&animation);
+    assert(middle > -10 && middle < 30);
+}
+
+typedef struct {
+    pxa_lvgl_motion_t motion;
+    int32_t values[3];
+    unsigned frames;
+    unsigned completions;
+    bool redirect_on_frame;
+    bool delete_on_frame;
+} motion_test_t;
+
+static void motion_test_frame(void* context, const int32_t* values, size_t count) {
+    motion_test_t* test = context;
+    assert(count == 3);
+    memcpy(test->values, values, sizeof(test->values));
+    ++test->frames;
+    if (test->redirect_on_frame) {
+        test->redirect_on_frame = false;
+        const int32_t targets[] = {12, -24, 36};
+        assert(pxa_lvgl_motion_retarget(&test->motion, targets, 3, 90, lv_anim_path_linear));
+    }
+    if (test->delete_on_frame) lv_obj_delete(test->motion.owner);
+}
+
+static void motion_test_completed(void* context) {
+    motion_test_t* test = context;
+    ++test->completions;
+}
+
+static void check_motion_timeline(void) {
+    lv_obj_t* owner = lv_obj_create(lv_screen_active());
+    motion_test_t test = {0};
+    pxa_lvgl_motion_track_t tracks[] = {{0, 100}, {200, 0}, {-50, 50}};
+    pxa_lvgl_motion_spec_t spec = {
+        .tracks = tracks, .count = 3, .duration_ms = 100, .easing = lv_anim_path_linear,
+        .frame = motion_test_frame, .completed = motion_test_completed, .context = &test,
+    };
+    const uint16_t existing = lv_anim_count_running();
+    assert(pxa_lvgl_motion_start(&test.motion, owner, &spec));
+    assert(lv_anim_count_running() == existing + 1 && test.frames == 1);
+    tracks[0].to = 500;
+    lv_tick_inc(13);
+    lv_anim_refr_now();
+    lv_tick_inc(37);
+    lv_anim_refr_now();
+    assert(test.values[0] == 50 && test.values[1] == 100 && test.values[2] == 0);
+    const int32_t targets[] = {0, 200, -50};
+    const unsigned frames = test.frames;
+    assert(pxa_lvgl_motion_retarget(&test.motion, targets, 3, 100, lv_anim_path_linear));
+    assert(test.frames == frames && lv_anim_count_running() == existing + 1);
+    lv_tick_inc(50);
+    lv_anim_refr_now();
+    assert(test.values[0] == 25 && test.values[1] == 150 && test.values[2] == -25);
+    pxa_lvgl_motion_finish(&test.motion);
+    pxa_lvgl_motion_finish(&test.motion);
+    assert(test.completions == 1 && memcmp(test.values, targets, sizeof(targets)) == 0);
+
+    assert(pxa_lvgl_motion_start(&test.motion, owner, &spec));
+    pxa_lvgl_motion_cancel(&test.motion);
+    lv_tick_inc(200);
+    lv_anim_refr_now();
+    assert(test.completions == 1 && test.values[0] == 0);
+
+    /* A replacement queued by the final frame owns the next completion. */
+    spec.duration_ms = 0;
+    test.redirect_on_frame = true;
+    assert(pxa_lvgl_motion_start(&test.motion, owner, &spec));
+    assert(pxa_lvgl_motion_is_running(&test.motion) && test.completions == 1);
+    lv_tick_inc(100);
+    lv_anim_refr_now();
+    assert(test.completions == 2 && test.values[0] == 12 && test.values[1] == -24 && test.values[2] == 36);
+
+    spec.duration_ms = 100;
+    assert(pxa_lvgl_motion_start(&test.motion, owner, &spec));
+    test.delete_on_frame = true;
+    lv_tick_inc(41);
+    lv_anim_refr_now();
+    assert(test.motion.owner == NULL && !pxa_lvgl_motion_is_running(&test.motion));
+    assert(test.completions == 2 && lv_anim_count_running() == existing);
+}
+
 int main(void) {
     static uint32_t pixels[480 * 16];
     lv_init();
+    check_damped_motion_curve();
     lv_display_t* display = lv_display_create(320, 240);
     lv_display_set_buffers(display, pixels, NULL, sizeof(pixels), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
+    check_motion_timeline();
     const int sizes[][2] = {{320, 240}, {240, 320}, {480, 320}};
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
         lv_display_set_resolution(display, sizes[i][0], sizes[i][1]);
@@ -1454,20 +2337,41 @@ int main(void) {
             if (i == 0 && mode == 0) check_bluetooth(&f);
 #endif
             check_toast(&f);
-            if (i == 2) check_settings_header(&f);
+            if (i < 2 && mode == 2) check_screenshot(&f);
+            if (i == 0 && mode == 2) check_shade_updates(&f);
+            if (i < 2 && mode == 2) check_shade_level_layout(&f, i == 0);
+            if (i == 0 && mode == 2) check_shade_button_taps(&f);
+            if (i == 0 && mode == 2) check_shade_regrab(&f);
+            if (i == 0 && mode == 1) {
+                check_volume_osd_motion(&f);
+                check_lock_retraction(&f);
+            }
+            check_settings_header(&f);
+#if PXA_ENABLE_PERMISSIONS
+            if (i == 0 && mode == 2) check_permission_disclosure(&f);
+#endif
             check_roles(&f);
             check_subpages(&f);
             check_connected_wifi(&f);
             if (i == 0 && mode == 0) check_saved_wifi_selection(&f);
+            if (i == 0 && mode == 0) check_theme_preferences(&f);
+            if (i == 0 && mode == 2) check_page_chrome_reuse(&f);
             check_files_and_cache(&f);
-            if (i == 0) check_storage_mount(&f);
+            if (i == 0) {
+                check_storage_mount(&f);
+                check_file_rows(&f);
+            }
             if (i == 0 && mode == 0) check_file_view(&f);
             check_dynamic_apps(&f);
-            if (i == 0 && mode == 0) check_large_app_list(&f);
+            if (i == 0 && mode != 1) check_large_app_list(&f);
             check_app_identity_display(&f);
             check_developer_options(&f);
 #if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
             if (i == 0 && mode == 1) {
+                check_application_restore_timeline(&f);
+#if PXSYS_REFERENCE_UI_TASK_SWITCHER == PXSYS_TASK_SWITCHER_CARDS && LV_USE_SNAPSHOT
+                check_recents_preview_timeline(&f);
+#endif
                 check_settings_title_motion(&f);
                 check_page_dialog_motion(&f);
             }

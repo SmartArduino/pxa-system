@@ -12,6 +12,7 @@ pxsys_status_t pxsys_pxa_catalog_publish(pxsys_app_registry_t* apps,
     status = pxsys_pxa_manifest_descriptor(manifest, runtime_id, app_flags, &descriptor);
     if (status != PXSYS_STATUS_OK)
         return status;
+    descriptor.package_bytes = pxa_package_manifest_file_bytes(manifest);
     if (pxsys_app_registry_find(apps, &descriptor.identity) == NULL) {
         status = pxsys_app_registry_register(apps, &descriptor);
         if (status == PXSYS_STATUS_OK)

@@ -257,6 +257,15 @@ void pxa_posix_installer_verify_close(pxa_posix_verification_t *);
  * the simulator's prepared app path. */
 pxa_status_t pxa_posix_installer_load_directory(pxa_posix_installer_t *,
     const char *directory, pxa_posix_installer_result_t *);
+/* Same installed-directory operation, reading manifest.pxm once and allocating
+ * its exact parse workspace. Supply root and manifest outputs with both buffer
+ * pointers initially NULL. On success the caller frees encoded and manifest_workspace. */
+pxa_status_t pxa_posix_installer_load_directory_owned(pxa_posix_installer_t *,
+    const char *directory, pxa_posix_installer_result_t *);
+/* Open one regular member beneath an installed root, without following links
+ * or reading its contents. The caller owns the returned file descriptor. */
+pxa_status_t pxa_posix_installer_open_member(const char *directory,
+    const char *relative, int *fd, uint64_t *size);
 pxa_status_t pxa_posix_installer_recover(
     pxa_posix_installer_t *installer,
     const pxa_posix_installer_identity_t *identity);

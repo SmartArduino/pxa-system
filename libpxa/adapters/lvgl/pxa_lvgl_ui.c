@@ -201,6 +201,7 @@ typedef struct {
     void *execute_user_data;
     pxa_lvgl_ui_execute_fn execute;
     pxa_lvgl_ui_execute_fn execute_canvas;
+    pxa_lvgl_ui_execute_fn execute_font_glyph;
     bool alpha_canvas_compositor_refresh;
     pxa_lvgl_ui_resolve_asset_fn resolve_asset;
     pxa_lvgl_ui_acquire_image_fn acquire_image;
@@ -235,6 +236,7 @@ struct pxa_lvgl_ui {
     size_t snapshot_capacity;
     uint64_t event_timestamp_us;
     pxa_sized_font_t *sized_fonts;
+    lv_draw_buf_t *glyph_scratch;
     pxa_lvgl_ui_canvas_index_stats_t canvas_index_stats;
 };
 
@@ -485,6 +487,16 @@ static int32_t canvas_end_pixels(const pxa_lvgl_ui_t *ui, int64_t value) {
         (value * density) % (INT64_C(1) << 16) != 0)
         ++result;
     return result;
+}
+
+/* Convert both edges in the same coordinate system. Converting the length
+ * separately can lose a pixel between neighboring images at fractional DPI. */
+static lv_area_t canvas_image_box(pxa_lvgl_ui_t *ui, const uint8_t *value) {
+    int64_t x = (int32_t)pxa_read_u32(value);
+    int64_t y = (int32_t)pxa_read_u32(value + 4);
+    return (lv_area_t){canvas_pixels(ui, x), canvas_pixels(ui, y),
+        canvas_pixels(ui, x + pxa_read_u32(value + 8)) - 1,
+        canvas_pixels(ui, y + pxa_read_u32(value + 12)) - 1};
 }
 
 #include "pxa_lvgl_canvas_index.h"
@@ -2540,6 +2552,9 @@ typedef struct {
     lv_image_dsc_t *grown_bitmap_images;
     size_t bitmap_count;
     uint8_t reuse_assets;
+    uint8_t has_sized_text;
+    size_t requested_images;
+    uint8_t same_image_handles;
     pxa_lvgl_ui_canvas_image_t *images;
     size_t image_count;
     size_t image_capacity;
@@ -2547,38 +2562,67 @@ typedef struct {
     uint8_t reuse_image_bindings;
 } canvas_swap_t;
 
-static size_t canvas_clip_depth(const uint8_t *data, size_t size) {
+/* Collect all frame metadata in one walk before allocating bindings or
+ * taking the LVGL lock. Resource acquisition still checks live handles. */
+static pxa_status_t inspect_canvas(canvas_swap_t *swap) {
+    const pxa_lvgl_ui_canvas_t *canvas = swap->node->canvas;
+    pxa_lvgl_ui_canvas_asset_t *assets = canvas ? canvas->assets : NULL;
+    const uint8_t *data = swap->view.display_list.data;
+    const size_t size = swap->view.display_list.size;
     size_t offset = 0;
     size_t depth = 0;
-    size_t maximum = 0;
-    while (offset + 4u <= size) {
-        uint8_t type = data[offset];
-        uint16_t length = pxa_read_u16(data + offset + 2u);
+    if (!data && size != 0) return PXA_STATUS_INVALID_ARGUMENT;
+    swap->reuse_assets = canvas != NULL;
+    swap->same_image_handles = canvas != NULL;
+    for (pxa_lvgl_ui_canvas_asset_t *asset = assets; asset; asset = asset->next)
+        asset->seen = 0;
+    while (offset < size) {
+        if (size - offset < 4u) return PXA_STATUS_INVALID_ARGUMENT;
+        const uint8_t type = data[offset];
+        const uint16_t length = pxa_read_u16(data + offset + 2u);
         offset += 4u;
-        if (length > size - offset) return 0;
-        if (type == PXA_UI_CANVAS_CLIP_PUSH) {
-            ++depth;
-            if (depth > maximum) maximum = depth;
-        } else if (type == PXA_UI_CANVAS_CLIP_POP && depth != 0) {
-            --depth;
+        if (length > size - offset) return PXA_STATUS_INVALID_ARGUMENT;
+        const uint8_t *value = data + offset;
+        switch (type) {
+            case PXA_UI_CANVAS_CLIP_PUSH:
+                ++depth;
+                if (depth > swap->clip_capacity) swap->clip_capacity = depth;
+                break;
+            case PXA_UI_CANVAS_CLIP_POP:
+                if (depth != 0) --depth;
+                break;
+            case PXA_UI_CANVAS_BITMAP_RGB565:
+                if (length > 20u) ++swap->bitmap_count;
+                break;
+            case PXA_UI_CANVAS_IMAGE_HANDLE:
+                if (length != 26u) return PXA_STATUS_INVALID_ARGUMENT;
+                if (swap->same_image_handles &&
+                    (swap->requested_images >= canvas->image_count ||
+                     canvas->images[swap->requested_images].handle !=
+                         pxa_read_u64(value + 18u)))
+                    swap->same_image_handles = 0;
+                ++swap->requested_images;
+                break;
+            case PXA_UI_CANVAS_IMAGE:
+                if (swap->reuse_assets && length > 18u) {
+                    pxa_lvgl_ui_canvas_asset_t *asset =
+                        find_canvas_asset(assets, value + 18u, length - 18u);
+                    if (asset) asset->seen = 1;
+                    else swap->reuse_assets = 0;
+                }
+                break;
+            case PXA_UI_CANVAS_TEXT_SIZED:
+                swap->has_sized_text = 1;
+                break;
+            default:
+                break;
         }
         offset += length;
     }
-    return maximum;
-}
-
-static size_t canvas_bitmap_count(const uint8_t *data, size_t size) {
-    size_t offset = 0;
-    size_t count = 0;
-    while (offset + 4u <= size) {
-        uint8_t type = data[offset];
-        uint16_t length = pxa_read_u16(data + offset + 2u);
-        offset += 4u;
-        if (length > size - offset) return 0;
-        if (type == PXA_UI_CANVAS_BITMAP_RGB565 && length > 20u) ++count;
-        offset += length;
-    }
-    return count;
+    for (pxa_lvgl_ui_canvas_asset_t *asset = assets;
+         swap->reuse_assets && asset; asset = asset->next)
+        if (!asset->seen) swap->reuse_assets = 0;
+    return PXA_STATUS_OK;
 }
 
 static void populate_canvas_bitmaps(pxa_lvgl_ui_canvas_t *canvas) {
@@ -2661,28 +2705,6 @@ static pxa_status_t acquire_canvas_assets(
     return PXA_STATUS_OK;
 }
 
-static int canvas_assets_match(pxa_lvgl_ui_canvas_asset_t *assets,
-                                const uint8_t *data, size_t size) {
-    pxa_lvgl_ui_canvas_asset_t *asset;
-    size_t offset = 0;
-    for (asset = assets; asset != NULL; asset = asset->next) asset->seen = 0;
-    while (offset + 4u <= size) {
-        uint8_t type = data[offset];
-        uint16_t length = pxa_read_u16(data + offset + 2u);
-        offset += 4u;
-        if (length > size - offset) return 0;
-        if (type == PXA_UI_CANVAS_IMAGE && length > 18u) {
-            asset = find_canvas_asset(assets, data + offset + 18u, length - 18u);
-            if (asset == NULL) return 0;
-            asset->seen = 1;
-        }
-        offset += length;
-    }
-    for (asset = assets; asset != NULL; asset = asset->next)
-        if (!asset->seen) return 0;
-    return offset == size;
-}
-
 /* Ordered bindings match IMAGE_HANDLE commands, including clipped commands.
  * Duplicate handles share a single retained descriptor within this frame.
  * Resolve every new frame through Core: a closed handle cannot be resurrected
@@ -2692,33 +2714,15 @@ static pxa_status_t prepare_canvas_images(canvas_swap_t *swap) {
     pxa_lvgl_ui_canvas_t *canvas = swap->node->canvas;
     const uint8_t *data = swap->view.display_list.data;
     size_t size = swap->view.display_list.size;
-    size_t total = 0, offset = 0;
-    int same_bindings = canvas != NULL;
-    while (offset < size) {
-        if (size - offset < 4)
-            return PXA_STATUS_INVALID_ARGUMENT;
-        uint8_t type = data[offset];
-        uint16_t length = pxa_read_u16(data + offset + 2);
-        offset += 4;
-        if (length > size - offset)
-            return PXA_STATUS_INVALID_ARGUMENT;
-        if (type == PXA_UI_CANVAS_IMAGE_HANDLE) {
-            if (length != 26)
-                return PXA_STATUS_INVALID_ARGUMENT;
-            if (same_bindings && (total >= canvas->image_count ||
-                canvas->images[total].handle != pxa_read_u64(data + offset + 18)))
-                same_bindings = 0;
-            ++total;
-        }
-        offset += length;
-    }
+    const size_t total = swap->requested_images;
     if (!total)
         return PXA_STATUS_OK;
     if (!ui->config.acquire_image)
         return PXA_STATUS_UNSUPPORTED;
     /* Positions, opacity and clipping live in the new command bytes. An
      * unchanged handle sequence can keep its immutable binding array too. */
-    if (same_bindings && total == canvas->image_count) {
+    if (swap->same_image_handles && total == canvas->image_count) {
+        int same_bindings = 1;
         for (size_t i = 0; i < total; ++i) {
             if (!canvas->images[i].owned) continue;
             pxa_asset_object_t *pixels = NULL;
@@ -2752,7 +2756,7 @@ static pxa_status_t prepare_canvas_images(canvas_swap_t *swap) {
         return PXA_STATUS_RESOURCE_LIMIT;
     memset(images, 0, total * sizeof(*images));
     size_t index = 0;
-    offset = 0;
+    size_t offset = 0;
     while (offset < size) {
         uint8_t type = data[offset];
         uint16_t length = pxa_read_u16(data + offset + 2);
@@ -2893,19 +2897,20 @@ static void execute_canvas_swap(void *data) {
     int first_frame = canvas == NULL;
     /* Preflight fonts under the LVGL execution lock. Keep them alive until
      * reset so queued draw tasks can never reference an evicted face. */
-    for (size_t at=0;at+4<=swap->view.display_list.size;) {
-        const uint8_t *data=swap->view.display_list.data;
-        uint16_t length=pxa_read_u16(data+at+2);
-        if (length>swap->view.display_list.size-at-4) {
-            swap->status=PXA_STATUS_INVALID_ARGUMENT;return;
+    if (swap->has_sized_text) {
+        const uint8_t *bytes = swap->view.display_list.data;
+        for (size_t at = 0; at < swap->view.display_list.size;) {
+            const uint16_t length = pxa_read_u16(bytes + at + 2u);
+            if (bytes[at] == PXA_UI_CANVAS_TEXT_SIZED &&
+                (length < 24u ||
+                 !sized_font(swap->node->ui, pxa_read_u16(bytes + at + 24u), 1))) {
+                swap->status = (swap->node->ui->config.sized_text_font_path ||
+                                swap->node->ui->config.sized_text_font)
+                    ? PXA_STATUS_RESOURCE_LIMIT : PXA_STATUS_UNSUPPORTED;
+                return;
+            }
+            at += 4u + length;
         }
-        if (data[at]==PXA_UI_CANVAS_TEXT_SIZED &&
-            (length<24 || !sized_font(swap->node->ui,pxa_read_u16(data+at+24),1))) {
-            swap->status=(swap->node->ui->config.sized_text_font_path || swap->node->ui->config.sized_text_font)
-                ? PXA_STATUS_RESOURCE_LIMIT : PXA_STATUS_UNSUPPORTED;
-            return;
-        }
-        at+=4+length;
     }
     if (canvas == NULL) {
         canvas = (pxa_lvgl_ui_canvas_t *)ui_allocate(
@@ -3063,15 +3068,13 @@ static pxa_status_t backend_canvas(
     swap.release_context = release_context;
     swap.status = PXA_STATUS_INTERNAL;
     /* Resolve prepared handles and prepare lists before taking the execution lock. */
-    swap.reuse_assets = node->canvas != NULL && canvas_assets_match(
-        node->canvas->assets, canvas->display_list.data, canvas->display_list.size);
+    status = inspect_canvas(&swap);
+    if (status != PXA_STATUS_OK) return status;
     if (!swap.reuse_assets) {
         status = acquire_canvas_assets(node, canvas->display_list.data,
                                          canvas->display_list.size, &swap.assets);
         if (status != PXA_STATUS_OK) return status;
     }
-    swap.clip_capacity = canvas_clip_depth(canvas->display_list.data,
-                                            canvas->display_list.size);
     if (node->canvas == NULL || swap.clip_capacity > node->canvas->clip_capacity) {
         if (swap.clip_capacity > SIZE_MAX / sizeof(*swap.grown_clips)) {
             release_canvas_assets(ui, swap.assets);
@@ -3086,8 +3089,6 @@ static pxa_status_t backend_canvas(
             }
         }
     }
-    swap.bitmap_count = canvas_bitmap_count(canvas->display_list.data,
-                                             canvas->display_list.size);
     if (node->canvas == NULL ||
         swap.bitmap_count > node->canvas->bitmap_capacity) {
         if (swap.bitmap_count > SIZE_MAX / sizeof(*swap.grown_bitmap_images)) {
@@ -3131,6 +3132,8 @@ static void execute_reset(void *data) {
     clear_alpha_plane(ui, &ui->spare_alpha);
     clear_snapshot(ui);
     release_sized_fonts(ui);
+    lv_draw_buf_destroy(ui->glyph_scratch);
+    ui->glyph_scratch = NULL;
     ui->primary_root = NULL;
 }
 
@@ -3219,7 +3222,16 @@ static void execute_font_glyph(void *data) {
         dsc.adv_w, dsc.box_w, dsc.box_h, dsc.ofs_x, dsc.ofs_y, dsc.is_placeholder ? 1u : 0u};
     r->status = PXA_STATUS_OK;
     if (dsc.box_w && dsc.box_h) {
-        lv_draw_buf_t *scratch = lv_draw_buf_create(dsc.box_w, dsc.box_h, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO);
+        /* Glyph pixels are copied to the reply before the executor returns.
+         * Reuse the backing storage and grow only when a new shape needs it. */
+        lv_draw_buf_t *scratch = r->ui->glyph_scratch;
+        if (!lv_draw_buf_reshape(scratch, LV_COLOR_FORMAT_A8, dsc.box_w,
+                                 dsc.box_h, LV_STRIDE_AUTO)) {
+            lv_draw_buf_destroy(scratch);
+            scratch = lv_draw_buf_create(dsc.box_w, dsc.box_h,
+                                         LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO);
+            r->ui->glyph_scratch = scratch;
+        }
         if (!scratch) r->status = PXA_STATUS_RESOURCE_LIMIT;
         else {
             const lv_draw_buf_t *bitmap = lv_font_get_glyph_bitmap(&dsc, scratch);
@@ -3232,7 +3244,6 @@ static void execute_font_glyph(void *data) {
                 memcpy(r->coverage + (size_t)y * dsc.box_w,
                     bitmap->data + (size_t)y * bitmap->header.stride, dsc.box_w);
             lv_font_glyph_release_draw_data(&dsc);
-            lv_draw_buf_destroy(scratch);
             return;
         }
     }
@@ -3243,7 +3254,8 @@ static pxa_status_t backend_font_glyph(void *context, uint32_t codepoint, uint16
     pxa_ui_font_glyph_t *glyph, uint8_t *coverage, size_t capacity) {
     pxa_lvgl_ui_t *ui = context;
     font_glyph_request_t request = {ui, codepoint, pixels, glyph, coverage, capacity, PXA_STATUS_BAD_STATE};
-    pxa_status_t status = ui->config.execute(execute_font_glyph, &request, ui->config.execute_user_data);
+    pxa_status_t status = ui->config.execute_font_glyph(
+        execute_font_glyph, &request, ui->config.execute_user_data);
     return status == PXA_STATUS_OK ? request.status : status;
 }
 
@@ -3363,10 +3375,17 @@ static void on_canvas_draw(lv_event_t *event) {
             image_index < node->canvas->image_count)
             prepared_image = node->canvas->images[image_index++].image;
         /* The indexed path already checked these rectangular bounds above. */
+        bool image_command = (type == PXA_UI_CANVAS_IMAGE && length > 18) ||
+                             (type == PXA_UI_CANVAS_IMAGE_HANDLE && length == 26);
+        lv_area_t image_target;
+        if (image_command) {
+            image_target = canvas_image_box(node->ui, value);
+            lv_area_move(&image_target, origin.x1, origin.y1);
+            lv_area_t visible = image_target;
+            if (!index && !canvas_intersect(&visible, &layer->_clip_area)) continue;
+        }
         if (!index && ((type == PXA_UI_CANVAS_RECT && length == 28) ||
             (type == PXA_UI_CANVAS_ELLIPSE && length == 26) ||
-            (type == PXA_UI_CANVAS_IMAGE && length > 18) ||
-            (type == PXA_UI_CANVAS_IMAGE_HANDLE && length == 26) ||
             (type == PXA_UI_CANVAS_BITMAP_RGB565 && length > 20))) {
             int32_t x = origin.x1 + canvas_pixels(node->ui,
                 (int32_t)pxa_read_u32(value));
@@ -3572,8 +3591,7 @@ static void on_canvas_draw(lv_event_t *event) {
             intersect_clip(&layer->_clip_area, &target_area);
             lv_draw_image(layer, &descriptor, &image_area);
             layer->_clip_area = saved_image_clip;
-        } else if ((type == PXA_UI_CANVAS_IMAGE && length > 18) ||
-                   (type == PXA_UI_CANVAS_IMAGE_HANDLE && length == 26)) {
+        } else if (image_command) {
             const void *source = prepared_image ? &prepared_image->descriptor : NULL;
             if (type == PXA_UI_CANVAS_IMAGE) {
                 pxa_lvgl_ui_canvas_asset_t *asset = find_canvas_asset(
@@ -3581,7 +3599,7 @@ static void on_canvas_draw(lv_event_t *event) {
                 source = asset ? asset->source : NULL;
             }
             if (source != NULL) {
-                lv_area_t area;
+                lv_area_t area = image_target;
                 lv_area_t image_area;
                 lv_area_t image_clip;
                 lv_draw_image_dsc_t descriptor;
@@ -3594,14 +3612,6 @@ static void on_canvas_draw(lv_event_t *event) {
                 int32_t drawn_height;
                 int64_t raw_scale_x;
                 int64_t raw_scale_y;
-                area.x1 = origin.x1 + canvas_pixels(node->ui,
-                    (int32_t)pxa_read_u32(value));
-                area.y1 = origin.y1 + canvas_pixels(node->ui,
-                    (int32_t)pxa_read_u32(value + 4));
-                area.x2 = area.x1 + canvas_pixels(node->ui,
-                    pxa_read_u32(value + 8)) - 1;
-                area.y2 = area.y1 + canvas_pixels(node->ui,
-                    pxa_read_u32(value + 12)) - 1;
                 lv_draw_image_dsc_init(&descriptor);
                 descriptor.src = source;
                 descriptor.opa = value[16];
@@ -3612,10 +3622,14 @@ static void on_canvas_draw(lv_event_t *event) {
                 if (prepared_image) header = prepared_image->descriptor.header;
                 else info_status = lv_image_decoder_get_info(source, &header);
                 if (info_status == LV_RESULT_OK && header.w != 0 && header.h != 0) {
-                    raw_scale_x = (int64_t)target_width * LV_SCALE_NONE /
-                                  header.w;
-                    raw_scale_y = (int64_t)target_height * LV_SCALE_NONE /
-                                  header.h;
+                    /* A stretch command owns its whole clipped rectangle.
+                     * Rounding an LVGL scale down can leave several rows of
+                     * background between adjacent tall images. */
+                    bool stretch = value[17] == PXA_UI_IMAGE_FIT_STRETCH;
+                    raw_scale_x = ((int64_t)target_width * LV_SCALE_NONE +
+                                   (stretch ? header.w - 1 : 0)) / header.w;
+                    raw_scale_y = ((int64_t)target_height * LV_SCALE_NONE +
+                                   (stretch ? header.h - 1 : 0)) / header.h;
                     scale_x = raw_scale_x > INT32_MAX
                                   ? INT32_MAX : (int32_t)raw_scale_x;
                     scale_y = raw_scale_y > INT32_MAX
@@ -3777,8 +3791,12 @@ pxa_status_t pxa_lvgl_ui_init(void *workspace, size_t workspace_size,
         .execute_canvas=config->struct_size >= offsetof(pxa_lvgl_ui_config_t, alpha_canvas_compositor_refresh) &&
             config->execute_canvas
             ? config->execute_canvas : config->execute,
-        .alpha_canvas_compositor_refresh=config->struct_size >= sizeof(*config) &&
+        .alpha_canvas_compositor_refresh=config->struct_size >=
+            offsetof(pxa_lvgl_ui_config_t, alpha_canvas_compositor_refresh) +
+                sizeof(config->alpha_canvas_compositor_refresh) &&
             config->alpha_canvas_compositor_refresh,
+        .execute_font_glyph=config->struct_size >= sizeof(*config) &&
+            config->execute_font_glyph ? config->execute_font_glyph : config->execute,
         .resolve_asset=config->resolve_asset,
         .acquire_image=config->acquire_image,
         .release_asset=config->release_asset,

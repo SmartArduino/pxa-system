@@ -31,6 +31,14 @@ typedef enum {
     PXSYS_BT_LINK_DISCONNECTING,
 } pxsys_bt_link_state_t;
 
+typedef enum {
+    PXSYS_BT_INPUT_UNKNOWN = 0,
+    PXSYS_BT_INPUT_CONFIGURING,
+    PXSYS_BT_INPUT_READY,
+    PXSYS_BT_INPUT_UNSUPPORTED,
+    PXSYS_BT_INPUT_FAILED,
+} pxsys_bt_input_state_t;
+
 typedef struct {
     uint32_t generation; /* Nonzero. Advance when any published field changes. */
     uint32_t session;    /* Active scan token, zero when idle. */
@@ -54,6 +62,7 @@ typedef struct {
     uint8_t link_state;        /* pxsys_bt_link_state_t, reflects controller events. */
     uint8_t peer_type;
     uint8_t peer[6];           /* Display byte order, meaningful while a link exists. */
+    uint8_t input_state;       /* pxsys_bt_input_state_t for the current BLE link. */
 } pxsys_bt_identity_t;
 
 typedef struct {

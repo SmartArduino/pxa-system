@@ -39,6 +39,9 @@ pxa_status_t pxa_wamr_read_exact(pxa_wamr_artifact_reader_t *reader,
         return PXA_STATUS_IO_ERROR;
     while (size) {
         size_t requested = size < READ_CHUNK ? size : READ_CHUNK, count = 0;
+        /* A section can start mid-sector. End the first bulk request at a
+         * file boundary so FAT can read whole clusters on subsequent calls. */
+        if (size > READ_CHUNK) requested -= (size_t)(offset % READ_CHUNK);
         pxa_status_t status = reader->read_at(reader->context, offset, output,
                                              requested, &count);
         if (status != PXA_STATUS_OK) return status;

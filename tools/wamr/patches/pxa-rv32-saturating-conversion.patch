@@ -1,0 +1,81 @@
+--- a/core/iwasm/compilation/aot_llvm.h
++++ b/core/iwasm/compilation/aot_llvm.h
+@@ -631,6 +631,11 @@
+ aot_build_zero_function_ret(const AOTCompContext *comp_ctx,
+                             AOTFuncContext *func_ctx, AOTFuncType *func_type);
+ 
++#ifdef WAMR_HAVE_RISCV_ASM_PARSER
++bool
++aot_has_esp_rv32f(LLVMTargetMachineRef machine);
++#endif
++
+ LLVMValueRef
+ aot_call_llvm_intrinsic(const AOTCompContext *comp_ctx,
+                         const AOTFuncContext *func_ctx, const char *intrinsic,
+--- a/core/iwasm/compilation/aot_llvm_extra.cpp
++++ b/core/iwasm/compilation/aot_llvm_extra.cpp
+@@ -276,18 +276,30 @@
+     }
+ }
+ 
++static bool
++rv32_feature(const TargetMachine &TM, StringRef Name)
++{
++    const MCSubtargetInfo *STI = TM.getMCSubtargetInfo();
++    return llvm::any_of(STI->getAllProcessorFeatures(), [&](const auto &F) {
++        return Name == F.Key && STI->getFeatureBits()[F.Value];
++    });
++}
++
++bool
++aot_has_esp_rv32f(LLVMTargetMachineRef machine)
++{
++    const auto &TM = *reinterpret_cast<const TargetMachine *>(machine);
++    return TM.getTargetTriple().getArch() == Triple::riscv32
++           && rv32_feature(TM, "xesppie") && rv32_feature(TM, "f");
++}
++
+ static void
+ lower_rv32_arithmetic(Module &M, const TargetMachine &TM)
+ {
+     if (TM.getTargetTriple().getArch() != Triple::riscv32)
+         return;
+-    const MCSubtargetInfo *STI = TM.getMCSubtargetInfo();
+-    auto Enabled = [&](StringRef Name) {
+-        return llvm::any_of(STI->getAllProcessorFeatures(), [&](const auto &F) {
+-            return Name == F.Key && STI->getFeatureBits()[F.Value];
+-        });
+-    };
+-    bool HasPie = Enabled("xesppie"), HasZbb = Enabled("zbb");
++    bool HasPie = rv32_feature(TM, "xesppie");
++    bool HasZbb = rv32_feature(TM, "zbb");
+ 
+     Type *I32 = Type::getInt32Ty(M.getContext());
+     FunctionType *Ty = FunctionType::get(I32, { I32, I32 }, false);
+--- a/core/iwasm/compilation/aot_emit_conversion.c
++++ b/core/iwasm/compilation/aot_emit_conversion.c
+@@ -347,6 +347,24 @@
+ 
+     POP_F32(value);
+ 
++#ifdef WAMR_HAVE_RISCV_ASM_PARSER
++    /* RV32F FCVT clips overflow. The saturating LLVM intrinsic also maps
++     * NaN to zero, as required by Wasm for signed and unsigned results. */
++    if (saturating && !comp_ctx->is_jit_mode && !comp_ctx->is_indirect_mode
++        && !comp_ctx->disable_llvm_intrinsics && comp_ctx->opt_level > 0
++        && aot_has_esp_rv32f(comp_ctx->target_machine)) {
++        LLVMTypeRef param_type = F32_TYPE;
++        LLVMValueRef result = aot_call_llvm_intrinsic(
++            comp_ctx, func_ctx,
++            sign ? "llvm.fptosi.sat.i32.f32" : "llvm.fptoui.sat.i32.f32",
++            I32_TYPE, &param_type, 1, value);
++        if (!result)
++            goto fail;
++        PUSH_I32(result);
++        return true;
++    }
++#endif
++
+     if (comp_ctx->is_indirect_mode
+         && aot_intrinsic_check_capability(comp_ctx, "f32.const")) {
+         WASMValue wasm_value;

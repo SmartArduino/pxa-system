@@ -87,6 +87,9 @@ typedef struct {
     /* The Canvas executor requests a compositor refresh after alpha updates.
      * Repeated alpha Canvas draws can leave the base display clean. */
     bool alpha_canvas_compositor_refresh;
+    /* Optional synchronous glyph executor for Hosts whose regular executor
+     * schedules presentation. NULL uses execute. */
+    pxa_lvgl_ui_execute_fn execute_font_glyph;
 } pxa_lvgl_ui_config_t;
 
 typedef struct pxa_lvgl_ui pxa_lvgl_ui_t;

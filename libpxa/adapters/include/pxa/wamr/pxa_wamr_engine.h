@@ -192,6 +192,10 @@ void pxa_wamr_engine_set_runtime(pxa_wamr_engine_t *engine,
 pxa_status_t pxa_wamr_engine_set_config(pxa_wamr_engine_t *engine,
                                         uint64_t instance_id,
                                         pxa_bytes_t config);
+/* Host policy for pxa_app_start only, on the engine owner thread. Set from
+ * prepare_start after instantiation. Zero uses the engine default. */
+pxa_status_t pxa_wamr_engine_set_start_timeout(pxa_wamr_engine_t *engine,
+    pxa_component_t component, uint32_t timeout_us);
 
 /* Deliver one pending event to the guest. Returns PXA_STATUS_WOULD_BLOCK when
  * the mailbox is empty. Negative results mean the guest or event contract
@@ -245,6 +249,14 @@ int pxa_wamr_engine_terminate_active_call(pxa_wamr_engine_t *engine);
 
 /* 1 while a guest call is executing. */
 int pxa_wamr_engine_busy(const pxa_wamr_engine_t *engine);
+
+/* Owner-thread diagnostic for a failed instance's linear-memory mapping.
+ * A zero requested size means no such failure was recorded. Reading clears it. */
+typedef struct {
+    size_t requested_bytes;
+    size_t largest_block_bytes;
+} pxa_wamr_memory_failure_t;
+pxa_wamr_memory_failure_t pxa_wamr_engine_take_memory_failure(pxa_wamr_engine_t *engine);
 /* Optional execution modes backed by this configured engine. Use this when
  * building package activation profiles; version numbers alone are insufficient. */
 uint32_t pxa_wamr_engine_execution_models(const pxa_wamr_engine_t *engine);

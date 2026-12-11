@@ -59,6 +59,15 @@ aligned_data(void *origin)
                        & ~(uintptr_t)(PXA_WAMR_LINEAR_ALIGNMENT - 1u));
 }
 
+static __thread size_t failed_mapping_bytes, failed_mapping_largest;
+
+size_t
+pxa_wamr_load_memory_failed_mapping(size_t *largest_block)
+{
+    *largest_block = failed_mapping_largest;
+    return failed_mapping_bytes;
+}
+
 static __thread struct {
     void *memory;
     size_t bytes, used;
@@ -156,10 +165,12 @@ os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
         void *buf_origin = heap_caps_malloc(size + PXA_WAMR_DATA_OVERHEAD,
                                            PXA_WAMR_DATA_CAPS);
         if (!buf_origin) {
+            failed_mapping_bytes = size;
+            failed_mapping_largest = heap_caps_get_largest_free_block(PXA_WAMR_DATA_CAPS);
 #ifdef ESP_PLATFORM
             ESP_LOGE("PxaWamrMap", "data allocation failed: bytes=%u free=%u largest=%u",
                      (unsigned)size, (unsigned)heap_caps_get_free_size(PXA_WAMR_DATA_CAPS),
-                     (unsigned)heap_caps_get_largest_free_block(PXA_WAMR_DATA_CAPS));
+                     (unsigned)failed_mapping_largest);
 #endif
             return NULL;
         }
@@ -218,6 +229,8 @@ pxa_wamr_load_memory_release(void *pointer)
 void
 pxa_wamr_load_memory_ready(void)
 {
+    failed_mapping_bytes = 0;
+    failed_mapping_largest = 0;
     if (load_memory.memory && !load_memory.leases) load_memory.ready = true;
 }
 

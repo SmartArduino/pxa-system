@@ -90,13 +90,14 @@ void __wrap_os_munmap(void *address,size_t size) {
 typedef struct {
     uint8_t *bytes;
     size_t size, limit, calls, fail_at, max_read;
-    size_t cursor, seeks, bytes_read;
+    size_t cursor, seeks, bytes_read, unaligned_bulk_reads;
 } Source;
 
 static pxa_status_t read_at(void *context, uint64_t offset, uint8_t *output,
                             size_t capacity, size_t *size) {
     Source *s = context;
     ++s->calls;
+    if (capacity == 16384 && offset % 16384) ++s->unaligned_bulk_reads;
     if (capacity > s->max_read) s->max_read = capacity;
     *size = 0;
     if (s->calls == s->fail_at) return PXA_STATUS_IO_ERROR;
@@ -369,6 +370,13 @@ int main(void) {
     memcpy(large,original,end);
     memcpy(large+end+extra,original+end,length-end);
     put32(large+text+4,(uint32_t)(size+extra));
+    /* The payload starts mid-sector. Only its first chunk should be partial. */
+    uint8_t bulk[3 * 16384 - 71];
+    Source aligned={.bytes=large,.size=length+extra,.cursor=71};
+    pxa_wamr_artifact_reader_t reader={.context=&aligned,.size=aligned.size,.read_at=read_at};
+    assert(pxa_wamr_read_exact(&reader,71,bulk,sizeof(bulk))==PXA_STATUS_OK);
+    assert(!memcmp(bulk,large+71,sizeof(bulk)) && aligned.calls==3 &&
+           aligned.seeks==0 && aligned.unaligned_bulk_reads==0);
     Source source={.bytes=large,.size=length+extra,.limit=1023};
     total_peak=0;
     module=load(&source,&status,&buffered);

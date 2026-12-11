@@ -5,6 +5,8 @@
 #include "raster_compute_internal.h"
 #include <string.h>
 
+#define PXA_RASTER_BLIT_CACHED_WIDTH 512u
+
 static int range(uint32_t at, uint32_t bytes, size_t size) {
     return bytes && at <= size && bytes <= size - at;
 }
@@ -77,11 +79,13 @@ static inline uint16_t palette_color(const pxa_raster_compute_t *b, uint8_t inde
     return pxa_wire_generated_load_u16(at);
 #endif
 }
-static inline uint16_t color(const pxa_raster_compute_t *b, const uint8_t *row,
-    uint32_t x, uint32_t sy) {
-    uint32_t sx = b->state.blit.exact_sampling ?
+static inline uint32_t source_x(const pxa_raster_compute_t *b, uint32_t x) {
+    return b->state.blit.exact_sampling ?
         x * b->state.blit.source_width / b->state.blit.target_width :
         (x * 320u / b->state.blit.target_width) * b->state.blit.source_width / 320u;
+}
+static inline uint16_t color(const pxa_raster_compute_t *b, const uint8_t *row,
+    uint32_t sx, uint32_t sy) {
     uint8_t index = row[sx];
     if (b->state.blit.cursor) {
         int64_t cx = (int64_t)sx - b->state.blit.cursor_x, cy = (int64_t)sy - b->state.blit.cursor_y;
@@ -100,10 +104,26 @@ static inline void store16(uint8_t *at, uint16_t value) {
 #endif
 }
 void pxa_raster_blit_execute_range(const pxa_raster_compute_t *b, uint32_t begin, uint32_t end) {
-    if (end > b->target_bytes) end = b->target_bytes;
-    for (uint32_t y = 0; y < b->state.blit.target_height; ++y) {
-        uint32_t at = y * b->state.blit.target_pitch;
-        uint32_t row_end = at + b->state.blit.target_width * 2u;
+    uint16_t samples[PXA_RASTER_BLIT_CACHED_WIDTH];
+    const uint32_t width = b->state.blit.target_width;
+    const uint32_t pitch = b->state.blit.target_pitch;
+    const int direct = width == b->state.blit.source_width &&
+        (b->state.blit.exact_sampling || width == 320) && !b->state.blit.cursor;
+    if (end > b->end_pixel) end = b->end_pixel;
+    if (begin >= end) return;
+    const uint32_t first_row = begin / pitch;
+    const uint32_t last_row = (end - 1u) / pitch;
+    const int cache_samples = !direct && width <= PXA_RASTER_BLIT_CACHED_WIDTH &&
+        last_row - first_row >= 2u;
+    if (cache_samples) {
+        /* Both sampling modes use the same horizontal map on every row.
+         * Keep it worker-local and bounded for embedded stacks. */
+        for (uint32_t x = 0; x < width; ++x)
+            samples[x] = (uint16_t)source_x(b, x);
+    }
+    for (uint32_t y = first_row; y <= last_row; ++y) {
+        uint32_t at = y * pitch;
+        uint32_t row_end = at + width * 2u;
         uint32_t first = begin > at ? begin : at, last = end < row_end ? end : row_end;
         if (last <= first) continue;
         uint32_t sy = b->state.blit.exact_sampling ?
@@ -112,11 +132,12 @@ void pxa_raster_blit_execute_range(const pxa_raster_compute_t *b, uint32_t begin
         const uint8_t *row = b->state.blit.pixels + (size_t)sy * b->state.blit.source_pitch;
         /* Arbitrary byte partitions may split a RGB565 pixel. Each partition
          * writes only its own byte; normal aligned worker splits use full words. */
-        if (first & 1u) b->target[first] = (uint8_t)(color(b, row, (first - at)/2u, sy) >> 8);
+        if (first & 1u) {
+            uint32_t sx = source_x(b, (first - at) / 2u);
+            b->target[first] = (uint8_t)(color(b, row, sx, sy) >> 8);
+        }
         uint32_t x = (first - at + 1u)/2u, limit = (last - at)/2u;
-        if (b->state.blit.target_width == b->state.blit.source_width &&
-            (b->state.blit.exact_sampling || b->state.blit.target_width == 320) &&
-            !b->state.blit.cursor) {
+        if (direct) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
             if (x < limit && ((uintptr_t)(b->target + at + x*2u) & 3u)) {
                 store16(b->target + at + x*2u, palette_color(b, row[x])); ++x;
@@ -129,7 +150,16 @@ void pxa_raster_blit_execute_range(const pxa_raster_compute_t *b, uint32_t begin
 #endif
             for (; x < limit; ++x) store16(b->target + at + x*2u,
                 palette_color(b, row[x]));
-        } else for (; x < limit; ++x) store16(b->target + at + x*2u, color(b, row, x, sy));
-        if (last & 1u) b->target[last - 1u] = (uint8_t)color(b, row, (last - at)/2u, sy);
+        } else if (cache_samples) {
+            for (; x < limit; ++x)
+                store16(b->target + at + x * 2u, color(b, row, samples[x], sy));
+        } else {
+            for (; x < limit; ++x)
+                store16(b->target + at + x * 2u, color(b, row, source_x(b, x), sy));
+        }
+        if (last & 1u) {
+            uint32_t sx = source_x(b, (last - at) / 2u);
+            b->target[last - 1u] = (uint8_t)color(b, row, sx, sy);
+        }
     }
 }

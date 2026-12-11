@@ -167,6 +167,7 @@ static pxsys_status_t copy_descriptor(pxsys_app_registry_t* registry,
     destination->flags = source->flags;
     if (DESCRIPTOR_HAS(source, file_view_types))
         destination->file_view_types = source->file_view_types;
+    if (DESCRIPTOR_HAS(source, package_bytes)) destination->package_bytes = source->package_bytes;
     destination->description = copy_optional_string(&cursor, description);
     destination->icon_reference =
         copy_optional_string(&cursor, icon_reference);

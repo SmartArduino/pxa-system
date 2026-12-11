@@ -7,6 +7,11 @@
 #include "src/draw/lv_image_decoder_private.h"
 #endif
 
+static int jpeg_target_size_enabled;
+void pxa_lvgl_image_enable_jpeg_target_size(void) {
+    jpeg_target_size_enabled = 1;
+}
+
 /* Reuse the registered device decoders (including esp_lv_decoder) and their
  * native buffers. There is no PXA copy of a JPEG/PNG codec here. PNG streaming
  * is selected first by the default list because LodePNG expands the original
@@ -76,11 +81,21 @@ static pxa_status_t finish_lvgl(void *session) {
     source.header.cf = LV_COLOR_FORMAT_RAW;
     source.data = s->data;
     source.data_size = (uint32_t)s->size;
+    uint16_t original_w = 0, original_h = 0;
+    bool sized_jpeg = false;
     if (s->size > 2 && s->data[0] == 255 && s->data[1] == 216) {
-        uint16_t w, h;
-        pxa_status_t checked = pxa_image_jpeg_info((pxa_bytes_t){s->data, s->size}, &w, &h);
+        pxa_status_t checked = pxa_image_jpeg_info((pxa_bytes_t){s->data, s->size}, &original_w, &original_h);
         if (checked)
             return checked;
+        uint16_t w = original_w, h = original_h;
+        if (jpeg_target_size_enabled) {
+            checked = pxa_image_target_begin(s->target, original_w, original_h, 0);
+            if (checked)
+                return checked;
+            pxa_image_target_dimensions(s->target, &w, &h);
+            source.header.flags |= LV_IMAGE_FLAGS_USER8;
+            sized_jpeg = true;
+        }
         source.header.w = w;
         source.header.h = h;
     }
@@ -95,10 +110,12 @@ static pxa_status_t finish_lvgl(void *session) {
         status = PXA_STATUS_LIMIT_EXCEEDED;
         goto done;
     }
-    int alpha = header.cf == LV_COLOR_FORMAT_ARGB8888 || header.cf == LV_COLOR_FORMAT_RAW_ALPHA;
-    status = pxa_image_target_begin(s->target, header.w, header.h, alpha);
-    if (status)
-        goto done;
+    if (!sized_jpeg) {
+        int alpha = header.cf == LV_COLOR_FORMAT_ARGB8888 || header.cf == LV_COLOR_FORMAT_RAW_ALPHA;
+        status = pxa_image_target_begin(s->target, header.w, header.h, alpha);
+        if (status)
+            goto done;
+    }
     lv_image_decoder_dsc_t decoder = {0};
     lv_image_decoder_args_t args = {0};
     args.no_cache = true;
@@ -107,9 +124,16 @@ static pxa_status_t finish_lvgl(void *session) {
         goto done;
     }
     lv_area_t full = {0, 0, (int32_t)header.w - 1, (int32_t)header.h - 1};
-    if (!decoder.decoder->get_area_cb && decoder.decoded)
+    if (!decoder.decoder->get_area_cb && decoder.decoded) {
+        /* The bounded decoder output covers the whole original JPEG. */
+        if (sized_jpeg) {
+            full.x2 = original_w - 1;
+            full.y2 = original_h - 1;
+        }
         status = blit(s->target, decoder.decoded, &full);
-    else {
+    } else if (sized_jpeg) {
+        status = PXA_STATUS_UNSUPPORTED;
+    } else {
         lv_area_t area = {LV_COORD_MIN, LV_COORD_MIN, LV_COORD_MIN, LV_COORD_MIN};
         uint32_t covered = 0, expected = (uint32_t)header.w * header.h;
         while (covered < expected) {

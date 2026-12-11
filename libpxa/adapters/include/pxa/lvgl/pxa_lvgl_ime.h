@@ -48,15 +48,22 @@ bool pxa_lvgl_ime_active(const pxa_lvgl_ime_t *ime);
 /* Defer costly provider/runtime startup until the first keyboard draw. The
  * focus callback wakes the owner again when this becomes true. */
 bool pxa_lvgl_ime_loading_allowed(const pxa_lvgl_ime_t *ime);
+/* During a short switch to local English in the same editor, the owner may
+ * keep an already loaded component after ending its session. Expiry, close
+ * and password transitions notify focus again to release it. */
+bool pxa_lvgl_ime_may_retain_provider(const pxa_lvgl_ime_t *ime);
+/* Report completed metadata preparation or entry into Guest startup. Only the
+ * current editor's pending provider can extend its idle timeout. */
+void pxa_lvgl_ime_provider_progress(pxa_lvgl_ime_t *ime, uint64_t generation,
+    bool starting);
 typedef struct {
     bool drawn, ready;
     uint32_t first_draw_ms, ready_ms;
 } pxa_lvgl_ime_timing_t;
 void pxa_lvgl_ime_timing(const pxa_lvgl_ime_t *ime, pxa_lvgl_ime_timing_t *output);
 uint64_t pxa_lvgl_ime_generation(const pxa_lvgl_ime_t *ime);
-/* After focus(active=true, needs_provider=false), the runtime owner releases
- * the Chinese provider, then acknowledges under the UI lock. The generation
- * prevents an old unload from changing a newer editor. No Guest entry here. */
+/* Acknowledge detachment of the Chinese session under the UI lock. The
+ * owner can unload the component before this if the keymap needs memory. */
 void pxa_lvgl_ime_provider_released(pxa_lvgl_ime_t *ime,uint64_t generation);
 /* Applies on the next focus, preserving an in-progress composition. */
 void pxa_lvgl_ime_set_preferences(pxa_lvgl_ime_t *ime,pxa_ime_preferences_t preferences);

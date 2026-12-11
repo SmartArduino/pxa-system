@@ -146,7 +146,7 @@ static void check_native_shade_damage(pxsys_reference_lvgl_t *ui, lv_display_t *
     const int32_t height = ui->notification_shade_height;
     const int32_t first = (height - ui->notification_panel_height) * 64 / height;
     const int32_t second = first * 2;
-    assert(ui->notification_fixed_viewport && first > 0);
+    assert(ui->notification_native_page && first > 0);
     notification_shade_progress_set(ui, first);
     lv_refr_now(display);
     shade_damage_t damage = {0};
@@ -163,13 +163,57 @@ static void check_native_shade_damage(pxsys_reference_lvgl_t *ui, lv_display_t *
     damage.count = 0;
     lv_display_add_event_cb(display, record_shade_damage,
                             LV_EVENT_INVALIDATE_AREA, &damage);
+    lv_area_t panel_before, panel_after;
+    lv_obj_get_coords(ui->notification_panel, &panel_before);
     notification_shade_progress_set(ui, 255);
-    assert(damage.count >= 2 && damage.regions[0].y1 == height * 255 / 256);
-    assert(damage.regions[1].y1 == 0 &&
-           damage.regions[1].y2 == ui->notification_panel_height - 1);
+    lv_obj_get_coords(ui->notification_panel, &panel_after);
+    assert(lv_area_is_equal(&panel_before, &panel_after));
+    assert(damage.count >= 1 && damage.regions[0].y1 == height * 255 / 256 &&
+           damage.regions[0].y2 == height - 1);
     lv_display_remove_event_cb_with_user_data(display, record_shade_damage, &damage);
     notification_shade_progress_set(ui, 256);
     lv_refr_now(display);
+}
+
+static void count_shade_overlay(void *context, lv_obj_t *const *objects, size_t count) {
+    (void)objects;
+    (void)count;
+    ++*(unsigned *)context;
+}
+
+static void check_shade_settle(pxsys_reference_lvgl_t *ui, lv_display_t *display) {
+    const bool animations = pxsys_reference_lvgl_animations_enabled(ui);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, true) == PXSYS_STATUS_OK);
+    unsigned publishes = 0;
+    ui->system_overlay_objects_context = &publishes;
+    ui->system_overlay_objects_changed = count_shade_overlay;
+    assert(ui->notification_progress == 256);
+    settle_notification_shade(ui, 0);
+    for (unsigned sample = 0; sample < 3; ++sample) {
+        lv_tick_inc(20);
+        lv_anim_refr_now();
+    }
+    assert(ui->notification_motion_pending && ui->notification_applied_progress == 256);
+    assert(publishes == 0);
+    lv_refr_now(display);
+    const int32_t closing = ui->notification_applied_progress;
+    assert(closing > 0 && closing < 256 && publishes == 1);
+    assert(pxsys_reference_lvgl_key_navigation_scope(ui) == ui->notification_panel);
+    assert(pxsys_reference_lvgl_dismiss_overlay(ui));
+    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
+    assert(!lv_obj_is_hidden(ui->notification_shade) && ui->notification_applied_progress == closing);
+    const uint32_t enter = LV_KEY_ENTER;
+    lv_obj_send_event(ui->status_bar, LV_EVENT_KEY, (void *)&enter);
+    assert(ui->notification_applied_progress == closing && ui->notification_shade_open);
+    lv_tick_inc(50);
+    lv_anim_refr_now();
+    lv_refr_now(display);
+    assert(ui->notification_applied_progress > closing && ui->notification_applied_progress < 256);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
+    assert(ui->notification_applied_progress == 256 && !ui->notification_motion_pending);
+    ui->system_overlay_objects_changed = NULL;
+    ui->system_overlay_objects_context = NULL;
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, animations) == PXSYS_STATUS_OK);
 }
 
 static void check_shade_levels(pxsys_reference_lvgl_t *ui, lv_indev_t *indev) {
@@ -179,25 +223,44 @@ static void check_shade_levels(pxsys_reference_lvgl_t *ui, lv_indev_t *indev) {
     assert(volume && brightness);
     lv_area_t track;
     lv_obj_get_coords(volume, &track);
-    const int y = (track.y1 + track.y2) / 2;
+    int y = (track.y1 + track.y2) / 2;
+    /* A diagonal scroll beginning on the track must leave the value alone. */
     touch(indev, track.x1 + 1, y, LV_INDEV_STATE_PRESSED);
-    assert(lv_slider_get_value(volume) <= 1 && level_writes == 0);
+    assert(lv_slider_get_value(volume) == 40 && level_writes == 0);
+    touch(indev, track.x1 + 15, y - 24, LV_INDEV_STATE_PRESSED);
+    assert(lv_slider_get_value(volume) == 40 && level_writes == 0);
+    touch(indev, track.x1 + 30, y - 39, LV_INDEV_STATE_RELEASED);
+    assert(lv_slider_get_value(volume) == 40 && level_writes == 0);
+    lv_obj_stop_scroll_anim(ui->notification_content);
+    lv_obj_scroll_to_y(ui->notification_content, 0, LV_ANIM_OFF);
+    lv_obj_update_layout(volume);
+    lv_obj_get_coords(volume, &track);
+    y = (track.y1 + track.y2) / 2;
+    touch(indev, track.x1 + 1, y, LV_INDEV_STATE_PRESSED);
+    touch(indev, track.x1 + 4, y + 2, LV_INDEV_STATE_PRESSED);
+    assert(lv_slider_get_value(volume) == 40 && level_writes == 0);
     touch(indev, track.x2, y + 3, LV_INDEV_STATE_PRESSED);
     assert(lv_slider_get_value(volume) >= 99 && level_writes == 0);
+    touch(indev, track.x2, y + 34, LV_INDEV_STATE_PRESSED);
     assert(ui->notification_shade == shade && ui->notification_progress == 256);
-    touch(indev, track.x2, y + 3, LV_INDEV_STATE_RELEASED);
+    assert(lv_indev_get_scroll_obj(indev) == NULL);
+    touch(indev, track.x2, y + 34, LV_INDEV_STATE_RELEASED);
     assert(lv_slider_get_value(volume) == 100 && level_writes == 1);
     assert(strcmp(lv_label_get_text(ui->shade_levels[0].readout), "100%") == 0);
 
     lv_obj_get_coords(brightness, &track);
     const int brightness_y = (track.y1 + track.y2) / 2;
-    touch(indev, track.x1 + 1, brightness_y, LV_INDEV_STATE_PRESSED);
-    assert(lv_slider_get_value(brightness) <= 3 && level_writes == 1);
-    lv_indev_wait_release(indev);
-    touch(indev, track.x1, brightness_y, LV_INDEV_STATE_RELEASED);
+    touch(indev, track.x2, brightness_y, LV_INDEV_STATE_PRESSED);
     assert(lv_slider_get_value(brightness) == 70 && level_writes == 1);
+    touch(indev, track.x1, brightness_y, LV_INDEV_STATE_PRESSED);
+    assert(lv_slider_get_value(brightness) == 2 && level_writes == 1);
+    lv_indev_reset(indev, brightness);
+    assert(lv_slider_get_value(brightness) == 70 && level_writes == 1);
+    touch(indev, track.x1, brightness_y, LV_INDEV_STATE_RELEASED);
+    assert(lv_obj_is_scroll_chain_ver(brightness));
 
     touch(indev, track.x1, brightness_y, LV_INDEV_STATE_PRESSED);
+    assert(lv_slider_get_value(brightness) == 70 && level_writes == 1);
     touch(indev, track.x1, brightness_y, LV_INDEV_STATE_RELEASED);
     assert(lv_slider_get_value(brightness) == 2 && level_writes == 2);
     const uint32_t key = LV_KEY_RIGHT;
@@ -289,7 +352,7 @@ static void check_input_method_settings(pxsys_reference_lvgl_t *ui) {
     ui->input_method_list=ime_list; ui->input_method_select=ime_select;
     ui->input_method_preferences=ime_preferences_control;
     assert(open_role(ui,PXSYS_ROLE_SETTINGS)==PXSYS_STATUS_OK);
-    input_method_open(ui); assert(!ui->language_dialog && ui->active_page==REFERENCE_PAGE_INPUT_METHOD && ime_lists==1);
+    input_method_open(ui); assert(ui->active_page==REFERENCE_PAGE_INPUT_METHOD && ime_lists==1);
     lv_obj_t *list=ui->content;
     lv_obj_t *layout = find_ime_dropdown(list, false);
     lv_obj_t *language = find_ime_dropdown(list, true);
@@ -313,9 +376,9 @@ static void check_input_method_settings(pxsys_reference_lvgl_t *ui) {
     assert(ime_preferences.layout==PXSYS_INPUT_LAYOUT_NINE && lv_dropdown_get_selected(layout)==PXSYS_INPUT_LAYOUT_NINE);
     ime_save_fails=false;
     click_label(list, "Pinyin IME");
-    assert(ime_selections==1 && !ui->language_dialog && ui->active_page==REFERENCE_PAGE_INPUT_METHOD && ime_lists==2);
+    assert(ime_selections==1 && ui->active_page==REFERENCE_PAGE_INPUT_METHOD && ime_lists==2);
     navigation_back(ui); assert(ui->active_page==REFERENCE_PAGE_SETTINGS);
-    input_method_open(ui); assert(ime_lists==3 && !ui->language_dialog && ui->active_page==REFERENCE_PAGE_INPUT_METHOD);
+    input_method_open(ui); assert(ime_lists==3 && ui->active_page==REFERENCE_PAGE_INPUT_METHOD);
     pxsys_back_result_t back_result;
     assert(pxsys_task_manager_back(pxsys_standard_system_tasks(ui->system),&back_result)==PXSYS_STATUS_OK);
     assert(back_result==PXSYS_BACK_HANDLED && ui->active_page==REFERENCE_PAGE_SETTINGS);
@@ -378,15 +441,15 @@ static void check_input_method_app_manager(pxsys_reference_lvgl_t *ui) {
     assert(!strcmp(ui->managed_apps[1].name,"Disabled IME"));
     click_managed_app(ui,1);
     assert(!strcmp(ui->pending_identity,manager_ids[1]));
-    click_label(ui->app_dialog,translated(ui,"settings.apps.enable","Enable"));
+    click_label(ui->content,translated(ui,"settings.apps.enable","Enable"));
     assert(manager_enabled[1] && ui->managed_app_count==2 && !ui->app_dialog);
     click_managed_app(ui,1);
-    click_label(ui->app_dialog,translated(ui,"settings.apps.disable","Disable"));
+    click_label(ui->content,translated(ui,"settings.apps.disable","Disable"));
     assert(!manager_enabled[1] && !ui->managed_apps[1].enabled);
     for (unsigned i=0;i<2;++i) {
         click_managed_app(ui,0);
         assert(!strcmp(ui->pending_identity,manager_ids[i]));
-        click_label(ui->app_dialog,translated(ui,"settings.apps.uninstall","Uninstall"));
+        click_label(ui->content,translated(ui,"settings.apps.uninstall","Uninstall"));
         assert(ui->confirm_dialog);
         click_label(ui->confirm_dialog,translated(ui,"settings.confirm","Confirm"));
         assert(!manager_present[i] && ui->managed_app_count==1-i);
@@ -397,24 +460,24 @@ static void check_input_method_app_manager(pxsys_reference_lvgl_t *ui) {
     assert(ui->managed_app_count==ordinary_app_count);
     assert(!strcmp(ui->managed_apps[0].name,"Ordinary game"));
     ui->managed_apps[0].movable=1;
-    show_app_detail(ui,&ui->managed_apps[0]);
-    click_label(ui->app_dialog,translated(ui,"settings.apps.move","Move app and data"));
+    click_managed_app(ui,0);
+    click_label(ui->content,translated(ui,"settings.apps.move","Move app and data"));
     assert(manager_moves==1 && !ui->app_dialog && ui->managed_apps_loaded);
     /* Active apps and unsupported legacy homes do not offer this action. */
-    ui->managed_apps[0].active=1;show_app_detail(ui,&ui->managed_apps[0]);
-    assert(!find_label(ui->app_dialog,translated(ui,"settings.apps.move","Move app and data")));
-    page_close_dialogs(ui);ui->managed_apps[0].active=0;ui->managed_apps[0].movable=0;
-    show_app_detail(ui,&ui->managed_apps[0]);
-    assert(!find_label(ui->app_dialog,translated(ui,"settings.apps.move","Move app and data")));
-    page_close_dialogs(ui);
+    ui->managed_apps[0].active=1;click_managed_app(ui,0);
+    assert(!find_label(ui->content,translated(ui,"settings.apps.move","Move app and data")));
+    navigation_back(ui);ui->managed_apps[0].active=0;ui->managed_apps[0].movable=0;
+    click_managed_app(ui,0);
+    assert(!find_label(ui->content,translated(ui,"settings.apps.move","Move app and data")));
+    navigation_back(ui);
     ui->managed_apps[0].archived=1;ui->managed_apps[0].installed=0;
     ui->managed_apps[0].enabled=0;ui->managed_apps[0].movable=1;ui->managed_apps[0].has_private_data=1;
-    show_app_detail(ui,&ui->managed_apps[0]);
-    assert(!find_label(ui->app_dialog,translated(ui,"settings.apps.enable","Enable")));
-    assert(!find_label(ui->app_dialog,translated(ui,"settings.apps.disable","Disable")));
-    assert(find_label(ui->app_dialog,translated(ui,"settings.apps.clear","Clear data")));
-    assert(find_label(ui->app_dialog,translated(ui,"settings.apps.uninstall","Uninstall")));
-    click_label(ui->app_dialog,translated(ui,"settings.apps.move_archive","Move saved data"));
+    click_managed_app(ui,0);
+    assert(!find_label(ui->content,translated(ui,"settings.apps.enable","Enable")));
+    assert(!find_label(ui->content,translated(ui,"settings.apps.disable","Disable")));
+    assert(find_label(ui->content,translated(ui,"settings.apps.clear","Clear data")));
+    assert(find_label(ui->content,translated(ui,"settings.apps.uninstall","Uninstall")));
+    click_label(ui->content,translated(ui,"settings.apps.move_archive","Move saved data"));
     assert(manager_moves==2 && !ui->app_dialog);
     ui->managed_apps[0].archived=0;ui->managed_apps[0].installed=1;ui->managed_apps[0].enabled=1;
 }
@@ -487,7 +550,7 @@ int main(void) {
     advance(50);
     assert(ui->notification_shade == NULL);
     advance(1100);
-    assert(ui->notification_shade_initialized && ui->notification_shade != NULL);
+    assert(ui->notification_shade != NULL);
     assert(lv_obj_is_hidden(ui->notification_shade) && !ui->notification_shade_open);
 
     pxsys_app_descriptor_t app = {.struct_size = sizeof(app)};
@@ -552,6 +615,43 @@ int main(void) {
     /* Fullscreen target edges must remain touchable at the physical x=0. */
     swipe(indev, 0, 240, 9, 240);
     assert(!back_calls);
+#if PXSYS_REFERENCE_UI_ENABLE_ANIMATIONS
+    const bool animations = pxsys_reference_lvgl_animations_enabled(ui);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, true) == PXSYS_STATUS_OK);
+    touch(indev, 0, 240, LV_INDEV_STATE_PRESSED);
+    touch(indev, 24, 240, LV_INDEV_STATE_PRESSED);
+    lv_obj_t* indicator = ui->navigation_back_indicator;
+    assert(indicator != NULL);
+    const int32_t dragged_width = lv_obj_get_style_width(indicator, LV_PART_MAIN);
+    touch(indev, 24, 240, LV_INDEV_STATE_RELEASED);
+    assert(ui->navigation_back_indicator == indicator && !back_calls);
+    advance(30);
+    const int32_t retracting_width = lv_obj_get_style_width(indicator, LV_PART_MAIN);
+    assert(retracting_width > 0 && retracting_width < dragged_width);
+    advance(150);
+    assert(ui->navigation_back_indicator == NULL && !back_calls && edge_clicks == 2);
+
+    touch(indev, 0, 240, LV_INDEV_STATE_PRESSED);
+    touch(indev, 24, 240, LV_INDEV_STATE_PRESSED);
+    touch(indev, 24, 240, LV_INDEV_STATE_RELEASED);
+    assert(ui->navigation_back_indicator != NULL);
+    touch(indev, 0, 240, LV_INDEV_STATE_PRESSED);
+    assert(ui->navigation_back_indicator == NULL);
+    touch(indev, 22, 240, LV_INDEV_STATE_PRESSED);
+    touch(indev, 22, 240, LV_INDEV_STATE_RELEASED);
+    assert(ui->navigation_back_indicator != NULL);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, false) == PXSYS_STATUS_OK);
+    assert(ui->navigation_back_indicator == NULL && !back_calls);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, true) == PXSYS_STATUS_OK);
+    touch(indev, 0, 240, LV_INDEV_STATE_PRESSED);
+    touch(indev, 24, 240, LV_INDEV_STATE_PRESSED);
+    touch(indev, 24, 240, LV_INDEV_STATE_RELEASED);
+    assert(ui->navigation_back_indicator != NULL);
+    rebuild(ui);
+    advance(170);
+    assert(ui->navigation_back_indicator == NULL && !back_calls);
+    assert(pxsys_reference_lvgl_set_animations_enabled(ui, animations) == PXSYS_STATUS_OK);
+#endif
     touch(indev, 0, 240, LV_INDEV_STATE_PRESSED);
     touch(indev, 18, 240, LV_INDEV_STATE_PRESSED);
     lv_area_t indicator_start, indicator_move;
@@ -722,6 +822,7 @@ int main(void) {
     ui->system_status.volume_supported = 1;
     build_notification_shade(ui, 256);
     check_native_shade_damage(ui, display);
+    check_shade_settle(ui, display);
     pxsys_system_status_snapshot_t volume = ui->system_status;
     volume.volume_percent = (uint8_t)(volume.volume_percent == 65 ? 66 : 65);
     system_status_changed(ui, &volume);
@@ -734,6 +835,10 @@ int main(void) {
     assert(strcmp(lv_label_get_text(ui->volume_osd_value), "50%") == 0);
     assert(lv_obj_get_style_shadow_width(ui->volume_osd, 0) == 0);
     advance(1900);
+    if (ui->animations_enabled && ui->content_active) {
+        assert(ui->volume_osd_visible && lv_obj_get_style_opa(ui->volume_osd, 0) < LV_OPA_COVER);
+        advance(60);
+    }
     assert(!ui->volume_osd_visible);
 
     assert(pxsys_reference_lvgl_set_locked(ui, true) == PXSYS_STATUS_OK);
@@ -753,9 +858,29 @@ int main(void) {
     lv_obj_update_layout(ui->lock_screen);
     lv_obj_get_coords(ui->lock_clock_card, &clock_card_after);
     assert(memcmp(&clock_card_before, &clock_card_after, sizeof(clock_card_before)) == 0);
-    swipe(indev, 240, 460, 240, 430);
-    assert(ui->locked);
-    swipe(indev, 240, 460, 240, 282);
+    touch(indev, 240, 460, LV_INDEV_STATE_PRESSED);
+    touch(indev, 240, 430, LV_INDEV_STATE_PRESSED);
+    assert(ui->locked && ui->lock_gesture_progress > 0 && ui->lock_gesture_progress < 256);
+    assert(lv_bar_get_value(ui->lock_gesture_indicator) == ui->lock_gesture_progress *
+           lv_bar_get_max_value(ui->lock_gesture_indicator) / 256);
+    assert(lv_obj_get_style_translate_y(ui->lock_clock_card, 0) < 0);
+    touch(indev, 240, 430, LV_INDEV_STATE_RELEASED);
+    const int32_t returning = ui->lock_gesture_progress;
+    assert(ui->locked && returning > 0 && pxa_lvgl_motion_is_running(&ui->lock_return_motion));
+    touch(indev, 240, 460, LV_INDEV_STATE_PRESSED);
+    assert(ui->lock_gesture_progress == returning && !pxa_lvgl_motion_is_running(&ui->lock_return_motion));
+    touch(indev, 240, 450, LV_INDEV_STATE_PRESSED);
+    touch(indev, 240, 450, LV_INDEV_STATE_RELEASED);
+    advance(180);
+    assert(ui->locked && ui->lock_gesture_progress == 0);
+    assert(lv_obj_get_style_translate_y(ui->lock_clock_card, 0) == 0);
+    assert(lv_obj_get_style_translate_y(ui->lock_hint, 0) == 0);
+    assert(lv_bar_get_value(ui->lock_gesture_indicator) == 0);
+    touch(indev, 240, 460, LV_INDEV_STATE_PRESSED);
+    touch(indev, 240, 282, LV_INDEV_STATE_PRESSED);
+    assert(ui->locked && lv_obj_has_state(ui->lock_hint, LV_STATE_CHECKED));
+    assert(strstr(lv_label_get_text(ui->lock_hint), "Release to unlock") != NULL);
+    touch(indev, 240, 282, LV_INDEV_STATE_RELEASED);
     assert(!ui->locked && ui->lock_screen == NULL);
 
     const unsigned interruptions_before = launch_interruptions;

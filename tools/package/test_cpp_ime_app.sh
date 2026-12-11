@@ -12,7 +12,7 @@ openssl pkey -in "$3" -pubout -outform DER -out "$work_dir/publisher.der"
 PXA_APP_SOURCE_ROOT="$pxa_system_dir/sdk/guest-cpp/examples" \
 PXA_SIGNING_KEY="$3" PXA_PACKAGE_OUTPUT_ROOT="$work_dir" \
   bash "$script_dir/package_app.sh" system-input simulator "$work_dir/pxa-system-input"
-mkdir -p "$work_dir/state" "$work_dir/captures"
+mkdir -p "$work_dir/state" "$work_dir/captures" "$work_dir/store"
 mode=()
 failures=(corrupt-dictionary corrupt-signature missing-dictionary extra-file symlink-dictionary hardlink-dictionary)
 test_file=assets/dict_pinyin.dat
@@ -27,7 +27,27 @@ print(sorted((root/'artifacts').glob('provider.*'))[0].relative_to(root))
 PYTHON
 )"
 fi
-"$1" "$work_dir/pxa-system-input" "$work_dir/publisher.der" "$2" "$work_dir/state" "$work_dir/captures" "${mode[@]}"
+app_id="$(PYTHONPATH="$script_dir" python3 - "$2/manifest.pxm" <<'PYTHON'
+from pathlib import Path
+from sys import argv
+from build_pxa_container import records
+print(next(value.decode('ascii') for tag, value in records(Path(argv[1]).read_bytes()[12:]) if tag == 2))
+PYTHON
+)"
+installer=("$(dirname "$1")/pxsys_package_installer" --storage-root "$work_dir/store"
+           --expected-id "$app_id" --publisher-key "$work_dir/publisher.der")
+receipt="$("${installer[@]}" --source "$2")"
+installed="${receipt#*;root=}"
+installed="${installed%;disposition=*}"
+test -f "$installed/manifest.pxm"
+# Only touch the installation made inside this fixture. Missing install-time
+# inputs must not slow down or prevent use of a working installed provider.
+mv "$installed/signature.pxs" "$work_dir/installed-signature.pxs"
+unused=("$installed"/artifacts/main.*)
+if [[ -f "${unused[0]}" ]]; then mv "${unused[0]}" "$work_dir/unused-ui-artifact"; fi
+"$1" "$work_dir/pxa-system-input" "$work_dir/publisher.der" "$installed" "$work_dir/state" "$work_dir/captures" "${mode[@]}"
+if [[ -f "$work_dir/unused-ui-artifact" ]]; then mv "$work_dir/unused-ui-artifact" "${unused[0]}"; fi
+mv "$work_dir/installed-signature.pxs" "$installed/signature.pxs"
 for failure in "${failures[@]}"; do
   cp -R "$2" "$work_dir/$failure"
   if [[ "$failure" == corrupt-dictionary || "$failure" == corrupt-artifact ]]; then
@@ -62,6 +82,12 @@ PY
   else
     rm "$work_dir/$failure/$test_file"
   fi
-  "$1" "$work_dir/pxa-system-input" "$work_dir/publisher.der" \
-    "$work_dir/$failure" "$work_dir/state" "$work_dir/captures" --expect-load-failure "${mode[@]}"
+  if "${installer[@]}" --source "$work_dir/$failure"; then
+    echo "Installer accepted $failure" >&2
+    exit 1
+  fi
 done
+# A required file that cannot be loaded still takes the native fallback path.
+rm "$installed/$test_file"
+"$1" "$work_dir/pxa-system-input" "$work_dir/publisher.der" \
+  "$installed" "$work_dir/state" "$work_dir/captures" --expect-load-failure "${mode[@]}"

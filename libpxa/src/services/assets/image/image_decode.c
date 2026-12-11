@@ -143,6 +143,18 @@ pxa_status_t pxa_image_target_blit(pxa_image_target_t *t, const pxa_image_tile_t
     if (h > t->source_height - tile->y)
         h = t->source_height - tile->y;
     uint32_t dw = t->info.width, dh = t->info.height, sw = t->source_width, sh = t->source_height;
+    if (tile->format == PXA_IMAGE_RGB565 && t->info.encoding == PXA_ASSET_ENCODING_RGB565 &&
+        dw == sw && dh == sh && tile->width == tile->pixel_width && tile->height == tile->pixel_height) {
+        const size_t row_bytes = (size_t)w * 2;
+        uint8_t *dest = t->output + ((size_t)tile->y * dw + tile->x) * 2;
+        if (w == dw && tile->stride == row_bytes) {
+            memcpy(dest, tile->pixels, row_bytes * h);
+        } else {
+            for (uint32_t y = 0; y < h; ++y)
+                memcpy(dest + (size_t)y * dw * 2, tile->pixels + (size_t)y * tile->stride, row_bytes);
+        }
+        return PXA_STATUS_OK;
+    }
     uint32_t left = (tile->x * dw + sw - 1) / sw, right = ((tile->x + w) * dw + sw - 1) / sw;
     uint32_t top = (tile->y * dh + sh - 1) / sh, bottom = ((tile->y + h) * dh + sh - 1) / sh;
     for (uint32_t y = top; y < bottom; ++y) {

@@ -998,9 +998,13 @@ static void test_allocation_failures(pxa_runtime_t *runtime,
     uint8_t cancel_payload[4];
     uint32_t attempt;
     int committed = 0;
+    size_t baseline = allocator->current;
     static const char text[] = "allocation-failure-atomicity";
-    create_node(&stream, 20000, 14999, PXA_UI_NODE_TEXT, 0);
-    set_property(&stream, 20000, PXA_UI_PROPERTY_TEXT,
+    /* Cover multiple change chunks and a change hash-table resize. */
+    for (uint32_t id = 20000; id < 20018; ++id)
+        create_node(&stream, id, 14999, PXA_UI_NODE_BOX, 0);
+    create_node(&stream, 20018, 20017, PXA_UI_NODE_TEXT, 0);
+    set_property(&stream, 20018, PXA_UI_PROPERTY_TEXT,
                  text, sizeof(text) - 1u);
     for (attempt = 1; attempt <= 64 && !committed; ++attempt) {
         uint32_t transaction = 100u + attempt;
@@ -1022,13 +1026,16 @@ static void test_allocation_failures(pxa_runtime_t *runtime,
             committed = 1;
         } else {
             assert(status == PXA_STATUS_RESOURCE_LIMIT);
+            assert(allocator->current == baseline);
             assert(pxa_ui_find_node(service, component, 1, 20000, &node) ==
+                   PXA_STATUS_NOT_FOUND);
+            assert(pxa_ui_find_node(service, component, 1, 20018, &node) ==
                    PXA_STATUS_NOT_FOUND);
         }
     }
     assert(committed && attempt > 2);
-    assert(pxa_ui_find_node(service, component, 1, 20000, &node) ==
-           PXA_STATUS_OK);
+    assert(pxa_ui_find_node(service, component, 1, 20018, &node) ==
+               PXA_STATUS_OK && node.parent == 20017);
     free(stream.data);
 }
 

@@ -833,7 +833,6 @@ static uint32_t draw_triangle(const raster_vertex_t *a,
     int32_t max_x = a->x;
     int32_t min_y = a->y;
     int32_t max_y = a->y;
-    int64_t area = edge(a, b, c->x, c->y);
     int64_t w0_row;
     int64_t w1_row;
     int64_t w2_row;
@@ -904,7 +903,9 @@ static uint32_t draw_triangle(const raster_vertex_t *a,
     if (max_y > target->height) max_y = target->height;
     if (min_y < row_begin) min_y = row_begin;
     if (max_y > row_end) max_y = row_end;
-    if (area == 0 || min_x >= max_x || min_y >= max_y) return 0;
+    if (min_x >= max_x || min_y >= max_y) return 0;
+    const int64_t area = edge(a, b, c->x, c->y);
+    if (area == 0) return 0;
     {
         const int64_t sign = area < 0 ? -1 : 1;
         const int32_t sample_x = (min_x << 4) + 8;
@@ -1757,7 +1758,6 @@ static uint32_t draw_painter_polygon(
     uint16_t color_index, const pxa_raster_texture_t *texture,
     const uint16_t *palette, const pxa_raster_target_t *target,
     uint16_t row_begin, uint16_t row_end, uint8_t coverage_mode) {
-    int64_t area = 0;
     uint8_t top = 0;
     int32_t min_y = vertices[0].y;
     int32_t max_y = vertices[0].y;
@@ -1772,12 +1772,32 @@ static uint32_t draw_painter_polygon(
     int32_t reciprocal[4] = {0};  /* Painter inputs are triangles or quads. */
     uint32_t covered = 0;
     uint8_t i;
-    uint8_t has_depth = 1;
+    uint8_t has_depth = vertices[0].depth != 0;
     uint8_t perspective;
     const int flat = (flags & PXA_RASTER_QUAD_SOLID_COLOR) != 0;
     const int transparent =
         (flags & PXA_RASTER_QUAD_TRANSPARENT_INDEX0) != 0;
     const int blend_75 = (flags & PXA_RASTER_QUAD_BLEND_75) != 0;
+    for (i = 1; i < count; ++i) {
+        const raster_vertex_t *vertex = &vertices[i];
+        if (vertex->y < min_y) {
+            min_y = vertex->y;
+            top = i;
+        }
+        if (vertex->y > max_y) max_y = vertex->y;
+        if (vertex->light < min_light) min_light = vertex->light;
+        if (vertex->light > max_light) max_light = vertex->light;
+        if (vertex->depth == 0) has_depth = 0;
+    }
+    row = painter_row_ceil(min_y);
+    if (row < row_begin) row = row_begin;
+    end = painter_row_ceil(max_y);
+    if (end > row_end) end = row_end;
+    if (row >= end) return 0;
+    const int64_t area = polygon_area2(vertices, count);
+    if (area == 0 || (!flat && (texture == NULL || texture->pixels == NULL)))
+        return 0;
+
     const size_t coverage_stride = ((size_t)target->width + 7u) >> 3;
     uint8_t *const opaque_coverage =
         (coverage_mode == 1 || coverage_mode == 2)
@@ -1797,25 +1817,6 @@ static uint32_t draw_painter_polygon(
         texture_power_of_two ? texture->width - 1u : 0u;
     const uint32_t texture_mask_v =
         texture_power_of_two ? texture->height - 1u : 0u;
-    for (i = 0; i < count; ++i) {
-        const raster_vertex_t *a = &vertices[i];
-        const raster_vertex_t *b = &vertices[i + 1u == count ? 0u : i + 1u];
-        area += (int64_t)a->x * b->y - (int64_t)b->x * a->y;
-        if (a->y < min_y) {
-            min_y = a->y;
-            top = i;
-        }
-        if (a->y > max_y) max_y = a->y;
-        if (a->light < min_light) min_light = a->light;
-        if (a->light > max_light) max_light = a->light;
-        if (a->depth == 0) has_depth = 0;
-    }
-    row = painter_row_ceil(min_y);
-    if (row < row_begin) row = row_begin;
-    end = painter_row_ceil(max_y);
-    if (end > row_end) end = row_end;
-    if (row >= end || area == 0 || (!flat && (texture == NULL || texture->pixels == NULL)))
-        return 0;
     /* A Guest that wants the screen-linear mapping says so with AFFINE_UV;
      * one that predates the perspective painter path sends no depth at all. */
     perspective = (uint8_t)(has_depth && !flat &&

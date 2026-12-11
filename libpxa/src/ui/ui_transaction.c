@@ -3,6 +3,13 @@
 #include <limits.h>
 #include <string.h>
 
+#define PXA_UI_CHANGE_CHUNK_COUNT 8u
+
+struct pxa_ui_change_chunk {
+    pxa_ui_change_chunk_t *next;
+    pxa_ui_change_t changes[];
+};
+
 typedef struct {
     uint32_t id;
     uint32_t parent;
@@ -92,6 +99,30 @@ static int virtual_find(const pxa_ui_entry_t *entry,
     return 1;
 }
 
+static pxa_ui_change_t *allocate_change(pxa_ui_service_t *service,
+                                       pxa_ui_transaction_t *transaction) {
+    pxa_ui_change_chunk_t *chunk = transaction->change_chunks;
+    if (transaction->change_slots_left == 0) {
+        /* Grow from one slot for a small patch to bounded chunks for a
+         * larger transaction. Fall back to one slot under memory pressure. */
+        size_t count = transaction->change_count < PXA_UI_CHANGE_CHUNK_COUNT
+                           ? transaction->change_count + 1u
+                           : PXA_UI_CHANGE_CHUNK_COUNT;
+        chunk = (pxa_ui_change_chunk_t *)pxa_ui_alloc(
+            service, sizeof(*chunk) + count * sizeof(chunk->changes[0]));
+        if (chunk == NULL && count > 1u) {
+            count = 1u;
+            chunk = (pxa_ui_change_chunk_t *)pxa_ui_alloc(
+                service, sizeof(*chunk) + sizeof(chunk->changes[0]));
+        }
+        if (chunk == NULL) return NULL;
+        chunk->next = transaction->change_chunks;
+        transaction->change_chunks = chunk;
+        transaction->change_slots_left = count;
+    }
+    return &chunk->changes[--transaction->change_slots_left];
+}
+
 static pxa_ui_change_t *get_change(pxa_ui_service_t *service,
                                       pxa_ui_entry_t *entry,
                                       uint32_t node, int create) {
@@ -113,11 +144,10 @@ static pxa_ui_change_t *get_change(pxa_ui_service_t *service,
                                transaction->change_bucket_count * 2u);
         if (status != PXA_STATUS_OK) return NULL;
     }
-    change = (pxa_ui_change_t *)pxa_ui_alloc(service, sizeof(*change));
+    change = allocate_change(service, transaction);
     if (change == NULL) return NULL;
     memset(change, 0, sizeof(*change));
     change->node = node;
-    change->surface = transaction->surface;
     active = pxa_ui_registry_find_const(entry, transaction->surface, node);
     if (active != NULL) {
         change->parent = active->parent;
@@ -140,12 +170,13 @@ static pxa_ui_change_t *get_change(pxa_ui_service_t *service,
 
 void pxa_ui_transaction_reset(pxa_ui_service_t *service,
                                  pxa_ui_transaction_t *transaction) {
-    pxa_ui_change_t *change;
-    pxa_ui_change_t *next;
+    pxa_ui_change_chunk_t *chunk;
     if (service == NULL || transaction == NULL) return;
-    for (change = transaction->changes; change != NULL; change = next) {
-        next = change->next;
-        pxa_ui_free(service, change);
+    chunk = transaction->change_chunks;
+    while (chunk != NULL) {
+        pxa_ui_change_chunk_t *next = chunk->next;
+        pxa_ui_free(service, chunk);
+        chunk = next;
     }
     pxa_ui_free(service, transaction->change_buckets);
     pxa_ui_free(service, transaction->bytes);

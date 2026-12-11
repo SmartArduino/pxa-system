@@ -26,6 +26,7 @@ static pxa_status_t test_engine_init(void *memory,size_t bytes,
     return pxa_wamr_engine_init(memory,bytes,&bounded,engine,ops);
 }
 static unsigned foreground_deliveries;
+static uint32_t after_english_grace(void) { return SDL_GetTicks()+31000; }
 static pxa_component_t observed_foreground;
 static pxa_status_t observed_delivery(pxa_wamr_engine_t *engine,pxa_runtime_t *runtime,
     pxa_component_t component,pxa_wamr_event_result_t *result) {
@@ -43,7 +44,7 @@ static void settle_ime(product_host_t *host) {
                 !snapshot.queued_events) return;
         }
     }
-    assert(!"IME verification did not finish within its bounded fixture");
+    assert(!"IME did not finish loading");
 }
 static bool expire_provider;
 static pxa_status_t deadline_present(void *context,const pxa_ime_frame_t *frame) {
@@ -392,12 +393,10 @@ static void pump_test(void *context) {
             assert(pxa_posix_ime_provider_start(probe,++host->next_instance_id,&component)==PXA_STATUS_BAD_STATE);
             assert(component==PXA_COMPONENT_INVALID);
             assert(pxa_posix_ime_provider_open_step(probe,0)==PXA_STATUS_INVALID_ARGUMENT);
-            // Authentication, inventory and the first one-byte hash step are
-            // individually cancellable, and none may create a Guest.
-            assert(pxa_posix_ime_provider_open_step(probe,1)==PXA_STATUS_WOULD_BLOCK);
-            assert(pxa_posix_ime_provider_open_step(probe,1)==PXA_STATUS_WOULD_BLOCK);
-            assert(pxa_posix_ime_provider_open_step(probe,1)==PXA_STATUS_WOULD_BLOCK);
-            assert(pxa_posix_ime_provider_start(probe,++host->next_instance_id,&component)==PXA_STATUS_BAD_STATE);
+            // Preparation is independent of package size, even for callers
+            // using the older byte-budget API. Guest entry is still explicit.
+            assert(pxa_posix_ime_provider_open_step(probe,1)==PXA_STATUS_OK);
+            assert(!pxa_posix_ime_provider_loading(probe));
             assert(component==PXA_COMPONENT_INVALID);
             pxa_posix_ime_provider_close(probe);
         }
@@ -416,20 +415,20 @@ static void pump_test(void *context) {
             dispatch_component_events(host);
             assert(pxa_posix_ime_provider_loading(host->ime_provider));
             assert(host->ime_component==PXA_COMPONENT_INVALID && !host->ime_session);
-            pxa_wamr_memory_snapshot_t verifying;
-            assert(pxa_wamr_engine_memory_snapshot(host->engine,&verifying)==PXA_STATUS_OK);
-            assert(verifying.linear_current_bytes==test->idle.linear_current_bytes);
-            // The foreground can receive events while signed inventory hashing is unfinished.
+            pxa_wamr_memory_snapshot_t prepared;
+            assert(pxa_wamr_engine_memory_snapshot(host->engine,&prepared)==PXA_STATUS_OK);
+            assert(prepared.linear_current_bytes==test->idle.linear_current_bytes);
+            // The foreground can receive events and cancel activation after
+            // the installed manifest has selected a provider.
             observed_foreground=host->active_component;
             unsigned delivered=foreground_deliveries; uint8_t tick[8]={0};
             pxa_status_t event_status=pxa_event_post_message(host->runtime,host->active_component,
                 PRODUCT_CLOCK_SERVICE,PRODUCT_CLOCK_TICK,0,(pxa_bytes_t){tick,sizeof(tick)},0,UINT64_C(0x000400008001));
             if (event_status!=PXA_STATUS_OK) fprintf(stderr,"foreground event status=%d\n",event_status);
             assert(event_status==PXA_STATUS_OK);
-            dispatch_component_events(host);
-            assert(foreground_deliveries>delivered && pxa_posix_ime_provider_loading(host->ime_provider));
             // Switching to English cancels, releases provisional metadata and never starts Guest.
             key(test,"中/英");
+            assert(foreground_deliveries>delivered);
             assert(!host->ime_provider && !host->ime_session && host->ime_keyboard);
             key(test,"a"); assert(!strcmp(lv_textarea_get_text(target),"a"));
             key(test,LV_SYMBOL_BACKSPACE);
@@ -592,7 +591,7 @@ static void pump_test(void *context) {
         for (unsigned p=0;p<32 && !find_matrix(lv_layer_top(),"ni");++p)
             swipe_candidates(test,find_matrix(lv_layer_top(),LV_SYMBOL_SETTINGS),true,false);
         key(test,"ni"); key(test,"中/英");
-        assert(!strcmp(lv_textarea_get_text(target),"你你") && !host->ime_provider);
+        assert(!strcmp(lv_textarea_get_text(target),"你你") && host->ime_provider && !host->ime_session);
         lv_textarea_set_text(target,"你"); settle_ime(host);
         key(test,"h"); key(test,"i");
         assert(!strcmp(lv_textarea_get_text(target),"你hi"));
@@ -603,16 +602,34 @@ static void pump_test(void *context) {
         assert(test->closed.linear_current_bytes==test->idle.linear_current_bytes);
         test->stage=1;
     } else if (test->stage==1) {
-        // A loaded dictionary must be freed before a wider English map is
-        // allocated. An old owner's acknowledgement cannot unlock new UI.
+        // End the session before switching maps. Reuse the same instance
+        // on return to Chinese, with a fresh session and no English events.
         lv_obj_send_event(target,LV_EVENT_CLICKED,NULL); lv_refr_now(NULL); settle_ime(host);
-        key(test,"九键"); queued_key("中/英");
+        key(test,"九键");
+        uint64_t instance=host->next_instance_id,session=host->ime_session;
+        pxa_lvgl_ime_timing_t cold; pxa_lvgl_ime_timing(host->ime_keyboard,&cold);
+        queued_key("中/英");
         lv_obj_t *old_keys=find_matrix(lv_layer_top(),"2 ABC");
         assert(host->ime_provider && old_keys && lv_obj_has_state(old_keys,LV_STATE_DISABLED));
         pxa_lvgl_ime_provider_released(host->ime_keyboard,host->ime_generation-1);
         assert(find_matrix(lv_layer_top(),"2 ABC"));
-        settle_ime(host); assert(!host->ime_provider && find_matrix(lv_layer_top(),"q"));
+        settle_ime(host); assert(host->ime_provider && !host->ime_session && find_matrix(lv_layer_top(),"q"));
+        key(test,"x"); assert(!host->ime_session);
+        uint64_t resume_at=now_us(NULL);
+        key(test,"中/英");
+        pxa_lvgl_ime_timing_t resumed; pxa_lvgl_ime_timing(host->ime_keyboard,&resumed);
+        assert(host->next_instance_id==instance && host->ime_session && host->ime_session!=session);
+        assert(resumed.ready && cold.ready_ms==resumed.ready_ms && find_matrix(lv_layer_top(),"2 ABC"));
+        fprintf(stderr,"IME reuse profile=%u switch_to_ready_us=%llu\n",test->repeat,
+            (unsigned long long)(now_us(NULL)-resume_at));
+        key(test,"全键"); key(test,"n"); key(test,"i"); key(test,"你");
+        assert(strstr(lv_textarea_get_text(target),"x你"));
+        key(test,"中/英");
+        lv_textarea_set_password_mode(target,true);
+        assert(pxa_lvgl_ime_focus(host->ime_keyboard,target)==PXA_STATUS_OK);
+        settle_ime(host); assert(!host->ime_provider && !host->ime_session);
         pxa_lvgl_ime_close(host->ime_keyboard); settle_ime(host);
+        lv_textarea_set_password_mode(target,false);
         lv_obj_send_event(target,LV_EVENT_CLICKED,NULL); lv_refr_now(NULL); settle_ime(host);
         queued_key("中/英"); queued_key(LV_SYMBOL_DOWN); settle_ime(host);
         assert(!host->ime_provider && !host->ime_keyboard);
@@ -622,7 +639,7 @@ static void pump_test(void *context) {
             pxa_lvgl_ime_close(host->ime_keyboard); settle_ime(host);
             assert(!host->ime_provider);
         }
-        // Closing or destroying the target midway through verification cancels it.
+        // Closing or destroying the target before Guest startup cancels it.
         lv_obj_send_event(target,LV_EVENT_CLICKED,NULL); lv_refr_now(NULL); dispatch_component_events(host);
         assert(pxa_posix_ime_provider_loading(host->ime_provider));
         pxa_lvgl_ime_close(host->ime_keyboard); dispatch_component_events(host);
@@ -848,6 +865,14 @@ static void pump_test(void *context) {
         assert(pxa_posix_ime_preferences_write(preferences_path,(pxa_ime_preferences_t){PXA_IME_LAYOUT_NINE,PXA_IME_CHINESE})==PXA_STATUS_OK);
         ime_editor_focus(host,target,true); lv_refr_now(NULL); settle_ime(host);
         assert(host->ime_provider && find_matrix(lv_layer_top(),"2 ABC"));
+        key(test,"中/英"); assert(host->ime_provider && !host->ime_session);
+        lv_tick_get_cb_t original_ticks=lv_tick_get_cb();
+        lv_tick_set_cb(after_english_grace);
+        lv_timer_handler(); settle_ime(host);
+        assert(!host->ime_provider && find_matrix(lv_layer_top(),"q"));
+        instance=host->next_instance_id;
+        key(test,"中/英"); assert(host->ime_session && host->next_instance_id>instance);
+        lv_tick_set_cb(original_ticks);
         pxa_lvgl_ime_close(host->ime_keyboard); settle_ime(host);
         assert(unlink(preferences_path)==0);
         // Include all reopen, password and environment-update paths in this

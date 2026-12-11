@@ -164,6 +164,33 @@ typedef struct {
     uint8_t bssid_from_scan; /* Unique SSID/channel match when association address is unavailable. */
 } pxsys_reference_wifi_details_t;
 
+typedef enum {
+    PXSYS_WIFI_FAILURE_NONE,
+    PXSYS_WIFI_FAILURE_AUTH,
+    PXSYS_WIFI_FAILURE_HANDSHAKE,
+    PXSYS_WIFI_FAILURE_NOT_FOUND,
+    PXSYS_WIFI_FAILURE_WEAK_SIGNAL,
+    PXSYS_WIFI_FAILURE_SECURITY,
+    PXSYS_WIFI_FAILURE_AP_FULL,
+    PXSYS_WIFI_FAILURE_ASSOCIATION,
+    PXSYS_WIFI_FAILURE_TIMEOUT,
+    PXSYS_WIFI_FAILURE_DHCP,
+    PXSYS_WIFI_FAILURE_SWITCH,
+    PXSYS_WIFI_FAILURE_CREDENTIALS,
+    PXSYS_WIFI_FAILURE_CONFIGURE,
+    PXSYS_WIFI_FAILURE_START,
+    PXSYS_WIFI_FAILURE_OTHER,
+} pxsys_reference_wifi_failure_reason_t;
+
+typedef struct {
+    char ssid[PXSYS_REFERENCE_WIFI_SSID_MAX];
+    pxsys_reference_wifi_failure_reason_t reason;
+    int32_t driver_code;
+} pxsys_reference_wifi_failure_t;
+
+typedef bool (*pxsys_reference_wifi_join_status_fn)(
+    void* context, char* target, size_t capacity, pxsys_reference_wifi_failure_t* failure);
+
 typedef bool (*pxsys_reference_wifi_details_fn)(
     void* context, const char* ssid, pxsys_reference_wifi_details_t* out);
 
@@ -212,6 +239,7 @@ typedef struct {
     uint8_t resources_movable;
     uint8_t legacy_storage;
     uint8_t archived;
+    uint64_t package_bytes; /* Signed file sizes and manifest, zero if unavailable. */
 } pxsys_reference_managed_app_t;
 
 typedef enum {
@@ -500,12 +528,28 @@ typedef struct {
     bool (*wifi_connect_saved)(void* context, const char* ssid);
     /* Borrowed optional native Settings provider; must outlive the UI. */
     const pxsys_bt_provider_t* bluetooth;
+    /* Optional system-owned screenshot provider. PENDING accepts a job.
+     * The result callback reports PENDING until the file is saved or failed. */
+    void* screenshot_context;
+    pxsys_status_t (*screenshot_start)(void* context, uint16_t width, uint16_t height);
+    pxsys_status_t (*screenshot_result)(void* context);
+    /* Selected identity starts private-storage accounting, NULL advances it.
+     * A NULL size and done cancel the scan and release open directories. */
+    pxsys_reference_lvgl_file_size_fn app_data_size;
+    /* Optional on-demand directory timestamp for the properties page. */
+    uint64_t (*file_modified)(void* context, const char* path);
     /* Opening may reuse a fresh survey. wifi_scan_start explicitly refreshes. */
     pxsys_reference_lvgl_wifi_scan_start_fn wifi_scan_on_open;
     /* NULL SSID requests the associated BSSID, otherwise the scanned AP. */
     pxsys_reference_wifi_details_fn wifi_details;
     /* Empty SSID when idle. False means the snapshot is temporarily unavailable. */
     bool (*wifi_join_target)(void*, char* ssid, size_t capacity);
+    /* Atomic snapshot. Supersedes wifi_join_target when present. A failed
+     * manual join can still be reported after fallback to another network. */
+    pxsys_reference_wifi_join_status_fn wifi_join_status;
+    /* Maximum bytes for display-sized thumbnails retained while Home is hidden.
+     * Zero releases all icons when leaving Home. Requires LV_USE_SNAPSHOT. */
+    size_t launcher_thumbnail_bytes;
 } pxsys_reference_lvgl_config_t;
 
 typedef struct pxsys_reference_lvgl pxsys_reference_lvgl_t;
@@ -535,6 +579,8 @@ int32_t pxsys_reference_lvgl_covered_top(const pxsys_reference_lvgl_t* ui);
  * Call from the LVGL task (or under its lock). */
 pxsys_status_t pxsys_reference_lvgl_back(pxsys_reference_lvgl_t* ui);
 pxsys_status_t pxsys_reference_lvgl_show_recents(pxsys_reference_lvgl_t* ui);
+/* Call on the LVGL owner. Dismisses the control center before capture. */
+pxsys_status_t pxsys_reference_lvgl_take_screenshot(pxsys_reference_lvgl_t* ui);
 /* Called on the LVGL owner when an external runtime has foregrounded a task. */
 /* Called with the UI locked after the Host resolved a readable public file.
  * Success presents a chooser. Launch is deferred until the user selects a handler. */
@@ -551,6 +597,8 @@ void pxsys_reference_lvgl_task_destroyed(pxsys_reference_lvgl_t* ui,
  * normal application and shell layers are available. Never retain across UI
  * mutations; modal scopes include the lock screen and built-in keyboard. */
 lv_obj_t* pxsys_reference_lvgl_key_navigation_scope(pxsys_reference_lvgl_t* ui);
+/* Borrowed icon grid for directional focus on the unlocked desktop. */
+lv_obj_t* pxsys_reference_lvgl_launcher_focus_scope(pxsys_reference_lvgl_t* ui);
 /* Explicit keypad confirmation of a text editor opens its input method.
  * Merely moving hardware focus to an editor does not summon the keyboard. */
 pxsys_status_t pxsys_reference_lvgl_key_activate(pxsys_reference_lvgl_t* ui,

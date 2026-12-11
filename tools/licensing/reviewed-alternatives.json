@@ -142,5 +142,29 @@
     "sha256": "0f222df635a381636385326ae601ed29110c1736ae98d5607d17d229f0436ede",
     "selected": "Apache-2.0 WITH LLVM-exception",
     "evidence": "Generated from the pinned LLVM Mips target definitions using its pinned llvm-tblgen. Reviewed every copyleft-pattern match: all refer only to the OCTEON multiplier registers MPL0, MPL1 or MPL2 (including lowercase assembly names), not a license notice. LLVM target definitions and generator retain their Apache-2.0 WITH LLVM-exception notices. This review applies only to this exact generated content."
+  },
+  {
+    "source": "ESP-IDF/components/wpa_supplicant/port/include/os.h",
+    "sha256": "7d426b62133c354f9be6f924cfd43a9b3f112a958f4afd60f7fffa4f4c75501b",
+    "selected": "BSD-3-Clause",
+    "evidence": "IDF ec0340e8777. The file header offers the BSD alternative and the component README specifies its three redistribution conditions."
+  },
+  {
+    "source": "ESP-IDF/components/wpa_supplicant/port/os_xtensa.c",
+    "sha256": "06505fab9c532ffe1e5689bd8e5693fded805b721d3ff9f69034d5e391e5b792",
+    "selected": "BSD-3-Clause",
+    "evidence": "IDF ec0340e8777. The file header offers the BSD alternative and the component README specifies its three redistribution conditions."
+  },
+  {
+    "source": "ESP-IDF/components/wpa_supplicant/src/rsn_supp/wpa.c",
+    "sha256": "8d4563e69115c2659c41a08d85806274ad61588d437785ef1bcb20b6dbccc53b",
+    "selected": "BSD-3-Clause",
+    "evidence": "IDF ec0340e8777. The file header offers the BSD alternative and the component README specifies its three redistribution conditions."
+  },
+  {
+    "source": "ESP-IDF/components/wpa_supplicant/src/rsn_supp/wpa_ie.c",
+    "sha256": "8e236f1623937aaee23ccaf21ed9b89c029f89b8cf32a7651f42a272aa24aa46",
+    "selected": "BSD-3-Clause",
+    "evidence": "IDF ec0340e8777. The file header offers the BSD alternative and the component README specifies its three redistribution conditions."
   }
 ]

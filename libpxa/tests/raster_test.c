@@ -237,6 +237,32 @@ static void test_painter_triangle(void) {
     pxa_raster_execute_draw_list(bytes, &list, &target, &resources, NULL);
     assert(pixels[0] == UINT16_C(0x1234));
     assert(pixels[7 * 8 + 7] == 0);
+
+    /* The horizontal edge sits exactly on row 3's pixel centers. */
+    uint8_t *vertices = record + PXA_RASTER_TRIANGLE_BATCH_HEADER_BYTES;
+    put_vertex_depth(vertices, 0, 56, 0, 0, 0, 0);
+    put_vertex_depth(vertices + PXA_RASTER_VERTEX_BYTES, 128, 56, 0, 0, 0, 0);
+    assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target,
+                                         &resources, &list) == PXA_STATUS_OK);
+    memset(pixels, 0, sizeof(pixels));
+    pxa_raster_execute_draw_list(bytes, &list, &target, &resources, NULL);
+    assert(pixels[2 * 8] == 0 && pixels[3 * 8] == UINT16_C(0x1234));
+    uint16_t expected[8 * 8];
+    memcpy(expected, pixels, sizeof(expected));
+
+    /* The reverse winding must also agree when the viewport is split. */
+    put_vertex_depth(vertices, 128, 56, 0, 0, 0, 0);
+    put_vertex_depth(vertices + PXA_RASTER_VERTEX_BYTES, 0, 56, 0, 0, 0, 0);
+    assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target,
+                                         &resources, &list) == PXA_STATUS_OK);
+    memset(pixels, 0, sizeof(pixels));
+    pxa_raster_execute_draw_list_rows(bytes, &list, &target, &resources, 0, 3,
+                                      NULL);
+    pxa_raster_execute_draw_list_rows(bytes, &list, &target, &resources, 3, 4,
+                                      NULL);
+    pxa_raster_execute_draw_list_rows(bytes, &list, &target, &resources, 4, 8,
+                                      NULL);
+    assert(memcmp(pixels, expected, sizeof(pixels)) == 0);
 }
 
 static void test_quads_clipping_uv_and_telemetry(void) {

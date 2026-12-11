@@ -1,0 +1,158 @@
+--- a/core/iwasm/compilation/aot_emit_memory.c
++++ b/core/iwasm/compilation/aot_emit_memory.c
+@@ -902,6 +902,32 @@
+     return NULL;
+ }
+ 
++/* Preserve the origin of ordinary Wasm data accesses through optimization.
++ * Unknown metadata may be dropped by LLVM, which leaves the generic lowering. */
++static void
++set_guest_alignment(AOTCompContext *comp_ctx, LLVMValueRef inst, unsigned align)
++{
++    LLVMSetAlignment(inst, align);
++#ifdef WAMR_HAVE_XTENSA_ASM_PARSER
++    WASMModule *wasm = comp_ctx->comp_data->wasm_module;
++    if (align >= 4 || comp_ctx->is_jit_mode || comp_ctx->opt_level == 0
++        || !comp_ctx->target_cpu || strcmp(comp_ctx->target_cpu, "esp32s3")
++        || strcmp(comp_ctx->target_arch, "xtensa")
++        || wasm->import_memory_count || wasm->memory_count != 1
++        || (comp_ctx->comp_data->memories[0].flags
++            & (SHARED_MEMORY_FLAG | MEMORY64_FLAG))
++#if WASM_ENABLE_SHARED_HEAP != 0
++        || comp_ctx->enable_shared_heap || comp_ctx->enable_shared_chain
++#endif
++    )
++        return;
++    LLVMContextRef ctx = comp_ctx->context;
++    const char tag[] = "wamr.s3.linear";
++    LLVMSetMetadata(inst, LLVMGetMDKindIDInContext(ctx, tag, sizeof(tag) - 1),
++                    LLVMMetadataAsValue(ctx, LLVMMDNodeInContext2(ctx, NULL, 0)));
++#endif
++}
++
+ #define BUILD_PTR_CAST(ptr_type)                                           \
+     do {                                                                   \
+         if (!(maddr = LLVMBuildBitCast(comp_ctx->builder, maddr, ptr_type, \
+@@ -918,7 +944,7 @@
+             aot_set_last_error("llvm build load failed.");                \
+             goto fail;                                                    \
+         }                                                                 \
+-        LLVMSetAlignment(value, known_align);                             \
++        set_guest_alignment(comp_ctx, value, known_align);                \
+     } while (0)
+ 
+ #define BUILD_STORE()                                                   \
+@@ -928,7 +954,7 @@
+             aot_set_last_error("llvm build store failed.");             \
+             goto fail;                                                  \
+         }                                                               \
+-        LLVMSetAlignment(res, known_align);                             \
++        set_guest_alignment(comp_ctx, res, known_align);                \
+     } while (0)
+ 
+ #define BUILD_SIGN_EXT(dst_type)                                        \
+--- a/wamr-compiler/CMakeLists.txt
++++ b/wamr-compiler/CMakeLists.txt
+@@ -186,6 +186,10 @@
+   add_definitions(-DWAMR_HAVE_RISCV_ASM_PARSER=1)
+ endif ()
+ 
++if (LLVM_VERSION_MAJOR EQUAL 18 AND TARGET LLVMXtensaAsmParser)
++  add_definitions(-DWAMR_HAVE_XTENSA_ASM_PARSER=1)
++endif ()
++
+ message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
+ message(STATUS "Using LLVMConfig.cmake in: ${LLVM_DIR}")
+ 
+--- a/core/iwasm/compilation/aot_llvm.c
++++ b/core/iwasm/compilation/aot_llvm.c
+@@ -2623,6 +2623,9 @@
+ #ifdef WAMR_HAVE_RISCV_ASM_PARSER
+     LLVMInitializeRISCVAsmParser();
+ #endif
++#ifdef WAMR_HAVE_XTENSA_ASM_PARSER
++    LLVMInitializeXtensaAsmParser();
++#endif
+ #else
+     /* Init environment of native for JIT compiler */
+     LLVMInitializeNativeTarget();
+--- a/core/iwasm/compilation/aot_llvm_extra.cpp
++++ b/core/iwasm/compilation/aot_llvm_extra.cpp
+@@ -31,6 +31,7 @@
+ #include <llvm/IR/Module.h>
+ #include <llvm/IR/Instructions.h>
+ #include <llvm/IR/InlineAsm.h>
++#include <llvm/IR/IRBuilder.h>
+ #include <llvm/IR/PatternMatch.h>
+ #include <llvm/IR/IntrinsicInst.h>
+ #include <llvm/IR/PassManager.h>
+@@ -329,6 +330,58 @@
+ }
+ #endif
+ 
++#ifdef WAMR_HAVE_XTENSA_ASM_PARSER
++/* ESP32-S3 can read/write unaligned halfwords and words in byte-addressable
++ * data RAM. LLVM 18's Xtensa legalizer expands align-1 accesses into bytes.
++ * Lower only surviving private linear-memory accesses after optimization.
++ * The real LLVM alignment and Wasm bounds guards remain intact. */
++static void
++lower_s3_linear_accesses(Module &M)
++{
++    LLVMContext &C = M.getContext();
++    unsigned Tag = C.getMDKindID("wamr.s3.linear");
++    Type *Word = Type::getInt32Ty(C);
++    for (Function &F : M) {
++        for (BasicBlock &BB : F) {
++            for (Instruction &I : llvm::make_early_inc_range(BB)) {
++                if (!I.getMetadata(Tag))
++                    continue;
++                auto *L = dyn_cast<LoadInst>(&I);
++                auto *S = dyn_cast<StoreInst>(&I);
++                if ((!L || !L->isSimple()) && (!S || !S->isSimple()))
++                    continue;
++                Type *Ty = L ? L->getType() : S->getValueOperand()->getType();
++                bool Half = Ty->isIntegerTy(16);
++                if (!Half && Ty != Word && !Ty->isFloatTy())
++                    continue;
++                if ((L ? L->getAlign() : S->getAlign()) >= Align(Half ? 2 : 4))
++                    continue;
++                Value *Ptr = L ? L->getPointerOperand() : S->getPointerOperand();
++                Type *RegTy = Half ? Type::getInt16Ty(C) : Word;
++                IRBuilder<> Builder(&I);
++                Builder.SetCurrentDebugLocation(I.getDebugLoc());
++                if (L) {
++                    auto *FT = FunctionType::get(RegTy, { Ptr->getType() }, false);
++                    auto *Asm = InlineAsm::get(FT, Half ? "l16ui $0, $1, 0" : "l32i $0, $1, 0",
++                                               "=a,a,~{memory}", true);
++                    Value *V = Builder.CreateCall(Asm, { Ptr });
++                    I.replaceAllUsesWith(Builder.CreateBitCast(V, Ty));
++                }
++                else {
++                    auto *FT = FunctionType::get(Type::getVoidTy(C),
++                                                 { RegTy, Ptr->getType() }, false);
++                    auto *Asm = InlineAsm::get(FT, Half ? "s16i $0, $1, 0" : "s32i $0, $1, 0",
++                                               "a,a,~{memory}", true);
++                    Value *V = S->getValueOperand();
++                    Builder.CreateCall(Asm, { Builder.CreateBitCast(V, RegTy), Ptr });
++                }
++                I.eraseFromParent();
++            }
++        }
++    }
++}
++#endif
++
+ void
+ aot_apply_llvm_new_pass_manager(AOTCompContext *comp_ctx, LLVMModuleRef module)
+ {
+@@ -547,6 +600,10 @@
+     }
+ 
+     MPM.run(*M, MAM);
++#ifdef WAMR_HAVE_XTENSA_ASM_PARSER
++    if (TM->getTargetCPU() == "esp32s3" && !comp_ctx->is_jit_mode && comp_ctx->opt_level > 0)
++        lower_s3_linear_accesses(*M);
++#endif
+ #if LLVM_VERSION_MAJOR >= 18 && defined(WAMR_HAVE_RISCV_ASM_PARSER)
+     if (!comp_ctx->is_jit_mode && comp_ctx->opt_level > 0)
+         lower_rv32_arithmetic(*M, *TM);

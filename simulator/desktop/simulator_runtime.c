@@ -469,8 +469,8 @@ bool pxsys_desktop_runtime_poll(pxsys_desktop_runtime_t* runtime) {
                 PXSYS_STATUS_OK) {
                 bars.top = (uint16_t)(layout.status_bar.y + layout.status_bar.height);
                 if (fixture->navigation_gestures) {
-                    bars.left = (uint16_t)(layout.safe_area.x +
-                        pxsys_reference_layout_back_gesture_width());
+                    bars.left = (uint16_t)pxsys_reference_layout_back_gesture_inset(
+                        &layout, pxsys_reference_layout_back_gesture_width());
                     if (fixture->navigation_bar_enabled)
                         bars.bottom = (uint16_t)
                             pxsys_reference_layout_gesture_strip_height(

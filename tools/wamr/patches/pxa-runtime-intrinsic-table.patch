@@ -1,0 +1,20 @@
+--- a/core/iwasm/compilation/aot_llvm.c
++++ b/core/iwasm/compilation/aot_llvm.c
+@@ -114,7 +114,7 @@
+  * that is:
+  * - exec_env
+  * - aot_inst
+- * - native_symbol (if is_indirect_mode)
++ * - native_symbol (for indirect calls and runtime intrinsic helpers)
+  */
+ static bool
+ create_basic_func_context(const AOTCompContext *comp_ctx,
+@@ -141,7 +141,7 @@
+         goto fail;
+     }
+ 
+-    if (comp_ctx->is_indirect_mode
++    if ((comp_ctx->is_indirect_mode || comp_ctx->disable_llvm_intrinsics)
+         && !create_native_symbol(comp_ctx, func_ctx)) {
+         goto fail;
+     }

@@ -24,11 +24,75 @@ The standard UI is intentionally split:
 - Future Qt, Skia, WebCanvas, or vendor renderers reuse the first layer and the
   same theme and display services.
 
+The reference shell chooses its compact, regular, or expanded layout from the
+shorter safe dimension after accounting for its UI scale. The shell's sizing
+policy stays at 100% through 200 DPI and reaches 150% at 300 DPI. Layout
+rectangles remain in display pixels. Guest UI density and font scale are
+reported separately in the UI environment.
+
 Home and Settings register as ordinary native applications under canonical
 publisher-root plus app-id identities. They claim replaceable system roles and
 use the task manager's normal Intent path. Launcher entries enumerate the same
 application registry, so native and PXA applications do not receive separate
 namespaces or navigation APIs.
+
+## Native LVGL page headers and motion
+
+### PXA motion timeline
+
+`pxa/lvgl/pxa_lvgl_motion.h` drives up to four integer property tracks on a single
+LVGL animation using elapsed time. Apply the ordered values together in the
+frame callback, then publish damage or commit the updated surface.
+
+```c
+/* motion is a zero-initialized pxa_lvgl_motion_t owned by the UI. */
+const pxa_lvgl_motion_track_t tracks[] = {{0, 70}, {12, 0}, {220, 256}};
+const pxa_lvgl_motion_spec_t spec = {
+    .tracks = tracks, .count = 3, .duration_ms = 180,
+    .frame = apply_card_transform, .completed = card_transition_done,
+    .context = card,
+};
+pxa_lvgl_motion_start(&motion, card, &spec);
+```
+
+`pxa_lvgl_motion_start()` copies the tracks. `pxa_lvgl_motion_retarget()` starts
+the new easing from the last applied values. Cancel leaves those values in place.
+Finish applies the targets and delivers completion once. Zero duration applies
+the targets synchronously. Deleting the LVGL owner cancels the motion. Call
+`pxa_lvgl_motion_detach()` before releasing the state early and keep its storage
+valid through callbacks on the LVGL owner thread. App gesture recovery, the
+Recents preview and edge-back retraction use this timeline.
+
+Guest-rendered controls can include `pxa_tween.h` in C or `pxa/tween.h` in C++.
+Keep a zero-initialized `pxa_tween_t` for each integer property and call
+`pxa_tween_sample()` with a monotonic millisecond tick in your existing frame callback.
+To change direction, call `pxa_tween_retarget(&tween, target, now_ms, duration_ms, curve)`.
+The new segment starts at the current position. Choose `PXA_TWEEN_LINEAR` for constant
+speed or `PXA_TWEEN_EASE_OUT_CUBIC` for deceleration. A zero duration settles
+immediately. Sampling needs no allocations, timers or Host calls.
+Sample `pxa_tween_phase()` once per frame and use `pxa_tween_lerp()` for each synchronized property.
+`PXA_TWEEN_CRITICAL_DAMPED` shares the system drawer’s bounded settling curve.
+`pxa_tween_remaining_ms()` scales a duration to the remaining travel.
+Use `pxa_tween_set_target()` for repeated state updates to preserve the original arrival time.
+
+### Page header widgets
+
+`pxa/lvgl/pxa_lvgl_page_header.h` provides page headers, Back buttons, and action
+buttons. Pass theme colors, a title font, and display-scaled dimensions through
+`pxa_lvgl_page_header_style_t`. The title grows into the remaining space and
+ellipsizes on narrow displays. Actions accept a callback and a child icon.
+
+`pxa/lvgl/pxa_lvgl_label_motion.h` provides `pxa_lvgl_label_slide_in()`.
+Zero-initialize one `pxa_lvgl_label_motion_t` per label and keep the state alive
+until its label is deleted. Supply a signed initial offset in pixels, a duration
+in milliseconds, and optional LVGL easing. The slide moves the glyphs within the
+existing layout and invalidates the affected region. Call
+`pxa_lvgl_label_motion_stop()` to settle the title when motion is disabled.
+
+`pxa/lvgl/pxa_lvgl_motion_curves.h` provides a critically damped path for
+`lv_anim_set_path_cb()`. It samples elapsed time and settles inside the
+endpoints. The edge-back indicator uses it when a swipe falls short of the
+commit threshold.
 
 ## Replacement and trimming
 

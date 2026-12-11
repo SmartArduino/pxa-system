@@ -19,6 +19,7 @@ typedef struct pxa_ui_node pxa_ui_node_t;
 typedef struct pxa_ui_node_chunk pxa_ui_node_chunk_t;
 typedef struct pxa_ui_entry pxa_ui_entry_t;
 typedef struct pxa_ui_change pxa_ui_change_t;
+typedef struct pxa_ui_change_chunk pxa_ui_change_chunk_t;
 
 struct pxa_ui_node {
     uint32_t id;
@@ -62,6 +63,8 @@ typedef struct {
     uint8_t *bytes;
     size_t size;
     size_t capacity;
+    pxa_ui_change_chunk_t *change_chunks;
+    size_t change_slots_left;
     pxa_ui_change_t *changes;
     pxa_ui_change_t *changes_tail;
     pxa_ui_change_t **change_buckets;
@@ -129,14 +132,12 @@ struct pxa_ui_change {
     pxa_ui_change_t *next;
     pxa_ui_change_t *hash_next;
     uint32_t node;
-    uint32_t surface;
     uint32_t parent;
     uint64_t event_mask;
     void *backend_handle;
     pxa_ui_node_type_t type;
     pxa_ui_control_type_t subtype;
     uint8_t flags;
-    uint8_t reserved;
 };
 
 void *pxa_ui_alloc(pxa_ui_service_t *service, size_t size);

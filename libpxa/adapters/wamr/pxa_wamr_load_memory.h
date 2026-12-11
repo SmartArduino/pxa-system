@@ -11,6 +11,8 @@ int pxa_wamr_load_memory_begin(size_t bytes);
 void *pxa_wamr_load_memory_scratch(size_t bytes);
 int pxa_wamr_load_memory_release(void *pointer);
 void pxa_wamr_load_memory_ready(void);
+/* Most recent failed data mapping since ready(), on this owner thread. */
+size_t pxa_wamr_load_memory_failed_mapping(size_t *largest_block);
 void pxa_wamr_load_memory_end(void);
 /* Only temporary relocation tables use these optional loans. Permanent
  * module structures keep the normal WAMR allocator and lifetime. */

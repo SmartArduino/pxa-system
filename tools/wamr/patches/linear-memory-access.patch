@@ -112,7 +112,7 @@ index fb28a22f..0e82f6de 100644
 @@ -919,6 +998,7 @@ fail:
              goto fail;                                                    \
          }                                                                 \
-         LLVMSetAlignment(value, known_align);                             \
+         set_guest_alignment(comp_ctx, value, known_align);                \
 +        set_memory_alias(comp_ctx, value, true);                          \
      } while (0)
  
@@ -120,7 +120,7 @@ index fb28a22f..0e82f6de 100644
 @@ -929,6 +1009,7 @@ fail:
              goto fail;                                                  \
          }                                                               \
-         LLVMSetAlignment(res, known_align);                             \
+         set_guest_alignment(comp_ctx, res, known_align);                \
 +        set_memory_alias(comp_ctx, res, true);                          \
      } while (0)
  

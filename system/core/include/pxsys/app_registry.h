@@ -37,6 +37,7 @@ typedef struct {
     pxsys_string_t description_resource_key;
     pxsys_string_t icon_resource_key;
     uint32_t file_view_types;
+    uint64_t package_bytes; /* Signed file sizes and manifest, zero if unavailable. */
 } pxsys_app_descriptor_t;
 
 #define PXSYS_APP_DESCRIPTOR_V1_SIZE offsetof(pxsys_app_descriptor_t, description)
