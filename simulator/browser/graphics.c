@@ -206,11 +206,17 @@ static pxa_status_t raster_create(void *c,const pxa_game_render_desc_t *d,uint64
     pxa_surface_layer_t v={.width=d->width*scale/256,.height=d->height*scale/256,.visible=1};
     v.x=(display_width-v.width)/2;v.y=(display_height-v.height)/2;s=configure(c,*id,&v);
     if(s){close_layer(c,*id);return s;}
-    *caps=PXA_RASTER_CAP_KNOWN_MASK;return PXA_STATUS_OK;
+    *caps=PXA_RASTER_CONTEXT_CAP_KNOWN_MASK;return PXA_STATUS_OK;
 }
 static pxa_status_t upload(void *c,uint64_t id,const uint8_t *data,size_t size){
     (void)c;layer_t *l=find(id);if(!l)return PXA_STATUS_NOT_FOUND;
-    pxa_raster_asset_t *asset;pxa_status_t s=pxa_raster_asset_from_upload(data,size,allocate,release,NULL,&asset);
+    pxa_raster_upload_view_t view;
+    pxa_status_t s=pxa_raster_decode_upload(data,size,&view);
+    if(s)return s;
+    if(pxa_raster_bindings_try_patch_exclusive_locked(&l->bindings,&view))return PXA_STATUS_OK;
+    pxa_raster_asset_t *asset;
+    s=pxa_raster_asset_from_upload_with_base(data,size,pxa_raster_upload_base(&l->bindings,&view),
+        allocate,release,NULL,&asset);
     if(s)return s;pxa_raster_asset_release(pxa_raster_bindings_replace(&l->bindings,data[9],asset));
     pxa_raster_asset_release(asset);return PXA_STATUS_OK;
 }
@@ -224,8 +230,14 @@ static pxa_status_t submit(void *c,uint64_t id,const uint8_t *data,size_t size){
     pxa_raster_target_t target={.pixels=(uint16_t *)l->back,.depth_pixels=(uint16_t *)l->scratch,
         .stride_pixels=l->stride/2,.depth_stride_pixels=l->descriptor.header.w,
         .width=l->descriptor.header.w,.height=l->descriptor.header.h,.scratch_mode=l->scratch_mode};
-    pxa_raster_draw_list_view_t list;pxa_status_t s=pxa_raster_validate_draw_list(data,size,&target,&resources,&list);
-    if(s||list.frame_id<=l->frame_id){l->telemetry.rejected_lists++;return s?s:PXA_STATUS_BAD_STATE;}
+    pxa_raster_draw_list_view_t list;
+    pxa_raster_rejection_t rejection;
+    pxa_status_t s=pxa_raster_validate_draw_list_detailed(data,size,&target,&resources,&list,&rejection);
+    if(s||list.frame_id<=l->frame_id){
+        if(!s)rejection.reason=PXA_RASTER_REJECT_STALE;
+        l->telemetry.last_rejection=rejection;
+        l->telemetry.rejected_lists++;return s?s:PXA_STATUS_BAD_STATE;
+    }
     double begin=emscripten_get_now();pxa_raster_execute_draw_list(data,&list,&target,&resources,&l->telemetry);
     l->telemetry.last_host_raster_us=(uint32_t)((emscripten_get_now()-begin)*1000);
     l->telemetry.host_raster_us+=l->telemetry.last_host_raster_us;l->telemetry.submitted_frames++;l->telemetry.rendered_frames++;

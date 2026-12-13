@@ -47,6 +47,20 @@ int main(void) {
            captured_length == sizeof(upload) &&
            pxa_read_u32(captured) == PXA_RASTER_UPLOAD_MAGIC &&
            pxa_read_u16(captured + 20 + 510) == 255);
+    const uint8_t patch[4] = {1, 2, 3, 4};
+    assert(pxa_raster_upload_at(9, PXA_RASTER_UPLOAD_TEXTURE_REGION, 47, 254, 254,
+        2, 2, patch, sizeof(patch), upload, sizeof(upload)) == 24);
+    assert(captured[8] == 4 && captured[9] == 47 && captured[10] == 254 && captured[11] == 254);
+    assert(!memcmp(captured + 20, patch, sizeof(patch)));
+    for (index = 0; index < 64; ++index) upload[index] = (uint8_t)index;
+    assert(pxa_raster_upload_at(9, PXA_RASTER_UPLOAD_TEXTURE_REGION, 2, 0, 0,
+        8, 8, upload, 64, upload, sizeof(upload)) == 84);
+    for (index = 0; index < 64; ++index) assert(captured[20 + index] == index);
+    assert(pxa_raster_upload_at(9, PXA_RASTER_UPLOAD_TEXTURE_REGION, 0, 255, 0,
+        2, 2, patch, sizeof(patch), upload, sizeof(upload)) == PXA_STATUS_INVALID_ARGUMENT);
+    assert(pxa_raster_upload_at(9, PXA_RASTER_UPLOAD_PALETTE_ROWS, 0, 0, 255,
+        256, 1, upload + 20, 512, upload, sizeof(upload)) == 532);
+    assert(captured[8] == 5 && captured[11] == 255);
 
     pxa_raster_draw_list_begin(&list, draw, sizeof(draw), 7);
     assert(pxa_raster_clear(&list, 0x1234));

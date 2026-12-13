@@ -146,6 +146,8 @@ PXA_GAME_RENDER_IO_UPLOAD     0x100
 PXA_GAME_RENDER_IO_SUBMIT     0x101
 PXA_GAME_RENDER_IO_TELEMETRY  0x102
 PXA_GAME_RENDER_IO_BIND_ASSETS 0x103
+PXA_GAME_RENDER_IO_DIAGNOSTICS 0x104
+PXA_GAME_RENDER_IO_SUBMIT_TRACE 0x105
 ```
 
 `BIND_ASSETS` accepts an atomic batch of texture/palette resource handles,
@@ -172,10 +174,30 @@ Clear and RGB565 flat-quad lists do not require a palette upload; commands
 that read palette entries are rejected when the corresponding resource is
 missing.
 
-Submit validates and copies a complete, bounded DrawList into a latest-wins
+`REGION_UPLOAD` (context bit 16) extends `UPLOAD` only. Never put this bit
+in a DrawList's required mask. On a context without it, send a full resource.
+For Raster ABI 1.7 the 20-byte little-endian `PXUR` header is `magic:u32,
+major:u16, minor:u16, kind:u8, slot:u8, x:u8, y:u8, width:u16, height:u16,
+payload_bytes:u32`. Kinds 1–3 still require `x = y = 0`.
+
+- Kind 4 replaces an INDEX8 rectangle at `(x,y)` in a bound texture. Send
+  `width × height` bytes, packed left to right, top to bottom.
+- Kind 5 replaces `height` entire RGB565LE palette rows starting at row `y`.
+  Set `slot = x = 0` and `width = 256`. Send `512 × height` bytes.
+
+Neither operation resizes the binding. Empty or out-of-bounds patches are
+invalid; an absent binding returns `NOT_FOUND`. Under serialized binding access,
+the reference backends may apply a small patch in place when the binding is
+the sole owner. Any retained handle, cache entry or frame snapshot forces a
+copy. Budget for both copies. A failed allocation or a concurrent replacement
+does not publish a partial patch. After `WOULD_BLOCK`, recheck the binding
+before retrying; this is not a compare-and-swap against a Guest generation.
+
+By default submit validates and copies a complete, bounded DrawList into a latest-wins
 mailbox. It never waits for rasterization, display rotation, TE, or SPI. The
 presenter rasterizes only the newest pending list and counts replaced lists as
-dropped frames.
+dropped frames. With `BORROW_COMMANDS`, the backend consumes the command
+bytes synchronously instead; display remains asynchronous.
 
 Raster ABI 1.7 supports clear, flat quad, textured depth quad, sprite, sprite
 batch, and triangle batch records. Sprite batches share texture, blend flags,
@@ -217,3 +239,31 @@ coverage test as textured terrain.
 The 104-byte telemetry record reports submitted and dropped frames, draw bytes,
 covered pixels, host raster time, queue/presentation time, command counts,
 rejected lists, and last-frame values.
+
+### Optional display-context diagnostics
+
+Both operations return the exact buffer length on success. Older Hosts may
+return `UNSUPPORTED`; the 104-byte telemetry record is unchanged. The layouts
+in `pxa-game-render.json` are little-endian. Counters are scoped to one context.
+
+`DIAGNOSTICS` takes 72 bytes. The texture mask and palette flag describe the
+current bindings, not allocations retained by earlier frames. The revision
+advances once per successful upload or binding batch, including unbinds.
+Uploaded bytes include headers but not failed uploads or asset bindings.
+The last submit and upload statuses reflect the most recent attempts;
+`would-block` counts backpressured submissions. These are independent of the
+last validation fault, which remains available after a successful frame.
+
+Fault reasons: 0 none, 1 header/list, 2 record, 3 missing texture, 4 missing
+palette, 5 zero projected area, 6 stale frame ID. For a record fault, offset
+is measured from the start of the DrawList and command index is zero-based.
+An index of `UINT32_MAX` means no specific command, slot 255 means no texture.
+Ignore fault details when reason is zero. No validation rule is relaxed.
+
+`SUBMIT_TRACE` takes 200 bytes. Set the first `u32` to 0 to read, 1 to clear
+and start, or 2 to stop without clearing. Start requires a Host clock. The
+result contains `enabled:u32, count:u32` and at most eight 24-byte samples,
+oldest first. Each sample records frame ID, Host receive time in microseconds,
+synchronous submit duration (saturated to `UINT32_MAX` microseconds), and
+status, including failed attempts. Timestamps do not indicate panel visibility.
+Tracing starts disabled and adds no clock reads while disabled.

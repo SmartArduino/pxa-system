@@ -41,7 +41,7 @@ int main(){
     for(int i=0;i<3;++i)assert(observe(60000,0)==0);
     assert(observe(60000,0)==1); // Sustained gameplay overload still adapts.
     pxa::Transport transport;transport.phase(pxa::Phase::event);
-    pxa::game::Renderer renderer(transport,77,PXA_RASTER_CAP_KNOWN_MASK);
+    pxa::game::Renderer renderer(transport,77,PXA_RASTER_CONTEXT_CAP_KNOWN_MASK);
     std::array<std::byte,1044> scratch{};pxa::game::Upload uploader(renderer,scratch);
     for(unsigned i=0;i<64;++i)scratch[i]=std::byte(i);
     // Overlapping input/scratch is explicitly supported, not just exact alias.
@@ -59,6 +59,31 @@ int main(){
     assert(pxa_raster_decode_upload(captured.data(),upload_size,&upload)==PXA_STATUS_OK);
     assert(upload.kind==PXA_RASTER_UPLOAD_LIT_PALETTE_RGB565&&upload.height==2);
     assert(pxa::wire::get16(reinterpret_cast<const std::byte*>(upload.payload)+2*(256+7))==0x07e0);
+    const int prior=io_calls;
+    pxa::game::Renderer legacy(transport,77,PXA_RASTER_CAP_KNOWN_MASK);
+    pxa::game::Upload legacy_upload(legacy,scratch);
+    assert(legacy_upload.update_palette(0,colors).error()==pxa::Error::unsupported);
+    assert(!uploader.update_region({2},255,1,2,2,std::span{scratch}.first(4)));
+    assert(!uploader.update_palette(255,colors));
+    assert(!uploader.update_palette(0,std::span{colors}.first(255)));
+    assert(prior==io_calls);
+    assert(uploader.update_palette(122,std::span{colors}.last(256)));
+    assert(upload_size==532 && !pxa_raster_decode_upload(captured.data(),upload_size,&upload));
+    assert(upload.kind==PXA_RASTER_UPLOAD_PALETTE_ROWS && upload.origin_y==122);
+    assert(pxa::wire::get16(reinterpret_cast<const std::byte*>(upload.payload)+14)==0x07e0);
+    assert(uploader.update_region({47},254,254,2,2,std::span{scratch}.first(4)));
+    assert(upload_size==24 && !pxa_raster_decode_upload(captured.data(),upload_size,&upload));
+    assert(upload.kind==PXA_RASTER_UPLOAD_TEXTURE_REGION && upload.origin_x==254 && upload.origin_y==254);
+    assert(!uploader.update_region({2},0,0,4,12,scratch,3));
+    assert(!uploader.update_region({2},0,0,4,12,scratch,SIZE_MAX));
+    assert(!uploader.update_region({2},0,0,4,12,std::span{scratch}.first(69),6));
+    for (unsigned offset : {0u, 10u, 20u, 30u}) {
+        for (unsigned index=0;index<70;++index) scratch[offset+index]=std::byte(index);
+        assert(uploader.update_region({2},1,2,4,12,std::span{scratch}.subspan(offset,70),6));
+        assert(upload_size==68 && !pxa_raster_decode_upload(captured.data(),upload_size,&upload));
+        for (unsigned index=0;index<48;++index)
+            assert(upload.payload[index]==index/4*6+index%4);
+    }
     pxa::game::DrawBuffer<512> buffer;
     const std::array<pxa::game::Vertex,3> triangle{{{.x_q4=0,.y_q4=0,.light=1,.depth_q8=0},
         {.x_q4=112,.y_q4=0,.light=1,.depth_q8=0},{.x_q4=0,.y_q4=112,.light=1,.depth_q8=0}}};

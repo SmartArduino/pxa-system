@@ -40,7 +40,8 @@
       "name": "upload",
       "id": 256,
       "payload": "resource-record",
-      "result": "accepted-bytes"
+      "result": "accepted-bytes",
+      "semantics": "REGION_UPLOAD allows ABI 1.7 kinds 4 (INDEX8 rectangle) and 5 (RGB565LE palette rows). Bytes 10 and 11 carry the destination x and y; payload rows are packed. Replace an existing binding without changing earlier frame snapshots."
     },
     {
       "name": "submit",
@@ -60,6 +61,19 @@
       "payload": "count:u16|reserved:u16|entries[count]:(kind:u8|slot:u8|reserved:u16|handle:u64)",
       "result": "accepted-bytes",
       "atomic": true
+    },
+    {
+      "name": "diagnostics",
+      "id": 260,
+      "payload": "72-byte output buffer",
+      "result": "resident-textures:u64|uploaded-bytes:u64|submit-id:u64|rejection-id:u64|offset:u32|command-index:u32|opcode:u8|slot:u8|reason:u8|palette-resident:u8|submit-status:i32|upload-status:i32|upload-size:u32|upload-failures:u32|would-block:u32|upload-kind:u8|upload-slot:u8|reserved:u16|binding-revision:u32"
+    },
+    {
+      "name": "submit-trace",
+      "id": 261,
+      "payload": "action:u32|reserved:[196]",
+      "result": "enabled:u32|count:u32|samples[8]:(frame-id:u64|received-us:u64|duration-us:u32|status:i32)",
+      "semantics": "0 reads, 1 starts and clears, 2 stops and preserves. Oldest first. Duration covers the synchronous submit callback, not presentation."
     },
     {
       "name": "blit-indexed-frame",
@@ -207,6 +221,11 @@
     {
       "name": "painter-depth",
       "bit": 15
+    },
+    {
+      "name": "region-upload",
+      "bit": 16,
+      "semantics": "Context capability only. Not valid in DrawList required-capabilities."
     }
   ],
   "limits": {

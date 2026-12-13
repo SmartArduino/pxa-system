@@ -42,6 +42,33 @@ inline PixelRect safe_rectangle(const DisplayMetrics& d,
     }
     return {l,t,std::max(0,w-l-r),std::max(0,h-t-b)};
 }
+inline PixelRect safe_span(const DisplayMetrics& display, int top, int bottom,
+    GestureAvoidance gestures=GestureAvoidance::bottom) noexcept {
+    auto flat=display;
+    flat.corners={};
+    flat.shape=0;
+    const auto margins=safe_rectangle(flat,gestures);
+    if (top < margins.y || bottom > margins.y + margins.height || bottom <= top) return {};
+    const int width=int(std::min(display.width,65535u));
+    const int height=int(std::min(display.height,65535u));
+    const int side=std::min(width,height);
+    const bool round=display.shape==2;
+    const int panel_top=round ? (height-side)/2 : 0;
+    const int panel_bottom=round ? panel_top+side : height;
+    if (top < panel_top || bottom > panel_bottom) return {};
+    auto inset=[&](unsigned corner,int depth) {
+        const double radius=round ? side/2.0 : std::min(double(display.corners[corner]),side/2.0);
+        if (depth >= radius) return 0;
+        return int(std::ceil(radius-std::sqrt(depth*(2*radius-depth))));
+    };
+    const int upper=top-panel_top, lower=panel_bottom-bottom;
+    const int origin=round ? (width-side)/2 : 0;
+    const int left=std::max(margins.x,origin+std::max(inset(0,upper),inset(3,lower)));
+    const int right=std::min(margins.x+margins.width,
+        (round ? origin+side : width)-std::max(inset(1,upper),inset(2,lower)));
+    return {left,top,std::max(0,right-left),bottom-top};
+}
+
 inline DisplayMetrics scale_display(DisplayMetrics d,uint32_t width,uint32_t height) noexcept {
     const auto x=[&](uint32_t n){return d.width?uint32_t(uint64_t(n)*width/d.width):0;};
     const auto y=[&](uint32_t n){return d.height?uint32_t(uint64_t(n)*height/d.height):0;};

@@ -130,7 +130,8 @@ Frame& Frame::solid_depth_quad(const std::array<Vertex, 4>& vertices,
     const auto flags = static_cast<std::uint8_t>(solid_color |
         (scanline ? painter | lit_palette : 0));
     const auto required = quad_capabilities({}, flags);
-    if (!required || !has_capacity(1, quad_bytes)) return *this;
+    if (!required || !has_quad_area(vertices[0], vertices[1], vertices[2], vertices[3]) ||
+        !has_capacity(1, quad_bytes)) return *this;
     write_quad({}, flags, color, vertices[0], vertices[1], vertices[2], vertices[3]);
     required_ |= required;
     return *this;

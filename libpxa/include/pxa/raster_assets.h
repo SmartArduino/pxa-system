@@ -27,6 +27,22 @@ typedef struct {
     pxa_raster_asset_t *palette;
 } pxa_raster_bindings_t;
 
+static inline pxa_raster_asset_t *pxa_raster_upload_base(
+    const pxa_raster_bindings_t *bindings, const pxa_raster_upload_view_t *upload) {
+    if (upload->kind == PXA_RASTER_UPLOAD_PALETTE_ROWS) return bindings->palette;
+    if (upload->kind == PXA_RASTER_UPLOAD_TEXTURE_REGION && upload->slot < PXA_RASTER_MAX_TEXTURES)
+        return bindings->textures[upload->slot];
+    return NULL;
+}
+
+int pxa_raster_bindings_try_patch_exclusive_locked(
+    pxa_raster_bindings_t *bindings, const pxa_raster_upload_view_t *upload);
+
+pxa_status_t pxa_raster_asset_from_upload_with_base(
+    const uint8_t *bytes, size_t size, const pxa_raster_asset_t *base,
+    pxa_raster_asset_alloc_fn allocate, pxa_raster_asset_free_fn deallocate,
+    void *context, pxa_raster_asset_t **output);
+
 /* Reserve this exact number of bytes in the Host budget before allocation.
  * Returns zero for unsupported/malformed metadata. */
 size_t pxa_raster_asset_required_bytes(const pxa_asset_info_t *info);

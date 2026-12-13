@@ -909,6 +909,24 @@ static void test_painter_depth(void) {
     memcpy(last_vertex, second + 8 + PXA_RASTER_VERTEX_BYTES, 4);
     assert(pxa_raster_validate_draw_list(bytes, sizeof(bytes), &target, &resources, &list) ==
            PXA_STATUS_INVALID_ARGUMENT);
+    pxa_raster_rejection_t fault;
+    assert(pxa_raster_validate_draw_list_detailed(bytes, sizeof(bytes), &target, &resources,
+        &list, &fault) == PXA_STATUS_INVALID_ARGUMENT);
+    assert(fault.byte_offset == (uint32_t)(second - bytes) && fault.command_index == 2);
+    assert(fault.opcode == PXA_RASTER_RECORD_TEXTURED_QUAD && fault.slot == first[4]);
+    assert(fault.reason == PXA_RASTER_REJECT_DEGENERATE);
+    second[4] = 47;
+    resources.textures[47].pixels = NULL;
+    assert(pxa_raster_validate_draw_list_detailed(bytes, sizeof(bytes), &target, &resources,
+        &list, &fault) == PXA_STATUS_BAD_STATE);
+    assert(fault.reason == PXA_RASTER_REJECT_TEXTURE && fault.slot == 47);
+    resources.palette = NULL;
+    assert(pxa_raster_validate_draw_list_detailed(bytes, sizeof(bytes), &target, &resources,
+        &list, &fault) == PXA_STATUS_UNSUPPORTED);
+    assert(fault.reason == PXA_RASTER_REJECT_PALETTE && fault.command_index == 1);
+    assert(pxa_raster_validate_draw_list_detailed(bytes, 3, &target, &resources,
+        &list, &fault) == PXA_STATUS_LIMIT_EXCEEDED);
+    assert(fault.reason == PXA_RASTER_REJECT_HEADER && fault.frame_id == 0 && fault.command_index == UINT32_MAX);
 }
 
 static void test_depth_span_equivalence(void) {

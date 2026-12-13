@@ -131,22 +131,27 @@ pxa_status_t pxa_raster_decode_upload(const uint8_t *bytes, size_t size,
     payload_bytes = read_u32(bytes + 16);
     if (major != PXA_RASTER_ABI_MAJOR || minor > PXA_RASTER_ABI_MINOR)
         return PXA_STATUS_UNSUPPORTED;
-    if (flags != 0 || payload_bytes != size - PXA_RASTER_UPLOAD_HEADER_BYTES)
+    int patch = kind == PXA_RASTER_UPLOAD_TEXTURE_REGION ||
+                kind == PXA_RASTER_UPLOAD_PALETTE_ROWS;
+    if (patch && minor < 7) return PXA_STATUS_UNSUPPORTED;
+    if ((!patch && flags != 0) || payload_bytes != size - PXA_RASTER_UPLOAD_HEADER_BYTES)
         return PXA_STATUS_PROTOCOL_ERROR;
     if (kind == PXA_RASTER_UPLOAD_PALETTE_RGB565) {
         if (slot != 0 || width != PXA_RASTER_PALETTE_COLORS || height != 1 ||
             payload_bytes != PXA_RASTER_PALETTE_COLORS * sizeof(uint16_t))
             return PXA_STATUS_INVALID_ARGUMENT;
-    } else if (kind == PXA_RASTER_UPLOAD_LIT_PALETTE_RGB565) {
+    } else if (kind == PXA_RASTER_UPLOAD_LIT_PALETTE_RGB565 ||
+               kind == PXA_RASTER_UPLOAD_PALETTE_ROWS) {
         expected = (uint64_t)PXA_RASTER_PALETTE_COLORS * height *
                    sizeof(uint16_t);
         if (slot != 0 || width != PXA_RASTER_PALETTE_COLORS || height == 0 ||
-            height > 256u || expected != payload_bytes)
+            bytes[10] != 0 || bytes[11] + height > 256u || expected != payload_bytes)
             return PXA_STATUS_INVALID_ARGUMENT;
-    } else if (kind == PXA_RASTER_UPLOAD_TEXTURE_INDEX8) {
+    } else if (kind == PXA_RASTER_UPLOAD_TEXTURE_INDEX8 ||
+               kind == PXA_RASTER_UPLOAD_TEXTURE_REGION) {
         if (slot >= PXA_RASTER_MAX_TEXTURES || width == 0 || height == 0 ||
-            width > PXA_RASTER_MAX_TEXTURE_DIMENSION ||
-            height > PXA_RASTER_MAX_TEXTURE_DIMENSION)
+            bytes[10] + width > PXA_RASTER_MAX_TEXTURE_DIMENSION ||
+            bytes[11] + height > PXA_RASTER_MAX_TEXTURE_DIMENSION)
             return PXA_STATUS_INVALID_ARGUMENT;
         expected = (uint64_t)width * height;
         if (expected != payload_bytes) return PXA_STATUS_INVALID_ARGUMENT;
@@ -155,6 +160,8 @@ pxa_status_t pxa_raster_decode_upload(const uint8_t *bytes, size_t size,
     }
     output->kind = kind;
     output->slot = slot;
+    output->origin_x = bytes[10];
+    output->origin_y = bytes[11];
     output->width = width;
     output->height = height;
     output->payload = bytes + PXA_RASTER_UPLOAD_HEADER_BYTES;
@@ -202,10 +209,18 @@ static pxa_status_t validate_depth_texture_vertices(const uint8_t *record,
         ? PXA_STATUS_INVALID_ARGUMENT : PXA_STATUS_OK;
 }
 
+static int missing_light_palette(const pxa_raster_resources_t *resources,
+                                 pxa_raster_rejection_t *rejection) {
+    if (resources->palette && resources->palette_light_levels) return 0;
+    if (rejection) rejection->reason = PXA_RASTER_REJECT_PALETTE;
+    return 1;
+}
+
 static pxa_status_t validate_quad(const uint8_t *record, uint16_t record_size,
                                   uint8_t textured,
                                   uint16_t abi_minor,
-                                  const pxa_raster_resources_t *resources) {
+                                  const pxa_raster_resources_t *resources,
+                                  pxa_raster_rejection_t *rejection) {
     raster_vertex_t vertices[4];
     uint8_t index;
     uint8_t painter = 0;
@@ -242,7 +257,7 @@ static pxa_status_t validate_quad(const uint8_t *record, uint16_t record_size,
         if (painter != 0 &&
             (abi_minor < 3 ||
              (resources->capabilities & PXA_RASTER_CAP_PAINTER_POLYGON) == 0 ||
-             resources->palette == NULL || resources->palette_light_levels == 0))
+             missing_light_palette(resources, rejection)))
             return PXA_STATUS_UNSUPPORTED;
         if (lit_palette != 0 &&
             (abi_minor < 4 ||
@@ -252,8 +267,7 @@ static pxa_status_t validate_quad(const uint8_t *record, uint16_t record_size,
              (painter == 0 && solid != 0) ||
              (resources->capabilities &
               PXA_RASTER_CAP_LIT_PALETTE_DEPTH) == 0 ||
-             resources->palette == NULL ||
-             resources->palette_light_levels == 0))
+             missing_light_palette(resources, rejection)))
             return PXA_STATUS_UNSUPPORTED;
         if (transparent != 0 && painter == 0 &&
             (abi_minor < 5 ||
@@ -424,7 +438,7 @@ static pxa_status_t validate_sprite_batch(
 
 static pxa_status_t validate_triangle_batch(
     const uint8_t *record, uint16_t size, uint16_t abi_minor,
-    const pxa_raster_resources_t *resources) {
+    const pxa_raster_resources_t *resources, pxa_raster_rejection_t *rejection) {
     if (size < PXA_RASTER_TRIANGLE_BATCH_HEADER_BYTES)
         return PXA_STATUS_PROTOCOL_ERROR;
     const uint8_t flags = record[1];
@@ -458,12 +472,12 @@ static pxa_status_t validate_triangle_batch(
         return PXA_STATUS_PROTOCOL_ERROR;
     if (painter != 0 &&
         ((resources->capabilities & PXA_RASTER_CAP_PAINTER_POLYGON) == 0 ||
-         resources->palette == NULL || resources->palette_light_levels == 0))
+         missing_light_palette(resources, rejection)))
         return PXA_STATUS_UNSUPPORTED;
     if (lit_palette != 0 &&
         (abi_minor < 4 || painter != 0 || solid != 0 ||
          (resources->capabilities & PXA_RASTER_CAP_LIT_PALETTE_DEPTH) == 0 ||
-         resources->palette == NULL || resources->palette_light_levels == 0))
+         missing_light_palette(resources, rejection)))
         return PXA_STATUS_UNSUPPORTED;
     if (transparent != 0 && painter == 0 &&
         (abi_minor < 5 ||
@@ -501,6 +515,38 @@ pxa_status_t pxa_raster_validate_draw_list(
     const uint8_t *bytes, size_t size, const pxa_raster_target_t *target,
     const pxa_raster_resources_t *resources,
     pxa_raster_draw_list_view_t *output) {
+    return pxa_raster_validate_draw_list_detailed(bytes, size, target, resources, output, NULL);
+}
+
+static pxa_status_t reject_record(pxa_raster_rejection_t *error, pxa_status_t status,
+    const pxa_raster_resources_t *resources, const uint8_t *record,
+    size_t available, uint32_t offset, uint32_t index) {
+    if (!error) return status;
+    error->byte_offset = offset;
+    error->command_index = index;
+    if (error->reason != PXA_RASTER_REJECT_PALETTE) error->reason = PXA_RASTER_REJECT_RECORD;
+    if (!available) return status;
+    uint8_t type = error->opcode = record[0];
+    if (available < 5) return status;
+    int sprite = type == PXA_RASTER_RECORD_SPRITE || type == PXA_RASTER_RECORD_SPRITE_BATCH;
+    int polygon = type == PXA_RASTER_RECORD_TEXTURED_QUAD || type == PXA_RASTER_RECORD_TRIANGLE_BATCH;
+    if (sprite || (polygon && !(record[1] & PXA_RASTER_QUAD_SOLID_COLOR)))
+        error->slot = record[4];
+    if (status == PXA_STATUS_INVALID_ARGUMENT && (polygon || type == PXA_RASTER_RECORD_FLAT_QUAD))
+        error->reason = PXA_RASTER_REJECT_DEGENERATE;
+    else if (status == PXA_STATUS_BAD_STATE && error->slot < PXA_RASTER_MAX_TEXTURES &&
+             !resources->textures[error->slot].pixels)
+        error->reason = PXA_RASTER_REJECT_TEXTURE;
+    else if (status == PXA_STATUS_BAD_STATE && !resources->palette &&
+             error->slot < PXA_RASTER_MAX_TEXTURES)
+        error->reason = PXA_RASTER_REJECT_PALETTE;
+    return status;
+}
+
+pxa_status_t pxa_raster_validate_draw_list_detailed(
+    const uint8_t *bytes, size_t size, const pxa_raster_target_t *target,
+    const pxa_raster_resources_t *resources, pxa_raster_draw_list_view_t *output,
+    pxa_raster_rejection_t *rejection) {
     uint32_t total_size;
     uint32_t required;
     uint32_t command_count;
@@ -510,6 +556,12 @@ pxa_status_t pxa_raster_validate_draw_list(
     uint64_t texture_mask = 0;
     uint8_t uses_palette = 0;
     uint8_t uses_depth = 0;
+    if (rejection) {
+        *rejection = (pxa_raster_rejection_t){.command_index = UINT32_MAX,
+            .slot = UINT8_MAX, .reason = PXA_RASTER_REJECT_HEADER};
+        if (bytes && size >= PXA_RASTER_DRAW_HEADER_BYTES)
+            rejection->frame_id = read_u64(bytes + 20);
+    }
     if (bytes == NULL || target == NULL || resources == NULL || output == NULL ||
         target->pixels == NULL || target->width == 0 || target->height == 0 ||
         target->stride_pixels < target->width ||
@@ -560,13 +612,16 @@ pxa_status_t pxa_raster_validate_draw_list(
         uint16_t record_size;
         uint8_t type;
         pxa_status_t status = PXA_STATUS_OK;
-        if (offset > size || size - offset < PXA_RASTER_RECORD_HEADER_BYTES)
-            return PXA_STATUS_PROTOCOL_ERROR;
+        if (offset > size) return PXA_STATUS_PROTOCOL_ERROR;
+        if (size - offset < PXA_RASTER_RECORD_HEADER_BYTES)
+            return reject_record(rejection, PXA_STATUS_PROTOCOL_ERROR, resources,
+                                 bytes + offset, size - offset, offset, index);
         type = bytes[offset];
         record_size = read_u16(bytes + offset + 2);
         if (record_size < PXA_RASTER_RECORD_HEADER_BYTES ||
             record_size > size - offset)
-            return PXA_STATUS_PROTOCOL_ERROR;
+            return reject_record(rejection, PXA_STATUS_PROTOCOL_ERROR, resources,
+                                 bytes + offset, 1, offset, index);
         if (type == PXA_RASTER_RECORD_CLEAR_RGB565) {
             if (record_size != PXA_RASTER_CLEAR_BYTES || bytes[offset + 1] != 0 ||
                 read_u16(bytes + offset + 6) != 0)
@@ -576,13 +631,13 @@ pxa_status_t pxa_raster_validate_draw_list(
                 status = PXA_STATUS_PROTOCOL_ERROR;
             else
                 status = validate_quad(bytes + offset, record_size, 0,
-                                       abi_minor, resources);
+                                       abi_minor, resources, rejection);
         } else if (type == PXA_RASTER_RECORD_TEXTURED_QUAD) {
             if ((required & PXA_RASTER_CAP_TEXTURED_QUAD) == 0)
                 status = PXA_STATUS_PROTOCOL_ERROR;
             else
                 status = validate_quad(bytes + offset, record_size, 1,
-                                       abi_minor, resources);
+                                       abi_minor, resources, rejection);
         } else if (type == PXA_RASTER_RECORD_SPRITE) {
             status = validate_sprite(bytes + offset, record_size, resources);
         } else if (type == PXA_RASTER_RECORD_SPRITE_BATCH) {
@@ -596,11 +651,12 @@ pxa_status_t pxa_raster_validate_draw_list(
                 status = PXA_STATUS_PROTOCOL_ERROR;
             else
                 status = validate_triangle_batch(bytes + offset, record_size,
-                                                 abi_minor, resources);
+                                                 abi_minor, resources, rejection);
         } else {
-            return PXA_STATUS_UNSUPPORTED;
+            status = PXA_STATUS_UNSUPPORTED;
         }
-        if (status != PXA_STATUS_OK) return status;
+        if (status != PXA_STATUS_OK)
+            return reject_record(rejection, status, resources, bytes + offset, record_size, offset, index);
         /* Record only execution dependencies, after slot/flag validation.
          * Solid sprites still sample the texture as a coverage mask. Solid
          * painter polygons use a palette index except the quad kernels whose
@@ -620,7 +676,8 @@ pxa_status_t pxa_raster_validate_draw_list(
                      !(required & PXA_RASTER_CAP_COVERAGE_MASK)) ||
                     ((flags & PXA_RASTER_QUAD_LIT_PALETTE) &&
                      !(required & PXA_RASTER_CAP_PAINTER_DEPTH)))
-                    return PXA_STATUS_PROTOCOL_ERROR;
+                    return reject_record(rejection, PXA_STATUS_PROTOCOL_ERROR, resources,
+                                         bytes + offset, record_size, offset, index);
                 if (type == PXA_RASTER_RECORD_TEXTURED_QUAD &&
                     (flags & (PXA_RASTER_QUAD_LIT_PALETTE | PXA_RASTER_QUAD_SOLID_COLOR)) ==
                         PXA_RASTER_QUAD_LIT_PALETTE) {
@@ -633,12 +690,15 @@ pxa_status_t pxa_raster_validate_draw_list(
                         ++index;
                         status = validate_depth_texture_vertices(bytes + offset,
                                                                  resources->palette_light_levels);
-                        if (status != PXA_STATUS_OK) return status;
+                        if (status != PXA_STATUS_OK)
+                            return reject_record(rejection, status, resources, bytes + offset,
+                                                 record_size, offset, index);
                     }
                 }
             } else if (type == PXA_RASTER_RECORD_TRIANGLE_BATCH || abi_minor >= 1) {
                 if (target->scratch_mode != PXA_RASTER_SCRATCH_DEPTH16)
-                    return PXA_STATUS_BAD_STATE;
+                    return reject_record(rejection, PXA_STATUS_BAD_STATE, resources,
+                                         bytes + offset, record_size, offset, index);
                 uses_depth = 1;
             }
             if (!(flags & PXA_RASTER_QUAD_SOLID_COLOR)) {
@@ -666,6 +726,7 @@ pxa_status_t pxa_raster_validate_draw_list(
     output->texture_mask = texture_mask;
     output->uses_palette = uses_palette;
     output->uses_depth = uses_depth;
+    if (rejection) rejection->reason = 0;
     return PXA_STATUS_OK;
 }
 

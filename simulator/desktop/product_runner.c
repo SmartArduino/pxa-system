@@ -1459,9 +1459,13 @@ static pxa_status_t surface_raster_upload(void *context, uint64_t surface,
     pxa_raster_upload_view_t upload;
     status = pxa_raster_decode_upload(bytes, size, &upload);
     if (status != PXA_STATUS_OK) return status;
-    unsigned cls = upload.kind == PXA_RASTER_UPLOAD_TEXTURE_INDEX8
+    if (pxa_raster_bindings_try_patch_exclusive_locked(&host->raster_bindings, &upload))
+        return PXA_STATUS_OK;
+    unsigned cls = (upload.kind == PXA_RASTER_UPLOAD_TEXTURE_INDEX8 ||
+                    upload.kind == PXA_RASTER_UPLOAD_TEXTURE_REGION)
                      ? PXA_MEMORY_EXTERNAL : PXA_MEMORY_INTERNAL;
-    status = pxa_raster_asset_from_upload(bytes, size, raster_asset_allocate,
+    status = pxa_raster_asset_from_upload_with_base(bytes, size,
+        pxa_raster_upload_base(&host->raster_bindings, &upload), raster_asset_allocate,
         raster_asset_free, &host->resource_allocators[cls][PXA_MEMORY_RASTER], &asset);
     if (status != PXA_STATUS_OK) return status;
     pxa_raster_asset_release(pxa_raster_bindings_replace(
@@ -1545,8 +1549,11 @@ static pxa_status_t surface_raster_submit(void *context, uint64_t surface,
     pxa_raster_bindings_view(&host->raster_bindings,
                               PXA_RASTER_CAP_KNOWN_MASK, &resources);
     target = surface_raster_target(host, 0);
-    status = pxa_raster_validate_draw_list(bytes, size, &target, &resources, &list);
+    pxa_raster_rejection_t rejection;
+    status = pxa_raster_validate_draw_list_detailed(bytes, size, &target, &resources, &list, &rejection);
     if (status != PXA_STATUS_OK || list.frame_id <= host->raster_last_frame_id) {
+        if (status == PXA_STATUS_OK) rejection.reason = PXA_RASTER_REJECT_STALE;
+        host->raster_telemetry.last_rejection = rejection;
         ++host->raster_telemetry.rejected_lists;
         return status != PXA_STATUS_OK ? status : PXA_STATUS_BAD_STATE;
     }
@@ -1666,7 +1673,7 @@ static pxa_status_t game_render_create(
                               PXA_RASTER_CAP_SPRITE_PALETTE_RAMP |
                               PXA_RASTER_CAP_SPRITE_TEXEL_ALPHA |
                               PXA_RASTER_CAP_PAINTER_PERSPECTIVE |
-                              PXA_RASTER_CAP_PAINTER_DEPTH;
+                              PXA_RASTER_CAP_PAINTER_DEPTH | PXA_RASTER_CAP_REGION_UPLOAD;
     return PXA_STATUS_OK;
 }
 
@@ -4212,6 +4219,7 @@ static int run_product_simulator(const options_t *input,
         pxa_surface_service_register(host.surfaces) != PXA_STATUS_OK) goto done;
     stage = "game render service";
     game_render_config.struct_size = sizeof(game_render_config);
+    game_render_config.now_us = now_us;
     game_render_config.max_contexts = 2;
     game_render_config.max_contexts_per_component = 2;
     game_render_config.min_buffer_count = 2;

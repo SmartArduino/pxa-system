@@ -39,6 +39,12 @@ struct AtlasBinding {
     std::uint8_t slot = 0;
 };
 
+struct BindingUpdate {
+    AssetKind kind;
+    std::uint8_t slot;
+    std::uint64_t handle;
+};
+
 enum class RenderCapability : std::uint32_t {
     flat_quad = 1,
     textured_quad = 2,
@@ -56,6 +62,7 @@ enum class RenderCapability : std::uint32_t {
     sprite_texel_alpha = 8192,
     painter_perspective = 16384,
     painter_depth = 32768,
+    region_upload = 65536,
 };
 
 constexpr std::uint32_t capability_bit(RenderCapability capability) noexcept {
@@ -100,6 +107,7 @@ struct PolygonOptions {
 };
 
 enum class Scratch : std::uint8_t { depth16, none, coverage_2bit };
+enum class PrimitiveResult : std::uint8_t { encoded, culled };
 
 struct FrameTick {
     std::uint64_t timestamp_us = 0;
@@ -127,6 +135,39 @@ struct RenderInfo {
     std::uint16_t render_height = 0;
     std::uint8_t render_scale = 0;
     std::uint8_t supported_scale_mask = 0;
+};
+
+enum class RejectionReason : std::uint8_t {
+    none, header, record, missing_texture, missing_palette, degenerate, stale
+};
+struct Rejection {
+    std::uint64_t frame_id;
+    std::uint32_t byte_offset, command_index;
+    std::uint8_t opcode, slot;
+    RejectionReason reason;
+};
+struct RenderDiagnostics {
+    std::uint64_t resident_textures, uploaded_bytes, last_submit_id;
+    Rejection last_rejection;
+    bool palette_resident;
+    std::int32_t submit_status, upload_status;
+    std::uint32_t upload_size, upload_failures, would_block;
+    std::uint8_t upload_kind, upload_slot;
+    std::uint32_t binding_revision;
+    bool resident(AtlasBinding binding) const noexcept {
+        return binding.slot < 48 && (resident_textures & (std::uint64_t{1} << binding.slot));
+    }
+};
+enum class TraceAction : std::uint32_t { read, start, stop };
+struct SubmitSample {
+    std::uint64_t frame_id, received_us;
+    std::uint32_t duration_us;
+    std::int32_t status;
+};
+struct SubmitTrace {
+    bool enabled;
+    std::uint32_t count;
+    std::array<SubmitSample, 8> samples;
 };
 
 struct Telemetry {
@@ -177,15 +218,25 @@ public:
 
     Frame& quad(const std::array<std::int16_t, 8>& xy_q4,
                 Color565 color) noexcept {
-        if (!supports(capability_bit(RenderCapability::flat_quad))) return *this;
+        (void)try_quad(xy_q4, color);
+        return *this;
+    }
+
+    Result<PrimitiveResult> try_quad(const std::array<std::int16_t, 8>& xy_q4,
+                                     Color565 color) noexcept {
+        if (error_ || !supports(capability_bit(RenderCapability::flat_quad)))
+            return std::unexpected(*error_);
+        if (std::int64_t(xy_q4[4] - xy_q4[0]) * (xy_q4[7] - xy_q4[3]) ==
+            std::int64_t(xy_q4[5] - xy_q4[1]) * (xy_q4[6] - xy_q4[2]))
+            return PrimitiveResult::culled;
         auto record = append(2, 24);
-        if (record.empty()) return *this;
+        if (record.empty()) return std::unexpected(*error_);
         wire::put16(record.data() + 4, color.value);
         for (std::size_t i = 0; i < xy_q4.size(); ++i)
             wire::put16(record.data() + 8 + 2 * i,
                         static_cast<std::uint16_t>(xy_q4[i]));
         required_ |= capability_bit(RenderCapability::flat_quad);
-        return *this;
+        return PrimitiveResult::encoded;
     }
 
     Frame& sprites(AtlasBinding binding, std::span<const Sprite> items,
@@ -277,6 +328,7 @@ public:
                              std::uint8_t palette_index) noexcept;
 
     Result<void> submit() noexcept;
+    std::uint64_t pending_id() const noexcept { return id_; }
     std::size_t bytes_used() const noexcept { return used_; }
 
 private:
@@ -398,6 +450,64 @@ public:
         return {};
     }
 
+    template<std::size_t Count>
+    Result<void> replace_set(const std::array<BindingUpdate, Count>& updates) noexcept {
+        static_assert(Count > 0 && Count <= limits::texture_slots + 1);
+        std::array<std::byte, 4 + Count * 12> bytes{};
+        wire::put16(bytes.data(), Count);
+        std::uint64_t seen = 0;
+        for (std::size_t index = 0; index < Count; ++index) {
+            const auto& change = updates[index];
+            const bool palette = change.kind == AssetKind::palette;
+            if ((!palette && change.kind != AssetKind::texture) || (palette && change.slot) ||
+                change.slot >= limits::texture_slots) return std::unexpected(Error::invalid_argument);
+            if (!palette && ((info_.max_textures && change.slot >= info_.max_textures) ||
+                (change.slot >= 16 && !supports(RenderCapability::texture_slots_48))))
+                return std::unexpected(Error::unsupported);
+            const auto bit = std::uint64_t{1} << (palette ? limits::texture_slots : change.slot);
+            if (seen & bit) return std::unexpected(Error::invalid_argument);
+            seen |= bit;
+            auto* item = bytes.data() + 4 + 12 * index;
+            item[0] = std::byte(static_cast<std::uint8_t>(change.kind));
+            item[1] = std::byte(change.slot);
+            wire::put64(item + 4, change.handle);
+        }
+        auto result = transport_.io(handle(), 0x103, bytes);
+        if (!result) return std::unexpected(result.error());
+        if (*result != bytes.size()) return std::unexpected(Error::protocol_error);
+        return {};
+    }
+
+    Result<RenderDiagnostics> diagnostics() noexcept {
+        std::array<std::byte, 72> bytes{};
+        auto result = transport_.io(handle_.handle(), 0x104, bytes);
+        if (!result) return std::unexpected(result.error());
+        if (*result != bytes.size()) return std::unexpected(Error::protocol_error);
+        auto u64 = [&](std::size_t at) { return wire::get64(bytes.data() + at); };
+        auto u32 = [&](std::size_t at) { return wire::get32(bytes.data() + at); };
+        auto u8 = [&](std::size_t at) { return std::to_integer<std::uint8_t>(bytes[at]); };
+        return RenderDiagnostics{u64(0), u64(8), u64(16),
+            {u64(24), u32(32), u32(36), u8(40), u8(41), RejectionReason(u8(42))},
+            u8(43) != 0, std::int32_t(u32(44)), std::int32_t(u32(48)),
+            u32(52), u32(56), u32(60), u8(64), u8(65), u32(68)};
+    }
+    Result<SubmitTrace> submit_trace(TraceAction action = TraceAction::read) noexcept {
+        std::array<std::byte, 200> bytes{};
+        wire::put32(bytes.data(), static_cast<std::uint32_t>(action));
+        auto result = transport_.io(handle_.handle(), 0x105, bytes);
+        if (!result) return std::unexpected(result.error());
+        SubmitTrace trace{};
+        trace.enabled = wire::get32(bytes.data()) != 0;
+        trace.count = wire::get32(bytes.data() + 4);
+        if (*result != bytes.size() || trace.count > trace.samples.size())
+            return std::unexpected(Error::protocol_error);
+        for (std::size_t index = 0; index < trace.count; ++index) {
+            auto* sample = bytes.data() + 8 + index * 24;
+            trace.samples[index] = {wire::get64(sample), wire::get64(sample + 8),
+                wire::get32(sample + 16), std::int32_t(wire::get32(sample + 20))};
+        }
+        return trace;
+    }
     Result<Telemetry> telemetry() noexcept {
         std::array<std::byte, 104> bytes{};
         auto result = transport_.io(handle_.handle(), 0x102, bytes);

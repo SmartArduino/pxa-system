@@ -15,7 +15,13 @@ typedef struct {
     unsigned closes;
     uint16_t last_width;
     uint16_t last_height;
+    uint64_t clock;
 } backend_t;
+
+static uint64_t test_clock(void *context) {
+    backend_t *backend = context;
+    return backend->clock += 17;
+}
 
 static pxa_status_t backend_create(
     void *context, const pxa_game_render_desc_t *desc,
@@ -44,8 +50,9 @@ static pxa_status_t backend_upload(void *context, uint64_t provider_context,
                                    const uint8_t *bytes, size_t size) {
     backend_t *backend = context;
     assert(provider_context == UINT64_C(0x1234));
-    assert(bytes != NULL && size == 4);
+    assert(bytes != NULL && (size == 4 || size == 21));
     ++backend->uploads;
+    if (size == 21 && bytes[9] == 2) return PXA_STATUS_RESOURCE_LIMIT;
     return PXA_STATUS_OK;
 }
 
@@ -53,8 +60,9 @@ static pxa_status_t backend_submit(void *context, uint64_t provider_context,
                                    const uint8_t *bytes, size_t size) {
     backend_t *backend = context;
     assert(provider_context == UINT64_C(0x1234));
-    assert(bytes != NULL && size == 4);
+    assert(bytes != NULL && (size == 4 || size == 32));
     ++backend->submits;
+    if (size == 32 && pxa_read_u64(bytes + 20) == 10) return PXA_STATUS_WOULD_BLOCK;
     return PXA_STATUS_OK;
 }
 
@@ -68,6 +76,8 @@ static pxa_status_t backend_query(void *context, uint64_t provider_context,
     telemetry->last_host_raster_us = 321;
     telemetry->rendered_frames = 10;
     telemetry->visible_frames = 9;
+    telemetry->last_rejection = (pxa_raster_rejection_t){.frame_id = 51,
+        .byte_offset = 27540, .reason = PXA_RASTER_REJECT_DEGENERATE};
     ++backend->queries;
     return PXA_STATUS_OK;
 }
@@ -140,6 +150,8 @@ int main(void) {
                             &runtime) == PXA_STATUS_OK);
 
     config.struct_size = sizeof(config);
+    config.now_us = test_clock;
+    config.clock_context = &backend;
     config.max_contexts = 1;
     config.max_contexts_per_component = 1;
     config.min_buffer_count = 2;
@@ -198,6 +210,44 @@ int main(void) {
            pxa_read_u64(io + 8) == 4096 &&
            pxa_read_u32(io + 84) == 321 && pxa_read_u64(io + 88) == 10 &&
            pxa_read_u64(io + 96) == 9);
+    uint8_t trace[PXA_GAME_RENDER_TRACE_BYTES] = {1};
+    uint8_t draw[32] = {0};
+    uint8_t report[PXA_GAME_RENDER_DIAGNOSTICS_BYTES];
+    uint8_t patch[21] = {0};
+    pxa_write_u32(patch, PXA_RASTER_UPLOAD_MAGIC);
+    pxa_write_u16(patch + 4, 1);
+    patch[8] = PXA_RASTER_UPLOAD_TEXTURE_INDEX8;
+    patch[9] = 1;
+    pxa_write_u16(patch + 12, 1);
+    pxa_write_u16(patch + 14, 1);
+    pxa_write_u32(patch + 16, 1);
+    assert(pxa_runtime_io(runtime, component, handle, PXA_GAME_RENDER_IO_UPLOAD, patch, 21) == 21);
+    patch[9] = 2;
+    assert(pxa_runtime_io(runtime, component, handle, PXA_GAME_RENDER_IO_UPLOAD, patch, 21) == PXA_STATUS_RESOURCE_LIMIT);
+    assert(!backend.clock);
+    assert(pxa_runtime_io(runtime, component, handle, PXA_GAME_RENDER_IO_SUBMIT_TRACE,
+                          trace, sizeof(trace)) == sizeof(trace));
+    for (unsigned frame = 1; frame <= 10; ++frame) {
+        pxa_write_u64(draw + 20, frame);
+        assert(pxa_runtime_io(runtime, component, handle, PXA_GAME_RENDER_IO_SUBMIT,
+                              draw, 32) == (frame == 10 ? PXA_STATUS_WOULD_BLOCK : 32));
+    }
+    pxa_write_u32(trace, 2);
+    assert(pxa_runtime_io(runtime, component, handle, PXA_GAME_RENDER_IO_SUBMIT_TRACE,
+                          trace, sizeof(trace)) == sizeof(trace));
+    assert(!pxa_read_u32(trace) && pxa_read_u32(trace + 4) == 8);
+    assert(pxa_read_u64(trace + 8) == 3 && pxa_read_u32(trace + 24) == 17);
+    assert(pxa_read_u64(trace + 176) == 10 && (int32_t)pxa_read_u32(trace + 196) == PXA_STATUS_WOULD_BLOCK);
+    assert(pxa_runtime_io(runtime, component, handle, PXA_GAME_RENDER_IO_DIAGNOSTICS,
+                          report, sizeof(report)-1) == PXA_STATUS_INVALID_ARGUMENT);
+    assert(pxa_runtime_io(runtime, component, handle, PXA_GAME_RENDER_IO_DIAGNOSTICS,
+                          report, sizeof(report)) == sizeof(report));
+    assert(pxa_read_u64(report) == 2 && pxa_read_u64(report + 8) == 25);
+    assert(pxa_read_u64(report + 16) == 10 && pxa_read_u64(report + 24) == 51);
+    assert(pxa_read_u32(report + 32) == 27540 && report[42] == PXA_RASTER_REJECT_DEGENERATE);
+    assert((int32_t)pxa_read_u32(report + 48) == PXA_STATUS_RESOURCE_LIMIT);
+    assert(pxa_read_u32(report + 56) == 1 && pxa_read_u32(report + 60) == 1);
+    assert(report[65] == 2 && pxa_read_u32(report + 68) == 1);
     assert(pxa_handle_close(runtime, component, handle) == PXA_STATUS_OK);
     assert(pxa_component_finish_event(runtime, component, 1) == PXA_STATUS_OK);
 
@@ -225,6 +275,9 @@ int main(void) {
     assert(backend.last_width == 400 && backend.last_height == 300);
     assert(pxa_event_consume(runtime, component, view.token) == PXA_STATUS_OK);
     assert(pxa_component_begin_event(runtime, component) == PXA_STATUS_OK);
+    assert(pxa_runtime_io(runtime, component, handle, PXA_GAME_RENDER_IO_DIAGNOSTICS,
+                          report, sizeof(report)) == sizeof(report));
+    assert(!pxa_read_u64(report) && !pxa_read_u64(report + 8) && !pxa_read_u32(report + 68));
     assert(pxa_handle_close(runtime, component, handle) == PXA_STATUS_OK);
     assert(pxa_component_finish_event(runtime, component, 1) == PXA_STATUS_OK);
 
@@ -260,8 +313,8 @@ int main(void) {
     assert((int32_t)pxa_read_u32(event.payload.data) ==
            PXA_STATUS_UNSUPPORTED);
     assert(pxa_event_consume(runtime, component, view.token) == PXA_STATUS_OK);
-    assert(backend.creates == 3 && backend.uploads == 1 &&
-           backend.submits == 1 && backend.queries == 1 && backend.closes == 3);
+    assert(backend.creates == 3 && backend.uploads == 3 &&
+           backend.submits == 11 && backend.queries == 3 && backend.closes == 3);
 
     /* Core v1 creates the native resource directly, even after every free
      * slot has passed the legacy 16-bit generation range. */

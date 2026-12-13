@@ -34,6 +34,15 @@ struct pxa_game_render_service {
     void *clock_context;
 };
 
+typedef struct {
+    uint64_t textures, uploaded_bytes, submit_id;
+    pxa_status_t submit_status, upload_status;
+    uint32_t upload_size, upload_failures, blocked, binding_revision;
+    uint8_t palette, upload_kind, upload_slot;
+    uint8_t tracing, count, cursor;
+    uint8_t samples[PXA_GAME_RENDER_TRACE_CAPACITY][24];
+} render_diagnostics_t;
+
 struct pxa_game_render_resource {
     uint32_t magic;
     pxa_game_render_service_t *service;
@@ -44,6 +53,7 @@ struct pxa_game_render_resource {
     uint32_t max_commands;
     uint64_t batches, rejected, commands, pixels, validation_us, execution_us;
     uint32_t last_validation_us, last_execution_us;
+    render_diagnostics_t diagnostics;
 };
 
 static int scale_valid(uint8_t scale) {
@@ -202,6 +212,7 @@ static pxa_game_render_resource_t *allocate_context(
         service->contexts[service->active_head].previous = cursor;
     service->active_head = cursor;
     resource->component = component;
+    memset(&resource->diagnostics, 0, sizeof(resource->diagnostics));
     return resource;
 }
 
@@ -329,9 +340,65 @@ static pxa_status_t bind_assets(pxa_game_render_resource_t *r,
     }
     status = pxa_status_normalize(r->service->backend.bind_assets(r->service->backend.context,
         r->provider_context, &replacement, mask, palette));
+    if (status == PXA_STATUS_OK) {
+        r->diagnostics.textures &= ~mask;
+        for (unsigned slot = 0; slot < PXA_RASTER_MAX_TEXTURES; ++slot)
+            if (replacement.textures[slot]) r->diagnostics.textures |= UINT64_C(1) << slot;
+        if (palette) r->diagnostics.palette = replacement.palette != NULL;
+        ++r->diagnostics.binding_revision;
+    }
 done:
     pxa_raster_bindings_release(&replacement);
     return status;
+}
+
+static pxa_status_t read_diagnostics(pxa_game_render_resource_t *resource, uint8_t *data) {
+    const render_diagnostics_t *stats = &resource->diagnostics;
+    pxa_raster_telemetry_t telemetry = {0};
+    pxa_status_t status = pxa_status_normalize(resource->service->backend.query(
+        resource->service->backend.context, resource->provider_context, &telemetry));
+    if (status != PXA_STATUS_OK) return status;
+    const pxa_raster_rejection_t *fault = &telemetry.last_rejection;
+    pxa_write_u64(data, stats->textures);
+    pxa_write_u64(data + 8, stats->uploaded_bytes);
+    pxa_write_u64(data + 16, stats->submit_id);
+    pxa_write_u64(data + 24, fault->frame_id);
+    pxa_write_u32(data + 32, fault->byte_offset);
+    pxa_write_u32(data + 36, fault->command_index);
+    data[40] = fault->opcode;
+    data[41] = fault->slot;
+    data[42] = fault->reason;
+    data[43] = stats->palette;
+    pxa_write_u32(data + 44, (uint32_t)stats->submit_status);
+    pxa_write_u32(data + 48, (uint32_t)stats->upload_status);
+    pxa_write_u32(data + 52, stats->upload_size);
+    pxa_write_u32(data + 56, stats->upload_failures);
+    pxa_write_u32(data + 60, stats->blocked);
+    data[64] = stats->upload_kind;
+    data[65] = stats->upload_slot;
+    pxa_write_u16(data + 66, 0);
+    pxa_write_u32(data + 68, stats->binding_revision);
+    return PXA_STATUS_OK;
+}
+
+static pxa_status_t submit_trace(pxa_game_render_resource_t *resource, uint8_t *data) {
+    render_diagnostics_t *stats = &resource->diagnostics;
+    uint32_t action = pxa_read_u32(data);
+    if (action > 2) return PXA_STATUS_INVALID_ARGUMENT;
+    if (action == 1) {
+        if (!resource->service->now_us) return PXA_STATUS_UNSUPPORTED;
+        stats->tracing = 1;
+        stats->cursor = stats->count = 0;
+    } else if (action == 2) stats->tracing = 0;
+    memset(data, 0, PXA_GAME_RENDER_TRACE_BYTES);
+    pxa_write_u32(data, stats->tracing);
+    pxa_write_u32(data + 4, stats->count);
+    for (unsigned index = 0; index < stats->count; ++index) {
+        unsigned slot = (stats->cursor + PXA_GAME_RENDER_TRACE_CAPACITY - stats->count + index)
+                        % PXA_GAME_RENDER_TRACE_CAPACITY;
+        memcpy(data + 8 + index * 24, stats->samples[slot], 24);
+    }
+    return PXA_STATUS_OK;
 }
 
 static int32_t context_io(void *context, uint32_t operation, uint8_t *data,
@@ -342,16 +409,54 @@ static int32_t context_io(void *context, uint32_t operation, uint8_t *data,
     if (data == NULL) return PXA_STATUS_INVALID_ARGUMENT;
     if (resource->max_commands)
         return compute_context_io(resource, operation, data, size);
-    if (operation == PXA_GAME_RENDER_IO_BIND_ASSETS) {
+    render_diagnostics_t *stats = &resource->diagnostics;
+    if (operation == PXA_GAME_RENDER_IO_DIAGNOSTICS) {
+        if (size != PXA_GAME_RENDER_DIAGNOSTICS_BYTES) return PXA_STATUS_INVALID_ARGUMENT;
+        status = read_diagnostics(resource, data);
+    } else if (operation == PXA_GAME_RENDER_IO_SUBMIT_TRACE) {
+        if (size != PXA_GAME_RENDER_TRACE_BYTES) return PXA_STATUS_INVALID_ARGUMENT;
+        status = submit_trace(resource, data);
+    } else if (operation == PXA_GAME_RENDER_IO_BIND_ASSETS) {
         status = bind_assets(resource, data, size);
     } else if (operation == PXA_GAME_RENDER_IO_UPLOAD) {
         status = pxa_status_normalize(resource->service->backend.upload(
             resource->service->backend.context, resource->provider_context,
             data, size));
+        stats->upload_status = status;
+        stats->upload_kind = size >= 9 ? data[8] : 0;
+        stats->upload_slot = size >= 10 ? data[9] : UINT8_MAX;
+        stats->upload_size = (uint32_t)size;
+        if (status != PXA_STATUS_OK) ++stats->upload_failures;
+        else {
+            stats->uploaded_bytes += size;
+            pxa_raster_upload_view_t upload;
+            if (pxa_raster_decode_upload(data, size, &upload) == PXA_STATUS_OK) {
+                if (upload.kind == PXA_RASTER_UPLOAD_TEXTURE_INDEX8 ||
+                    upload.kind == PXA_RASTER_UPLOAD_TEXTURE_REGION)
+                    stats->textures |= UINT64_C(1) << upload.slot;
+                else stats->palette = 1;
+                ++stats->binding_revision;
+            }
+        }
     } else if (operation == PXA_GAME_RENDER_IO_SUBMIT) {
+        uint64_t start = stats->tracing ? now_us(resource->service) : 0;
+        stats->submit_id = size >= PXA_RASTER_DRAW_HEADER_BYTES ? pxa_read_u64(data + 20) : 0;
         status = pxa_status_normalize(resource->service->backend.submit(
             resource->service->backend.context, resource->provider_context,
             data, size));
+        stats->submit_status = status;
+        if (status == PXA_STATUS_WOULD_BLOCK) ++stats->blocked;
+        if (stats->tracing) {
+            uint64_t end = now_us(resource->service);
+            uint64_t elapsed = end >= start ? end - start : 0;
+            uint8_t *sample = stats->samples[stats->cursor];
+            pxa_write_u64(sample, stats->submit_id);
+            pxa_write_u64(sample + 8, start);
+            pxa_write_u32(sample + 16, elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed);
+            pxa_write_u32(sample + 20, (uint32_t)status);
+            stats->cursor = (stats->cursor + 1u) % PXA_GAME_RENDER_TRACE_CAPACITY;
+            if (stats->count < PXA_GAME_RENDER_TRACE_CAPACITY) ++stats->count;
+        }
     } else if (operation == PXA_GAME_RENDER_IO_TELEMETRY) {
         pxa_raster_telemetry_t telemetry;
         if (size != PXA_GAME_RENDER_TELEMETRY_BYTES)
@@ -442,7 +547,7 @@ static pxa_status_t create_context(pxa_game_render_service_t *service,
         return status;
     }
     if (provider_context == 0 ||
-        (capabilities & ~PXA_RASTER_CAP_KNOWN_MASK) != 0) {
+        (capabilities & ~PXA_RASTER_CONTEXT_CAP_KNOWN_MASK) != 0) {
         if (provider_context != 0)
             service->backend.close(service->backend.context, provider_context);
         release_context(context);

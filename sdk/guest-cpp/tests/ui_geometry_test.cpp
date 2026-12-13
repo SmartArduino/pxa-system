@@ -9,6 +9,24 @@ using namespace pxa::ui;
 extern "C" std::int32_t pxa_test_control(const std::uint8_t*, std::uint32_t) { std::abort(); }
 extern "C" std::int32_t pxa_io(std::uint64_t, std::uint32_t, std::uint8_t*, std::uint32_t) { std::abort(); }
 int main() {
+    DisplayMetrics circle;
+    circle.width=300; circle.height=200; circle.shape=2;
+    auto band=safe_span(circle,40,160);
+    assert(band.x==70 && band.width==160 && band.y==40 && band.height==120);
+    assert(safe_span(circle,90,110).width==198);
+    assert(!safe_span(circle,0,20).width && !safe_span(circle,20,20).width);
+    circle.system_gestures={90,0,0,20};
+    assert(safe_span(circle,40,160,GestureAvoidance::all).width==140);
+    assert(!safe_span(circle,160,181).height);
+    assert(safe_span(circle,160,181,GestureAvoidance::none).height==21);
+    circle.width=200; circle.height=300;
+    assert(!safe_span(circle,49,90).width && safe_span(circle,90,210).width==160);
+    DisplayMetrics asymmetric;
+    asymmetric.corners={50,0,40,0};
+    asymmetric.system_bars={4,5,8,4};
+    assert(safe_span(asymmetric,10,40).x==20);
+    assert(safe_span(asymmetric,180,232).width==296-4-16);
+    assert(!safe_span(asymmetric,INT32_MIN,INT32_MAX).width);
     DisplayMetrics d; d.width=300;d.height=240;d.safe={150,10,20,30};
     auto r=safe_rectangle(d); assert(r.x==150 && r.width==130 && r.y==10 && r.height==200);
     r=interactive_rectangle(d,{16,20,0,36});

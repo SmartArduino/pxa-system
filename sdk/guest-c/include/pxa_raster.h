@@ -42,9 +42,12 @@ typedef uint64_t pxa_raster_handle_t;
  * per-vertex depth, so faces need no subdivision to stay undistorted. */
 #define PXA_RASTER_CAP_PAINTER_PERSPECTIVE UINT32_C(16384)
 #define PXA_RASTER_CAP_PAINTER_DEPTH UINT32_C(32768)
+#define PXA_RASTER_CAP_REGION_UPLOAD UINT32_C(65536)
 #define PXA_RASTER_UPLOAD_PALETTE_RGB565 UINT8_C(1)
 #define PXA_RASTER_UPLOAD_TEXTURE_INDEX8 UINT8_C(2)
 #define PXA_RASTER_UPLOAD_LIT_PALETTE_RGB565 UINT8_C(3)
+#define PXA_RASTER_UPLOAD_TEXTURE_REGION UINT8_C(4)
+#define PXA_RASTER_UPLOAD_PALETTE_ROWS UINT8_C(5)
 #define PXA_RASTER_UPLOAD_HEADER_BYTES UINT32_C(20)
 #define PXA_RASTER_DRAW_HEADER_BYTES UINT32_C(32)
 #define PXA_RASTER_RECORD_CLEAR_RGB565 UINT8_C(1)
@@ -146,30 +149,50 @@ static inline void pxa_raster_copy_bytes(uint8_t *destination,
                                          const uint8_t *source,
                                          size_t size) {
     size_t index;
-    for (index = 0; index < size; ++index) destination[index] = source[index];
+    if ((uintptr_t)destination > (uintptr_t)source && (uintptr_t)destination - (uintptr_t)source < size) {
+        for (index = size; index > 0; --index) destination[index - 1] = source[index - 1];
+    } else {
+        for (index = 0; index < size; ++index) destination[index] = source[index];
+    }
+}
+
+static inline int32_t pxa_raster_upload_at(
+    pxa_raster_handle_t context_handle, uint8_t kind, uint8_t slot,
+    uint16_t left, uint16_t top, uint16_t width,
+    uint16_t height, const uint8_t *payload, uint32_t payload_bytes,
+    uint8_t *scratch, uint32_t scratch_capacity) {
+    uint32_t total = PXA_RASTER_UPLOAD_HEADER_BYTES + payload_bytes;
+    if (context_handle == 0 || payload == NULL || scratch == NULL ||
+        total < payload_bytes || total > scratch_capacity ||
+        (!width || !height || left + width > 256 || top + height > 256) ||
+        (kind == PXA_RASTER_UPLOAD_TEXTURE_REGION &&
+         (slot >= PXA_RASTER_MAX_TEXTURES || payload_bytes != (uint32_t)width * height)) ||
+        (kind == PXA_RASTER_UPLOAD_PALETTE_ROWS &&
+         (slot || left || width != 256 || payload_bytes != 512u * height)) ||
+        ((left || top) && kind != PXA_RASTER_UPLOAD_TEXTURE_REGION &&
+         kind != PXA_RASTER_UPLOAD_PALETTE_ROWS))
+        return PXA_STATUS_INVALID_ARGUMENT;
+    if (payload != scratch + PXA_RASTER_UPLOAD_HEADER_BYTES)
+        pxa_raster_copy_bytes(scratch + PXA_RASTER_UPLOAD_HEADER_BYTES, payload, payload_bytes);
+    pxa_game_render_store_u32(scratch, PXA_RASTER_UPLOAD_MAGIC);
+    pxa_game_render_store_u16(scratch + 4, PXA_RASTER_ABI_MAJOR);
+    pxa_game_render_store_u16(scratch + 6, PXA_RASTER_ABI_MINOR);
+    scratch[8] = kind;
+    scratch[9] = slot;
+    scratch[10] = (uint8_t)left;
+    scratch[11] = (uint8_t)top;
+    pxa_game_render_store_u16(scratch + 12, width);
+    pxa_game_render_store_u16(scratch + 14, height);
+    pxa_game_render_store_u32(scratch + 16, payload_bytes);
+    return pxa_game_render_upload(context_handle, scratch, total);
 }
 
 static inline int32_t pxa_raster_upload(
     pxa_raster_handle_t context_handle, uint8_t kind, uint8_t slot, uint16_t width,
     uint16_t height, const uint8_t *payload, uint32_t payload_bytes,
     uint8_t *scratch, uint32_t scratch_capacity) {
-    uint32_t total = PXA_RASTER_UPLOAD_HEADER_BYTES + payload_bytes;
-    if (context_handle == 0 || payload == NULL || scratch == NULL ||
-        total < payload_bytes || total > scratch_capacity)
-        return PXA_STATUS_INVALID_ARGUMENT;
-    pxa_game_render_store_u32(scratch, PXA_RASTER_UPLOAD_MAGIC);
-    pxa_game_render_store_u16(scratch + 4, PXA_RASTER_ABI_MAJOR);
-    pxa_game_render_store_u16(scratch + 6, PXA_RASTER_ABI_MINOR);
-    scratch[8] = kind;
-    scratch[9] = slot;
-    pxa_game_render_store_u16(scratch + 10, 0);
-    pxa_game_render_store_u16(scratch + 12, width);
-    pxa_game_render_store_u16(scratch + 14, height);
-    pxa_game_render_store_u32(scratch + 16, payload_bytes);
-    if (payload != scratch + PXA_RASTER_UPLOAD_HEADER_BYTES)
-        pxa_raster_copy_bytes(scratch + PXA_RASTER_UPLOAD_HEADER_BYTES,
-                              payload, payload_bytes);
-    return pxa_game_render_upload(context_handle, scratch, total);
+    return pxa_raster_upload_at(context_handle, kind, slot, 0, 0, width, height,
+                                payload, payload_bytes, scratch, scratch_capacity);
 }
 
 static inline int32_t pxa_raster_upload_palette_rgb565(

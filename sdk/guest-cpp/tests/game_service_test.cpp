@@ -1,5 +1,6 @@
 #include "../../testing/pxa_control_capture.h"
 #include <pxa/app.hpp>
+#include <pxa/game_plan.hpp>
 
 #include <array>
 #include <cassert>
@@ -108,7 +109,50 @@ static void deliver(std::int32_t status) {
                pxa::wire::header_bytes + payload_size) == 1);
 }
 
+static void test_plan() {
+    using namespace pxa::game;
+    constexpr PlanBudget budget{.internal = {1024, 512}, .external = {10000, 6000, 100, 500},
+                                .capabilities = 0};
+    constexpr std::array<AssetGroup, 3> groups{{
+        {.internal = {512, 512}, .external = {400, 400, 60}, .texture_mask = 1, .palette = true},
+        {.internal = {}, .external = {6500, 6500}, .texture_mask = 2},
+        {.internal = {}, .external = {200, 200}, .texture_mask = 2}}};
+    constexpr RenderCandidate base{.options = {.width = 40, .height = 40, .borrow_commands = true,
+                                               .max_draw_bytes = 1024},
+                                   .required_groups = 1, .preferred_groups = 6};
+    static_assert(estimate(base, groups, budget).selected_groups == 5);
+    auto large = base;
+    large.options.scratch = Scratch::depth16;
+    std::array candidates{large, base};
+    std::array<PlanEstimate, 2> reports{};
+    auto selected = plan(candidates, groups, budget, reports);
+    assert(selected && *selected == 1 && reports[0].reason == PlanReason::reserve);
+    assert(reports[1].external.resident == 7000 && reports[1].external.peak == 7560);
+    assert(reports[1].first_omission == PlanReason::largest_block);
+    assert(reports[1].texture_mask == 3 && reports[1].palette);
+    auto limited = budget;
+    limited.external.retiring = 3200;
+    assert(plan(candidates, groups, limited, reports).error() == pxa::Error::resource_limit);
+    assert(reports[1].reason == PlanReason::in_flight);
+    limited = budget;
+    limited.texture_slots = 0;
+    assert(estimate(base, groups, limited).reason == PlanReason::slot_limit);
+    auto queued = base;
+    queued.options.borrow_commands = false;
+    assert(estimate(queued, groups, budget).external.resident == 6400 + 400 + 3072);
+    queued.options.width = queued.options.height = UINT16_MAX;
+    assert(estimate(queued, groups, budget).external.resident > UINT32_MAX);
+    auto conflict = base;
+    conflict.required_groups = 6;
+    conflict.preferred_groups = 0;
+    assert(estimate(conflict, groups, budget).reason == PlanReason::binding_conflict);
+    conflict.required_groups = 8;
+    assert(estimate(conflict, groups, budget).reason == PlanReason::invalid);
+    assert(plan(candidates, groups, budget, {}).error() == pxa::Error::invalid_argument);
+}
+
 int main() {
+    test_plan();
     assert(pxa_app_start(nullptr, 0) == 0);
     deliver(0);
     assert(created && closes == 1);

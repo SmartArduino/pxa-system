@@ -1,5 +1,5 @@
 {
-  "version": "0.12.1",
+  "version": "0.12.2",
   "target": "browser",
   "engine": "webassembly",
   "core": "pxa.core.v2",
@@ -96,6 +96,8 @@
     },
     "gameRender": {
       "raster": true,
+      "textureRegionUpload": true,
+      "rejectionDiagnostics": true,
       "indexedBlit": true,
       "priorityTiles": true
     },

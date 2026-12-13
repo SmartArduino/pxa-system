@@ -26,6 +26,7 @@
 #include "esp_log.h"
 #include "esp_mmu_map.h"
 #include "soc/ext_mem_defs.h"
+#include "pxa_code_pages.h"
 
 #define PXA_WAMR_MEMMAP_TAG "PXA_WAMR_MEMMAP"
 #define PXA_EXT_ICACHE_LINE_SIZE 32U
@@ -110,19 +111,24 @@ os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
         }
         map_size = (size + page_size - 1U) & ~(page_size - 1U);
 
-        /* TLSF splits and returns the leading alignment gap to the heap. */
-        dbus_code = heap_caps_aligned_alloc(
-            page_size, map_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        dbus_code = pxa_alloc_code_pages(page_size, map_size);
         if (!dbus_code) {
+            ESP_LOGE(PXA_WAMR_MEMMAP_TAG,
+                     "AOT code allocation failed: map=%u free=%u largest=%u",
+                     (unsigned)map_size, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
             return NULL;
         }
 
-        if (esp_mmu_vaddr_to_paddr(dbus_code, &paddr, &target) != ESP_OK
-            || target != MMU_TARGET_PSRAM0
-            || paddr % page_size != 0
-            || esp_mmu_map(paddr, map_size, target, MMU_MEM_CAP_EXEC,
-                           ESP_MMU_MMAP_FLAG_PADDR_SHARED,
-                           &ibus_code) != ESP_OK) {
+        esp_err_t status = esp_mmu_vaddr_to_paddr(dbus_code, &paddr, &target);
+        if (status == ESP_OK && (target != MMU_TARGET_PSRAM0 || paddr % page_size))
+            status = ESP_ERR_INVALID_ARG;
+        if (status == ESP_OK)
+            status = esp_mmu_map(paddr, map_size, target, MMU_MEM_CAP_EXEC,
+                                 ESP_MMU_MMAP_FLAG_PADDR_SHARED, &ibus_code);
+        if (status != ESP_OK) {
+            ESP_LOGE(PXA_WAMR_MEMMAP_TAG, "AOT code mapping failed: map=%u err=%s",
+                     (unsigned)map_size, esp_err_to_name(status));
             heap_caps_free(dbus_code);
             return NULL;
         }

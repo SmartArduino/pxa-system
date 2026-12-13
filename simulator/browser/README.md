@@ -1,4 +1,8 @@
-# PXA Browser Host 0.11.0 (experimental)
+# PXA Browser Host 0.12.2 (experimental)
+
+Version 0.12.2 supports raster texture region uploads and detailed draw-list
+rejections. Guests must query the raster context capabilities before using
+partial updates. Older guests can continue to upload complete textures.
 
 Runs standard PXA Core 2 WebAssembly applications in the browser VM. A separate
 Emscripten module builds the existing libpxa Core, platform services and

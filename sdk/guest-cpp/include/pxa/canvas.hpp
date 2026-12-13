@@ -18,6 +18,24 @@ struct CanvasRegion {
     constexpr bool operator==(const CanvasRegion&) const noexcept = default;
 };
 
+struct SliceCaps {
+    std::uint16_t left, top, right, bottom;
+};
+
+namespace detail {
+inline bool valid_source(const Asset& atlas, CanvasRegion source) noexcept {
+    const auto& image = atlas.descriptor();
+    return atlas && image.kind == AssetKind::image && source.x >= 0 && source.y >= 0 &&
+        source.width > 0 && source.height > 0 && source.x <= image.width - source.width &&
+        source.y <= image.height - source.height;
+}
+
+inline std::int64_t scale_edge(std::int64_t edge, std::int64_t extent,
+                               std::int64_t original) noexcept {
+    return (edge * extent + original / 2) / original;
+}
+}
+
 // Commands occupy their final WRITE packet. No intermediate display list or
 // heap allocation is needed; Capacity is the application's explicit budget.
 template<std::size_t Capacity = 480>
@@ -183,6 +201,81 @@ public:
                           ImageSampling sampling = ImageSampling::smooth) noexcept {
         if (asset.descriptor().kind != AssetKind::image) return fail(Error::invalid_argument);
         return image(box, asset.handle(), fit, opacity, sampling);
+    }
+    CanvasCommands& image_region(CanvasRegion box, const Asset& atlas, CanvasRegion source,
+        ImageFit fit = ImageFit::contain, std::uint8_t opacity = 255,
+        ImageSampling sampling = ImageSampling::nearest, std::uint32_t reveal_q16 = 65536) noexcept {
+        if (error_) return *this;
+        if (!detail::valid_source(atlas, source) || box.width <= 0 || box.height <= 0 ||
+            std::uint8_t(fit) > 2 || std::uint8_t(sampling) > 1 || reveal_q16 > 65536)
+            return fail(Error::invalid_argument);
+        using detail::scale_edge;
+        const auto visible = scale_edge(reveal_q16, box.width, 65536);
+        if (!visible || !opacity) return *this;
+        std::int64_t width = box.width, height = box.height;
+        if (fit != ImageFit::stretch) {
+            const bool wider = width * source.height > height * source.width;
+            if (wider == (fit == ImageFit::contain))
+                width = std::max<std::int64_t>(1, scale_edge(source.width, height, source.height));
+            else height = std::max<std::int64_t>(1, scale_edge(source.height, width, source.width));
+        }
+        if (width > INT32_MAX || height > INT32_MAX) return fail(Error::limit_exceeded);
+        const auto left = box.x + (box.width - width) / 2;
+        const auto top = box.y + (box.height - height) / 2;
+        const auto clip_left = std::max<std::int64_t>(left, box.x);
+        const auto clip_top = std::max<std::int64_t>(top, box.y);
+        const auto clip_right = std::min(left + width, box.x + visible);
+        const auto clip_bottom = std::min(top + height, std::int64_t(box.y) + box.height);
+        if (clip_left >= clip_right) return *this;
+        const auto& image = atlas.descriptor();
+        const auto origin_x = left - scale_edge(source.x, width, source.width);
+        const auto origin_y = top - scale_edge(source.y, height, source.height);
+        const auto sheet_width = scale_edge(image.width, width, source.width);
+        const auto sheet_height = scale_edge(image.height, height, source.height);
+        if (origin_x < INT32_MIN || origin_y < INT32_MIN || sheet_width > INT32_MAX ||
+            sheet_height > INT32_MAX || origin_x + sheet_width > INT32_MAX ||
+            origin_y + sheet_height > INT32_MAX || clip_right > INT32_MAX || clip_bottom > INT32_MAX ||
+            packet_.size() - used_ < 54) return fail(Error::limit_exceeded);
+        return clip({int(clip_left), int(clip_top), int(clip_right-clip_left), int(clip_bottom-clip_top)})
+            .image({int(origin_x), int(origin_y), int(sheet_width), int(sheet_height)},
+                   atlas, ImageFit::stretch, opacity, sampling).pop_clip();
+    }
+    CanvasCommands& meter(CanvasRegion box, const Asset& atlas, CanvasRegion rail,
+                          CanvasRegion fill, std::uint32_t value_q16,
+                          ImageSampling sampling = ImageSampling::nearest) noexcept {
+        const auto start = used_;
+        image_region(box, atlas, rail, ImageFit::stretch, 255, sampling);
+        image_region(box, atlas, fill, ImageFit::stretch, 255, sampling, value_q16);
+        if (error_) used_ = start;
+        return *this;
+    }
+    CanvasCommands& nine_patch(CanvasRegion box, const Asset& atlas, CanvasRegion source,
+                               SliceCaps caps, std::uint8_t opacity = 255,
+                               ImageSampling sampling = ImageSampling::nearest) noexcept {
+        const int horizontal = caps.left + caps.right, vertical = caps.top + caps.bottom;
+        if (!detail::valid_source(atlas, source) || horizontal >= source.width || vertical >= source.height ||
+            box.width <= 0 || box.height <= 0 || box.x > INT32_MAX - box.width || box.y > INT32_MAX - box.height)
+            return fail(Error::invalid_argument);
+        int numerator = 1, denominator = 1;
+        if (horizontal > box.width) { numerator = box.width; denominator = horizontal; }
+        if (std::int64_t(vertical) * numerator > std::int64_t(box.height) * denominator) {
+            numerator = box.height; denominator = vertical;
+        }
+        auto scaled = [&](int edge) { return int(detail::scale_edge(edge, numerator, denominator)); };
+        const int src_x[] = {0, caps.left, source.width-caps.right, source.width};
+        const int src_y[] = {0, caps.top, source.height-caps.bottom, source.height};
+        const int dst_x[] = {0, scaled(caps.left), box.width-scaled(horizontal)+scaled(caps.left), box.width};
+        const int dst_y[] = {0, scaled(caps.top), box.height-scaled(vertical)+scaled(caps.top), box.height};
+        const auto start = used_;
+        for (int row = 0; row < 3; ++row) for (int col = 0; col < 3; ++col) {
+            const int width = dst_x[col+1] - dst_x[col], height = dst_y[row+1] - dst_y[row];
+            if (!width || !height) continue;
+            image_region({box.x + dst_x[col], box.y + dst_y[row], width, height}, atlas,
+                {source.x + src_x[col], source.y + src_y[row], src_x[col+1]-src_x[col],
+                 src_y[row+1]-src_y[row]}, ImageFit::stretch, opacity, sampling);
+            if (error_) { used_ = start; return *this; }
+        }
+        return *this;
     }
     CanvasCommands& pop_clip() noexcept {
         if (!clip_depth_) return fail(Error::bad_state);

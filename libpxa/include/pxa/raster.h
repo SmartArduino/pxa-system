@@ -54,6 +54,8 @@ extern "C" {
  * it ignores the depth and keeps the screen-linear mapping. */
 #define PXA_RASTER_CAP_PAINTER_PERSPECTIVE UINT32_C(16384)
 #define PXA_RASTER_CAP_PAINTER_DEPTH UINT32_C(32768)
+#define PXA_RASTER_CAP_REGION_UPLOAD UINT32_C(65536)
+#define PXA_RASTER_CONTEXT_CAP_KNOWN_MASK (PXA_RASTER_CAP_KNOWN_MASK | PXA_RASTER_CAP_REGION_UPLOAD)
 #define PXA_RASTER_CAP_KNOWN_MASK                                      \
     (PXA_RASTER_CAP_FLAT_QUAD | PXA_RASTER_CAP_TEXTURED_QUAD |        \
      PXA_RASTER_CAP_ADDITIVE_SPRITE | PXA_RASTER_CAP_SPRITE_BATCH |   \
@@ -67,6 +69,8 @@ extern "C" {
 #define PXA_RASTER_UPLOAD_PALETTE_RGB565 UINT8_C(1)
 #define PXA_RASTER_UPLOAD_TEXTURE_INDEX8 UINT8_C(2)
 #define PXA_RASTER_UPLOAD_LIT_PALETTE_RGB565 UINT8_C(3)
+#define PXA_RASTER_UPLOAD_TEXTURE_REGION UINT8_C(4)
+#define PXA_RASTER_UPLOAD_PALETTE_ROWS UINT8_C(5)
 #define PXA_RASTER_UPLOAD_HEADER_BYTES UINT32_C(20)
 
 #define PXA_RASTER_DRAW_HEADER_BYTES UINT32_C(32)
@@ -129,6 +133,7 @@ typedef struct {
     uint16_t height;
     const uint8_t *payload;
     uint32_t payload_bytes;
+    uint8_t origin_x, origin_y;
 } pxa_raster_upload_view_t;
 
 typedef struct {
@@ -157,6 +162,21 @@ typedef struct {
     uint8_t scratch_mode;
 } pxa_raster_target_t;
 
+enum {
+    PXA_RASTER_REJECT_HEADER = 1,
+    PXA_RASTER_REJECT_RECORD = 2,
+    PXA_RASTER_REJECT_TEXTURE = 3,
+    PXA_RASTER_REJECT_PALETTE = 4,
+    PXA_RASTER_REJECT_DEGENERATE = 5,
+    PXA_RASTER_REJECT_STALE = 6
+};
+
+typedef struct {
+    uint64_t frame_id;
+    uint32_t byte_offset, command_index;
+    uint8_t opcode, slot, reason;
+} pxa_raster_rejection_t;
+
 typedef struct {
     uint64_t submitted_frames;
     uint64_t draw_list_bytes;
@@ -175,6 +195,7 @@ typedef struct {
     uint32_t last_host_raster_us;
     uint64_t rendered_frames;
     uint64_t visible_frames;
+    pxa_raster_rejection_t last_rejection;
 } pxa_raster_telemetry_t;
 
 typedef struct {
@@ -196,6 +217,10 @@ pxa_status_t pxa_raster_validate_draw_list(
     const uint8_t *bytes, size_t size, const pxa_raster_target_t *target,
     const pxa_raster_resources_t *resources,
     pxa_raster_draw_list_view_t *output);
+pxa_status_t pxa_raster_validate_draw_list_detailed(
+    const uint8_t *bytes, size_t size, const pxa_raster_target_t *target,
+    const pxa_raster_resources_t *resources, pxa_raster_draw_list_view_t *output,
+    pxa_raster_rejection_t *rejection);
 void pxa_raster_execute_draw_list(const uint8_t *bytes,
                                   const pxa_raster_draw_list_view_t *list,
                                   const pxa_raster_target_t *target,

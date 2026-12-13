@@ -67,7 +67,7 @@ pxa_status_t pxa_wamr_read_aot(pxa_wamr_artifact_reader_t *reader,
     uint64_t offset = sizeof(header);
     unsigned count = 1;
     pxa_status_t status = PXA_STATUS_UNSUPPORTED;
-    int allocation_failed = 0;
+    const aot_section_t *failed_section = NULL;
     int reserved = 0;
     (void)pinned;(void)host_heap_size;(void)reserved;
 #if defined(__APPLE__)
@@ -112,7 +112,7 @@ pxa_status_t pxa_wamr_read_aot(pxa_wamr_artifact_reader_t *reader,
         aot_section_t *section = &sections[count++];
         const uint64_t body_offset = offset;
         offset += size;
-        if (allocation_failed) continue;
+        if (failed_section) continue;
         section->section_type = (int)type;
         section->section_body_size = size;
         uint8_t memory[24];
@@ -164,7 +164,7 @@ pxa_status_t pxa_wamr_read_aot(pxa_wamr_artifact_reader_t *reader,
         if (!section->section_body) {
             /* A later custom section may still work with the buffered
              * loader. Examine only the remaining headers on this path. */
-            allocation_failed = 1;
+            failed_section = section;
             continue;
         }
         uint8_t *destination = section->section_body;
@@ -191,7 +191,12 @@ pxa_status_t pxa_wamr_read_aot(pxa_wamr_artifact_reader_t *reader,
         sections[count - 2].next = section;
     }
     if (count != SECTION_COUNT) { status = PXA_STATUS_UNSUPPORTED; goto done; }
-    if (allocation_failed) { status = PXA_STATUS_RESOURCE_LIMIT; goto done; }
+    if (failed_section) {
+        if (error_size) snprintf(error, error_size, "AOT allocation failed: section=%u bytes=%u pinned=%d",
+            (unsigned)failed_section->section_type, (unsigned)failed_section->section_body_size, reserved);
+        status = PXA_STATUS_RESOURCE_LIMIT;
+        goto done;
+    }
     /* The patched section API consumes TEXT on both success and failure,
      * clones initial data before returning, and flushes the instruction cache.
      * Other section buffers remain ours and are promptly discarded. */

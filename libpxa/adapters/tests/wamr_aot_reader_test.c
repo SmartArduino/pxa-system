@@ -65,11 +65,13 @@ static void *reallocate(void *p,unsigned int size) {
 }
 #if defined(PXA_TEST_WRAP_MMAP)
 static struct {void *address; size_t size;} mappings[16];
+static int deny_text;
 /* WAMR's Linux os_file_handle is int. Keep private platform configuration out
  * of this consumer; the GNU linker wrappers are enabled only on Linux. */
 void *__real_os_mmap(void *, size_t, int, int, int);
 void __real_os_munmap(void *, size_t);
 void *__wrap_os_mmap(void *hint, size_t size, int prot, int flags, int file) {
+    if (deny_text && (prot & 4)) return NULL;
     void *p=__real_os_mmap(hint,size,prot,flags,file);
     if(p && (prot & 4)) {
         unsigned n=0;while(n<16 && mappings[n].address)++n;assert(n<16);
@@ -127,6 +129,9 @@ static wasm_module_t load(Source *source, pxa_status_t *status, int *buffered) {
     if (*status == PXA_STATUS_OK)
         *status = pxa_wamr_read_aot(&reader, header, &module, buffered,
                                    pinned, 16384, error, sizeof(error));
+#if defined(PXA_TEST_WRAP_MMAP)
+    if (deny_text) assert(strstr(error, "AOT allocation failed: section=2 bytes="));
+#endif
 #ifdef PXA_WAMR_TEST_LOAD_MEMORY
     if (*buffered) assert(!load_arena);
     pxa_wamr_load_memory_ready();
@@ -217,6 +222,19 @@ int main(void) {
     assert(wasm_runtime_full_init(&init));
     size_t runtime_base=runtime_bytes;
     check_relocation_stream(original, length, runtime_base);
+#if defined(PXA_TEST_WRAP_MMAP)
+    {
+        memcpy(input, original, length);
+        Source blocked = { .bytes=input, .size=length };
+        pxa_status_t mapping_status;
+        int fallback;
+        deny_text = 1;
+        assert(!load(&blocked, &mapping_status, &fallback));
+        deny_text = 0;
+        assert(mapping_status == PXA_STATUS_RESOURCE_LIMIT && !fallback);
+        assert(!mapped_bytes && runtime_bytes == runtime_base);
+    }
+#endif
     for (unsigned n=0;n<20;++n) {
 #ifdef PXA_WAMR_TEST_LOAD_MEMORY
         fail_reservation=n%3==0;fail_scratch=n%4==0;

@@ -36,10 +36,35 @@ extern "C" std::int32_t pxa_test_control(const std::uint8_t*, std::uint32_t) {
 extern "C" std::int32_t pxa_io(std::uint64_t handle, std::uint32_t operation,
                                   std::uint8_t* data, std::uint32_t size) {
     assert(handle == 77);
+    if (operation == 0x104) {
+        assert(size == 72);
+        auto* payload = reinterpret_cast<std::byte*>(data);
+        pxa::wire::put64(payload, std::uint64_t{1} << 47);
+        pxa::wire::put32(payload + 32, 27540);
+        data[42] = 5;
+        data[43] = 1;
+        pxa::wire::put32(payload + 44, std::uint32_t(-7));
+        return size;
+    }
+    if (operation == 0x105) {
+        assert(size == 200);
+        auto* payload = reinterpret_cast<std::byte*>(data);
+        pxa::wire::put32(payload + 4, data[0] == 1 ? 1 : 9);
+        pxa::wire::put64(payload + 8, 51);
+        pxa::wire::put32(payload + 28, std::uint32_t(-7));
+        return size;
+    }
     if (operation == 0x103) {
         ++binds;
         assert(size == 28 || size == 16);
         assert(pxa::wire::get16(reinterpret_cast<std::byte*>(data)) == (size == 28 ? 2 : 1));
+        if (data[5] == 8) {
+            const auto* payload = reinterpret_cast<const std::byte*>(data);
+            assert(size == 28 && data[4] == unsigned(pxa::AssetKind::texture));
+            assert(pxa::wire::get64(payload + 8) == 11);
+            assert(data[16] == unsigned(pxa::AssetKind::palette) && data[17] == 0);
+            assert(pxa::wire::get64(payload + 20) == 0);
+        }
         if (bind_result) return bind_result;
         return size;
     }
@@ -72,6 +97,14 @@ int main() {
     pxa::Transport transport;
     transport.phase(pxa::Phase::event);
     pxa::game::Renderer renderer(transport, 77, 1 | 2 | 8 | 16 | 32);
+    auto stats = renderer.diagnostics();
+    assert(stats && stats->resident({47}) && !stats->resident({255}) && stats->palette_resident);
+    assert(stats->last_rejection.reason == pxa::game::RejectionReason::degenerate);
+    assert(stats->last_rejection.byte_offset == 27540 && stats->submit_status == -7);
+    auto trace = renderer.submit_trace(pxa::game::TraceAction::start);
+    assert(trace && trace->enabled && trace->count == 1);
+    assert(trace->samples[0].frame_id == 51 && trace->samples[0].status == -7);
+    assert(renderer.submit_trace().error() == pxa::Error::protocol_error);
     std::array<std::uint64_t, 1> textures{11};
     assert(renderer.bind_assets(textures, 12));
     assert(binds == 1);
@@ -91,6 +124,15 @@ int main() {
         bind_result = -11;
         assert(!renderer.bind_asset(texture));
         bind_result = 0;
+        std::array changes{pxa::game::BindingUpdate{pxa::AssetKind::texture, 8, 11},
+                           pxa::game::BindingUpdate{pxa::AssetKind::palette, 0, 0}};
+        assert(renderer.replace_set(changes));
+        const int after_update = binds;
+        changes[1] = changes[0];
+        assert(renderer.replace_set(changes).error() == pxa::Error::invalid_argument);
+        changes[1].slot = 16;
+        assert(renderer.replace_set(changes).error() == pxa::Error::unsupported);
+        assert(binds == after_update);
     }
 
     pxa::game::DrawBuffer<512> buffer;
@@ -113,7 +155,9 @@ int main() {
     frame.textured_quad({0}, quad_vertices, {.affine_uv = true});
     frame.triangles({0}, triangle_vertices);
     frame.solid_triangles(triangle_vertices, {0xf800});
+    assert(frame.pending_id() == 1);
     assert(frame.submit());
+    assert(frame.pending_id() == 0);
     assert(submits == 1 && last_draw_size == 32 + 8 + 24 + 28 + 56 + 48 + 48);
     assert(pxa::wire::get32(last_draw.data()) == 0x4c525850);
     assert(pxa::wire::get32(last_draw.data() + 12) == 59);
@@ -226,8 +270,17 @@ int main() {
     const std::array<pxa::game::Vertex, 4> collinear{{
         {.x_q4=0}, {.x_q4=16}, {.x_q4=32}, {.x_q4=48}}};
     auto invisible = polygon_renderer.frame(buffer);
-    invisible.clear({0}).solid_depth_polygon(collinear, {0});
+    invisible.clear({0}).solid_depth_polygon(collinear, {0}).solid_depth_quad(collinear, {0});
     assert(invisible.submit() && last_draw_size == 40);
+    auto tackle = renderer.frame(buffer);
+    tackle.clear({0});
+    assert(tackle.try_quad({1318,1914,1280,1933,1296,1925,1296,1925}, {1}) ==
+           pxa::game::PrimitiveResult::culled);
+    assert(tackle.bytes_used() == 40);
+    assert(tackle.try_quad({INT16_MIN,INT16_MIN,INT16_MAX,INT16_MIN,
+                            INT16_MAX,INT16_MAX,INT16_MIN,INT16_MAX}, {1}) ==
+           pxa::game::PrimitiveResult::encoded);
+    assert(tackle.submit() && last_draw_size == 64);
     auto invalid_polygon = renderer.frame(buffer);
     invalid_polygon.solid_depth_polygon(std::span{quad_vertices}.first(2), {0});
     assert(invalid_polygon.submit().error() == pxa::Error::invalid_argument);

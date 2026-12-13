@@ -3,6 +3,9 @@ set -euo pipefail
 test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 test_build="$(mktemp -d)"
 trap 'rm -rf "$test_build"' EXIT
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I"$test_dir/stubs" "$test_dir/code_pages_test.c" -o "$test_build/code_pages_test"
+"$test_build/code_pages_test"
 for cache_line in 64 128; do
   "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter \
     -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \

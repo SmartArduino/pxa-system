@@ -129,6 +129,49 @@ int main() {
         commands.reset();commands.image({0,0,64,36},77);
         auto default_begin=packets.size();assert(canvas.present(commands));
         assert(packets[default_begin+1][33]==std::byte{0});
+        {
+            pxa::Asset atlas(transport, 77, {.kind=pxa::AssetKind::image, .width=100, .height=80});
+            CanvasCommands<512> slices, expected;
+            slices.image_region({0,0,60,60},atlas,{20,10,40,20});
+            expected.clip({0,15,60,30}).image({-30,0,150,120},atlas,ImageFit::stretch,255,
+                                               ImageSampling::nearest).pop_clip();
+            assert(slices.same_commands(expected));
+            slices.reset(); expected.reset();
+            slices.image_region({0,0,60,60},atlas,{20,10,40,20},ImageFit::cover);
+            expected.clip({0,0,60,60}).image({-90,-30,300,240},atlas,ImageFit::stretch,255,
+                                              ImageSampling::nearest).pop_clip();
+            assert(slices.same_commands(expected));
+            slices.reset(); expected.reset();
+            slices.meter({0,0,80,10},atlas,{0,0,80,10},{0,10,80,10},16384);
+            expected.clip({0,0,80,10}).image({0,0,100,80},atlas,ImageFit::stretch,255,
+                                              ImageSampling::nearest).pop_clip();
+            expected.clip({0,0,20,10}).image({0,-10,100,80},atlas,ImageFit::stretch,255,
+                                              ImageSampling::nearest).pop_clip();
+            assert(slices.same_commands(expected));
+            slices.reset(); expected.reset();
+            slices.nine_patch({1,2,11,40},atlas,{0,0,40,40},{10,10,10,10});
+            const int edges[]={2,8,37,42};
+            for (int row=0;row<3;++row) {
+                int height=edges[row+1]-edges[row];
+                int source_top=row==0 ? 0 : row==1 ? 10 : 30;
+                int source_height=row==1 ? 20 : 10;
+                expected.image_region({1,edges[row],6,height},atlas,{0,source_top,10,source_height},ImageFit::stretch);
+                expected.image_region({7,edges[row],5,height},atlas,{30,source_top,10,source_height},ImageFit::stretch);
+            }
+            assert(slices.same_commands(expected));
+            slices.reset();
+            slices.nine_patch({0,0,80,60},atlas,{0,0,40,40},{10,10,10,10});
+            assert(slices.bytes_used()==9*54 && canvas.present(slices));
+            commands.reset();
+            commands.nine_patch({0,0,80,60},atlas,{0,0,40,40},{10,10,10,10});
+            assert(!commands.bytes_used() && canvas.present(commands).error()==pxa::Error::limit_exceeded);
+            commands.reset();
+            commands.image_region({0,0,1,1},atlas,{90,0,11,10});
+            assert(canvas.present(commands).error()==pxa::Error::invalid_argument);
+            commands.reset();
+            commands.image_region({INT32_MIN,0,40,10},atlas,{1,0,2,10},ImageFit::stretch);
+            assert(canvas.present(commands).error()==pxa::Error::limit_exceeded);
+        }
         for (auto fit : {ImageFit::contain,ImageFit{3}}) {
             commands.reset();commands.image({0,0,10,10},fit==ImageFit::contain?0:77,fit);
             const auto count=packets.size();assert(!canvas.present(commands));
