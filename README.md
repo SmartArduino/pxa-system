@@ -2,6 +2,8 @@
 
 [English](README.en.md) · [开发文档](docs/README.zh-CN.md) · [下载 DevKit](https://pxa.doit.am/docs/downloads/)
 
+> **PXA** is an Android-like app system for ESP32-class devices: signed app packages, sandboxed WebAssembly apps, a standard desktop and settings UI, a C++ SDK and a desktop simulator. **[Read this page in English →](README.en.md)**
+
 <picture><source media="(prefers-color-scheme: dark)" srcset="branding/dist/pxa-horizontal-dark.svg"><img src="branding/dist/pxa-horizontal-light.svg" alt="PXA" width="192" height="64"></picture>
 
 PXA（Portable eXecutable Application）是面向嵌入式设备的可移植应用系统。应用以签名 `.pxa` 包交付，在设备上独立安装和更新；系统提供统一的应用生命周期、界面、权限与服务接口。
@@ -18,6 +20,12 @@ PXA（Portable eXecutable Application）是面向嵌入式设备的可移植应�
 | <img src="docs/images/desktop.zh-CN.png" width="300" alt="PXA 桌面与独立安装的应用"> | <img src="docs/images/settings.zh-CN.png" width="300" alt="PXA 深色设置界面"> |
 
 真实标准 UI 模拟器画面。图中的应用来自 [pxa-apps](https://github.com/SmartArduino/pxa-apps)，独立于系统安装。
+
+## 真机演示
+
+<p align="center"><img src="https://raw.githubusercontent.com/SmartArduino/pxa-workspace/master/docs/images/pxa-store-install-espp4-a.gif" width="240" alt="ESPP4-A 开发板真机：从桌面打开商城，安装天气应用，首次联网时确认权限"></p>
+
+ESPP4-A 开发板真机录制（已加速）：从桌面打开商城，安装天气应用，应用首次联网时弹出权限确认。设备固件与网页烧录见 [pxa-workspace](https://github.com/SmartArduino/pxa-workspace#readme)。
 
 ## 创建第一个应用
 
@@ -82,6 +90,7 @@ ESP 固件与板级驱动在 [pxa-workspace](https://github.com/SmartArduino/pxa
 - [应用与协议模型](docs/zh-CN/app-protocol.md) · [可移植性与扩展](docs/zh-CN/portability.md)
 - [发行版与发布说明](https://github.com/SmartArduino/pxa-system/releases)
 - [缺陷反馈、功能建议与使用咨询](https://github.com/SmartArduino/pxa-system/issues/new/choose)，提供独立中文、英文表单
+- [讨论区](https://github.com/SmartArduino/pxa-system/discussions)：提问、交流与作品分享
 - 硬件：PXA 已适配 [ESPP4-A 开发板](https://github.com/SmartArduino/ESPP4-A)（ESP32-P4），购买：[淘宝](https://item.taobao.com/item.htm?id=1095988190697)（国内）· [Doiting 商城](https://www.doiting.com/product/esp32-p4-development-board-with-espp4-a-module-dual-core-risc-v-dual-band-wi-fi-6-bluetooth-5-4-mipi/)（海外）
 
 本仓库采用 [MIT 许可证](LICENSE)；第三方组件保留各自的许可声明。依赖变更遵循[系统许可证策略](docs/zh-CN/system-license-policy.md)。
