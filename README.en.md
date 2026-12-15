@@ -19,6 +19,12 @@ PXA (Portable eXecutable Application) is a portable application system for embed
 
 Captured from the real standard UI simulator. The apps shown come from [pxa-apps](https://github.com/SmartArduino/pxa-apps) and are installed separately from the system.
 
+## On a real device
+
+<p align="center"><img src="https://raw.githubusercontent.com/SmartArduino/pxa-workspace/master/docs/images/pxa-store-install-espp4-a.gif" width="240" alt="ESPP4-A dev board: opening the Store from the desktop, installing the Weather app and confirming its network permission"></p>
+
+Recorded on an ESPP4-A dev board and sped up: open the Store from the desktop, install the Weather app, then confirm its network permission on first use. The clip shows the Chinese UI; an English UI is included. For device firmware and browser flashing, see [pxa-workspace](https://github.com/SmartArduino/pxa-workspace/blob/master/README.en.md).
+
 ## Create your first app
 
 Choose a DevKit for your host from the [downloads page](https://pxa.doit.am/docs/downloads/) and follow the [setup guide](https://pxa.doit.am/docs/setup/) to add its `bin` directory to `PATH`. Then run:
@@ -86,5 +92,7 @@ ESP firmware and board drivers live in [pxa-workspace](https://github.com/SmartA
 - [Application and protocol model](docs/app-protocol.md) · [Portability and extensions](docs/portability.md)
 - [Releases and release notes](https://github.com/SmartArduino/pxa-system/releases)
 - [Bug reports, feature requests and questions](https://github.com/SmartArduino/pxa-system/issues/new/choose), with separate English and Chinese forms
+- [Discussions](https://github.com/SmartArduino/pxa-system/discussions) for questions, ideas and show-and-tell
+- Hardware: PXA runs on the [ESPP4-A dev board](https://github.com/SmartArduino/ESPP4-A) (ESP32-P4). Buy: [Doiting store](https://www.doiting.com/product/esp32-p4-development-board-with-espp4-a-module-dual-core-risc-v-dual-band-wi-fi-6-bluetooth-5-4-mipi/) (international) · [Taobao](https://item.taobao.com/item.htm?id=1095988190697) (mainland China)
 
 This repository uses the [MIT license](LICENSE). Third-party components retain their own notices. Dependency changes follow the [system license policy](docs/zh-CN/system-license-policy.md).
