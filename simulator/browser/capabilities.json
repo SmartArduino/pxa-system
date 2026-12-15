@@ -213,7 +213,7 @@
       {
         "service_id": 5,
         "major": 0,
-        "minor": 6,
+        "minor": 8,
         "features": 451
       },
       {
@@ -237,7 +237,7 @@
       {
         "service_id": 10,
         "major": 0,
-        "minor": 16,
+        "minor": 17,
         "features": 0
       },
       {
@@ -261,7 +261,7 @@
       {
         "service_id": 16,
         "major": 0,
-        "minor": 2,
+        "minor": 3,
         "features": 0
       },
       {

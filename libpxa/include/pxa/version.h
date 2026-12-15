@@ -3,8 +3,8 @@
 #define PXA_VERSION_H
 
 #define PXA_VERSION_MAJOR 0
-#define PXA_VERSION_MINOR 12
+#define PXA_VERSION_MINOR 13
 #define PXA_VERSION_PATCH 0
-#define PXA_VERSION_STRING "0.12.0"
+#define PXA_VERSION_STRING "0.13.0"
 
 #endif
