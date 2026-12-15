@@ -14,7 +14,8 @@ import re
 from .common import ToolError, artifact, atomic_json, data_root, evidence, digest, request, signed_document
 from .workbench import info_fields
 
-BOARDS = ('pai-touch', 'doit-gamekit', 'doit-gamekit-1', 'doit-gamekit-2', 'esp32s31-korvo-1', 'esp-mosaico', 'sensecap-watcher', 'doit-esp32s31-devkit', 'espp4-a')
+BOARDS = ('pai-touch', 'doit-gamekit', 'doit-gamekit-1', 'doit-gamekit-2', 'esp32s31-korvo-1', 'esp-mosaico', 'sensecap-watcher', 'doit-esp32s31-devkit', 'espp4-a',
+          'm5stack-tab5', 'lilygo-t-deck')
 
 
 def partition_table(data):
@@ -64,7 +65,8 @@ def release_descriptor(board, *, version='latest', manifest=None):
     if len(matches) != 1:
         raise ToolError('This release has no unique signed firmware for the selected board')
     row = matches[0]
-    if row['chip'] != ('esp32p4' if board == 'espp4-a' else 'esp32s3' if board in ('pai-touch', 'sensecap-watcher') else 'esp32s31'):
+    if row['chip'] != ('esp32p4' if board in ('espp4-a', 'm5stack-tab5') else
+                       'esp32s3' if board in ('pai-touch', 'sensecap-watcher', 'lilygo-t-deck') else 'esp32s31'):
         raise ToolError('Firmware board/CPU mismatch')
     return row, source
 
