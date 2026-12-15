@@ -82,5 +82,6 @@ ESP firmware and board drivers live in [pxa-workspace](https://github.com/SmartA
 - [Application and protocol model](docs/app-protocol.md) · [Portability and extensions](docs/portability.md)
 - [Releases and release notes](https://github.com/SmartArduino/pxa-system/releases)
 - [Bug reports, feature requests and questions](https://github.com/SmartArduino/pxa-system/issues/new/choose), with separate English and Chinese forms
+- Hardware: PXA runs on the [ESPP4-A dev board](https://github.com/SmartArduino/ESPP4-A) (ESP32-P4). Buy: [Doiting store](https://www.doiting.com/product/esp32-p4-development-board-with-espp4-a-module-dual-core-risc-v-dual-band-wi-fi-6-bluetooth-5-4-mipi/) (international) · [Taobao](https://item.taobao.com/item.htm?id=1095988190697) (mainland China)
 
 This repository uses the [MIT license](LICENSE). Third-party components retain their own notices. Dependency changes follow the [system license policy](docs/zh-CN/system-license-policy.md).

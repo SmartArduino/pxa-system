@@ -82,5 +82,6 @@ ESP 固件与板级驱动在 [pxa-workspace](https://github.com/SmartArduino/pxa
 - [应用与协议模型](docs/zh-CN/app-protocol.md) · [可移植性与扩展](docs/zh-CN/portability.md)
 - [发行版与发布说明](https://github.com/SmartArduino/pxa-system/releases)
 - [缺陷反馈、功能建议与使用咨询](https://github.com/SmartArduino/pxa-system/issues/new/choose)，提供独立中文、英文表单
+- 硬件：PXA 已适配 [ESPP4-A 开发板](https://github.com/SmartArduino/ESPP4-A)（ESP32-P4），购买：[淘宝](https://item.taobao.com/item.htm?id=1095988190697)（国内）· [Doiting 商城](https://www.doiting.com/product/esp32-p4-development-board-with-espp4-a-module-dual-core-risc-v-dual-band-wi-fi-6-bluetooth-5-4-mipi/)（海外）
 
 本仓库采用 [MIT 许可证](LICENSE)；第三方组件保留各自的许可声明。依赖变更遵循[系统许可证策略](docs/zh-CN/system-license-policy.md)。
