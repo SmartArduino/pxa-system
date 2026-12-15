@@ -135,6 +135,77 @@ static void test_clipped_texture_coordinates(void) {
     }
 }
 
+static void test_flat_triangle_coverage(void) {
+    enum { width = 37, height = 19, stride = 41 };
+    uint16_t pixels[height * stride];
+    const pxa_raster_target_t target = {
+        .width = width, .height = height, .stride_pixels = stride, .pixels = pixels,
+    };
+    for (unsigned trial = 0; trial < 3000; ++trial) {
+        raster_vertex_t vertices[3] = {0};
+        for (unsigned index = 0; index < 3; ++index) {
+            vertices[index].x = trial % 4 == 0 ? (int16_t)next_random()
+                : (int16_t)((int32_t)(next_random() % (width * 24)) - width * 4);
+            vertices[index].y = trial % 4 == 0 ? (int16_t)next_random()
+                : (int16_t)((int32_t)(next_random() % (height * 24)) - height * 4);
+        }
+        if (trial % 5 == 0) vertices[0].y = vertices[1].y = 8;
+        if (trial % 7 == 0) vertices[1].x = vertices[2].x = 24;
+        const uint16_t begin = next_random() % height;
+        const uint16_t end = begin + 1 + next_random() % (height - begin);
+        const int64_t area = edge(vertices, vertices + 1, vertices[2].x, vertices[2].y);
+        memset(pixels, 0, sizeof(pixels));
+        const uint32_t covered = draw_triangle(vertices, vertices + 1, vertices + 2,
+            0x6bad, NULL, NULL, 0, &target, begin, end);
+        uint32_t expected = 0;
+        for (int row = 0; row < height; ++row) {
+            for (int col = 0; col < stride; ++col) {
+                int inside = area != 0 && col < width && row >= begin && row < end;
+                for (unsigned index = 0; inside && index < 3; ++index) {
+                    const int64_t weight = edge(&vertices[index], &vertices[(index + 1) % 3],
+                                                col * 16 + 8, row * 16 + 8);
+                    inside = area < 0 ? weight <= 0 : weight >= 0;
+                }
+                expected += inside;
+                assert(pixels[row * stride + col] == (inside ? 0x6bad : 0));
+            }
+        }
+        assert(covered == expected);
+    }
+}
+
+static void test_texture_spans(const uint8_t *texels, const uint16_t *palette) {
+    const int32_t steps[] = {0, -1, 1, -65536, 65536, INT32_MIN, INT32_MAX};
+    for (unsigned trial = 0; trial < 5000; ++trial) {
+        _Alignas(4) uint16_t actual[516], expected[516];
+        const uint32_t offset = 1u + (trial & 1u);
+        const uint32_t count = trial < 32 ? trial / 2 : next_random() % 514;
+        const uint8_t width_log2 = next_random() % 9;
+        const uint32_t width = 1u << width_log2;
+        const uint32_t height = 1u << (next_random() % 9);
+        const uint32_t start_u = next_random(), start_v = next_random();
+        const int32_t delta_u = (int32_t)next_random();
+        const int32_t delta_v = trial % 3 ? steps[trial % 7] : (int32_t)next_random();
+        for (int mode = 0; mode < 4; ++mode) {
+            const int transparent = mode & 1, blend = mode >> 1;
+            memset(actual, 0xa5, sizeof(actual));
+            memcpy(expected, actual, sizeof(actual));
+            for (uint32_t index = 0; index < count; ++index) {
+                const uint32_t col = ((start_u + index * (uint32_t)delta_u) >> 16) % width;
+                const uint32_t row = ((start_v + index * (uint32_t)delta_v) >> 16) % height;
+                const uint8_t texel = texels[row * width + col];
+                if (transparent && !texel) continue;
+                expected[offset + index] = blend ? blend_rgb565_75(0xa5a5, palette[texel])
+                                                  : palette[texel];
+            }
+            painter_span_textured(actual + offset, count, start_u, start_v, delta_u, delta_v,
+                                  texels, palette, width - 1u, height - 1u, width_log2,
+                                  transparent, blend);
+            assert(memcmp(actual, expected, sizeof(actual)) == 0);
+        }
+    }
+}
+
 int main(void) {
     static uint8_t texels[256 * 256];
     uint16_t palette[256];
@@ -267,5 +338,7 @@ int main(void) {
     test_polygon_area();
     test_perspective_edge_depth();
     test_constant_depth_projection();
+    test_flat_triangle_coverage();
+    test_texture_spans(texels, palette);
     return 0;
 }

@@ -883,6 +883,19 @@ static inline int32_t wrap_texture_coordinate(int32_t coordinate,
     return coordinate < 0 ? coordinate + dimension : coordinate;
 }
 
+static RASTER_ALWAYS_INLINE int clip_flat_edge(int32_t weight, int32_t step,
+                                               int32_t *first, int32_t *end) {
+    if (weight < 0) {
+        if (step <= 0) return 0;
+        const int32_t start = 1 + (-1 - weight) / step;
+        if (start > *first) *first = start;
+    } else if (step < 0) {
+        const int32_t limit = 1 + weight / -step;
+        if (limit < *end) *end = limit;
+    }
+    return *first < *end;
+}
+
 static uint32_t draw_triangle(const raster_vertex_t *a,
                               const raster_vertex_t *b,
                               const raster_vertex_t *c, uint16_t flat_color,
@@ -1069,36 +1082,24 @@ static uint32_t draw_triangle(const raster_vertex_t *a,
     if (texture == NULL) {
         /* Flat 2D rectangle or solid depth quad: no UV or light interpolants
          * at all. */
+        int32_t edge0 = (int32_t)(w0_row >> 4);
+        int32_t edge1 = (int32_t)(w1_row >> 4);
+        int32_t edge2 = (int32_t)(w2_row >> 4);
+        const int32_t step0 = (int32_t)(w0_dx >> 4);
+        const int32_t step1 = (int32_t)(w1_dx >> 4);
+        const int32_t step2 = (int32_t)(w2_dx >> 4);
         for (y = min_y; y < max_y; ++y) {
-            uint16_t *row = target->pixels + (size_t)y * target->stride_pixels;
-            uint16_t *depth_row_pixels = target->depth_pixels == NULL
-                ? NULL
-                : target->depth_pixels + (size_t)y * target->depth_stride_pixels;
-            int64_t w0 = w0_row;
-            int64_t w1 = w1_row;
-            int64_t w2 = w2_row;
-            int32_t span_start = min_x;
-            int32_t span_end;
-            while (span_start < max_x && (w0 < 0 || w1 < 0 || w2 < 0)) {
-                w0 += w0_dx;
-                w1 += w1_dx;
-                w2 += w2_dx;
-                ++span_start;
-            }
-            span_end = span_start;
-            while (span_end < max_x && w0 >= 0 && w1 >= 0 && w2 >= 0) {
-                w0 += w0_dx;
-                w1 += w1_dx;
-                w2 += w2_dx;
-                ++span_end;
-            }
-            if (span_start < span_end) {
+            int32_t first = 0, end = max_x - min_x;
+            if (clip_flat_edge(edge0, step0, &first, &end) &&
+                clip_flat_edge(edge1, step1, &first, &end) &&
+                clip_flat_edge(edge2, step2, &first, &end)) {
+                uint16_t *row = target->pixels + (size_t)y * target->stride_pixels + min_x;
                 if (depth_test) {
-                    const int32_t offset = span_start - min_x;
-                    int64_t reciprocal =
-                        reciprocal_row + reciprocal_dx * offset;
+                    uint16_t *depth_row_pixels = target->depth_pixels +
+                        (size_t)y * target->depth_stride_pixels + min_x;
+                    int64_t reciprocal = reciprocal_row + reciprocal_dx * first;
                     int32_t x;
-                    for (x = span_start; x < span_end; ++x) {
+                    for (x = first; x < end; ++x) {
                         int64_t inverse_depth =
                             reciprocal / RASTER_INTERPOLANT_SCALE;
                         uint16_t pixel_depth;
@@ -1114,15 +1115,14 @@ static uint32_t draw_triangle(const raster_vertex_t *a,
                         reciprocal += reciprocal_dx;
                     }
                 } else {
-                    int32_t x;
-                    for (x = span_start; x < span_end; ++x)
-                        row[x] = flat_color;
-                    covered += (uint32_t)(span_end - span_start);
+                    const uint32_t length = (uint32_t)(end - first);
+                    fill_rgb565(row + first, length, flat_color);
+                    covered += length;
                 }
             }
-            w0_row += w0_dy;
-            w1_row += w1_dy;
-            w2_row += w2_dy;
+            edge0 += (int32_t)(w0_dy >> 4);
+            edge1 += (int32_t)(w1_dy >> 4);
+            edge2 += (int32_t)(w2_dy >> 4);
             reciprocal_row += reciprocal_dy;
         }
         return covered;
@@ -1521,6 +1521,42 @@ static inline size_t painter_texture_index_row(
            ((u >> RASTER_PAINTER_FIXED_SHIFT) & mask_u);
 }
 
+static RASTER_ALWAYS_INLINE void painter_span_opaque(
+    uint16_t *out, uint32_t count, uint32_t u, uint32_t row_v,
+    uint32_t u_step, uint32_t row_step, const uint8_t *texels,
+    const uint16_t *lit, uint32_t mask_u, uint32_t row_mask) {
+    if (((uintptr_t)out & 3u) != 0u && count != 0u) {
+        *out++ = lit[texels[painter_texture_index_row(u, row_v, mask_u, row_mask)]];
+        u += u_step;
+        row_v += row_step;
+        --count;
+    }
+    while (count >= 4u) {
+        const uint8_t t0 = texels[painter_texture_index_row(
+            u, row_v, mask_u, row_mask)];
+        const uint8_t t1 = texels[painter_texture_index_row(
+            u + u_step, row_v + row_step, mask_u, row_mask)];
+        const uint8_t t2 = texels[painter_texture_index_row(
+            u + 2u * u_step, row_v + 2u * row_step, mask_u, row_mask)];
+        const uint8_t t3 = texels[painter_texture_index_row(
+            u + 3u * u_step, row_v + 3u * row_step, mask_u, row_mask)];
+        uint32_t *const wide = (uint32_t *)(void *)out;
+        const uint32_t first = (uint32_t)lit[t0] | ((uint32_t)lit[t1] << 16);
+        const uint32_t second = (uint32_t)lit[t2] | ((uint32_t)lit[t3] << 16);
+        memcpy(wide, &first, sizeof(first));
+        memcpy(wide + 1, &second, sizeof(second));
+        out += 4;
+        u += 4u * u_step;
+        row_v += 4u * row_step;
+        count -= 4u;
+    }
+    while (count-- != 0) {
+        *out++ = lit[texels[painter_texture_index_row(u, row_v, mask_u, row_mask)]];
+        u += u_step;
+        row_v += row_step;
+    }
+}
+
 /* The constant-light, power-of-two texture span. Keeping it out of line
  * matters on RISC-V32 and Xtensa: the perspective block state around the call
  * site is 64-bit and would otherwise spill the inner loop's registers. */
@@ -1536,38 +1572,28 @@ static RASTER_NOINLINE void painter_span_textured(
          * PSRAM behind a cache that the raster then flushes in one burst, and
          * halving the store count measured about a sixth of the fill. Rows are
          * only 2-byte aligned, so peel one pixel when the span starts odd. */
-        if (((uintptr_t)out & 3u) != 0u && count != 0u) {
-            *out++ = lit[texels[painter_texture_index_pow2(
-                u, v, texture_mask_u, texture_mask_v, texture_log2_width)]];
-            u += u_step;
-            v += v_step;
-            --count;
+        if (dv == 0 || (count >= 8u &&
+            (uint64_t)((v & 0xffffu) + (int64_t)dv * (count - 1u)) <= UINT16_MAX)) {
+            const uint32_t offset = ((v >> 16) & texture_mask_v) << texture_log2_width;
+            painter_span_opaque(out, count, u, 0, u_step, 0, texels + offset,
+                                lit, texture_mask_u, 0);
+        } else {
+            painter_span_opaque(out, count, u, v << texture_log2_width,
+                                u_step, v_step << texture_log2_width, texels,
+                                lit, texture_mask_u, texture_mask_v << texture_log2_width);
         }
-        while (count >= 4u) {
-            const uint8_t t0 = texels[painter_texture_index_pow2(
-                u, v, texture_mask_u, texture_mask_v, texture_log2_width)];
-            const uint8_t t1 = texels[painter_texture_index_pow2(
-                u + u_step, v + v_step, texture_mask_u, texture_mask_v,
-                texture_log2_width)];
-            const uint8_t t2 = texels[painter_texture_index_pow2(
-                u + 2u * u_step, v + 2u * v_step, texture_mask_u,
-                texture_mask_v, texture_log2_width)];
-            const uint8_t t3 = texels[painter_texture_index_pow2(
-                u + 3u * u_step, v + 3u * v_step, texture_mask_u,
-                texture_mask_v, texture_log2_width)];
-            uint32_t *const wide = (uint32_t *)(void *)out;
-            wide[0] = (uint32_t)lit[t0] | ((uint32_t)lit[t1] << 16);
-            wide[1] = (uint32_t)lit[t2] | ((uint32_t)lit[t3] << 16);
-            out += 4;
-            u += 4u * u_step;
-            v += 4u * v_step;
-            count -= 4u;
-        }
-        while (count-- != 0) {
-            *out++ = lit[texels[painter_texture_index_pow2(
-                u, v, texture_mask_u, texture_mask_v, texture_log2_width)]];
+        return;
+    }
+    if (!blend_75) {
+        uint32_t row_v = v << texture_log2_width;
+        const uint32_t row_step = v_step << texture_log2_width;
+        const uint32_t row_mask = texture_mask_v << texture_log2_width;
+        for (uint32_t index = 0; index < count; ++index) {
+            const uint8_t texel = texels[painter_texture_index_row(
+                u, row_v, texture_mask_u, row_mask)];
+            if (texel != 0) out[index] = lit[texel];
             u += u_step;
-            v += v_step;
+            row_v += row_step;
         }
         return;
     }
@@ -1584,13 +1610,13 @@ static RASTER_NOINLINE void painter_span_textured(
             u + 3u * u_step, v + 3u * v_step, texture_mask_u, texture_mask_v,
             texture_log2_width)];
         if (!transparent || t0 != 0)
-            out[0] = blend_75 ? blend_rgb565_75(out[0], lit[t0]) : lit[t0];
+            out[0] = blend_rgb565_75(out[0], lit[t0]);
         if (!transparent || t1 != 0)
-            out[1] = blend_75 ? blend_rgb565_75(out[1], lit[t1]) : lit[t1];
+            out[1] = blend_rgb565_75(out[1], lit[t1]);
         if (!transparent || t2 != 0)
-            out[2] = blend_75 ? blend_rgb565_75(out[2], lit[t2]) : lit[t2];
+            out[2] = blend_rgb565_75(out[2], lit[t2]);
         if (!transparent || t3 != 0)
-            out[3] = blend_75 ? blend_rgb565_75(out[3], lit[t3]) : lit[t3];
+            out[3] = blend_rgb565_75(out[3], lit[t3]);
         out += 4;
         u += 4u * u_step;
         v += 4u * v_step;
@@ -1600,7 +1626,7 @@ static RASTER_NOINLINE void painter_span_textured(
         const uint8_t texel = texels[painter_texture_index_pow2(
             u, v, texture_mask_u, texture_mask_v, texture_log2_width)];
         if (!transparent || texel != 0)
-            *out = blend_75 ? blend_rgb565_75(*out, lit[texel]) : lit[texel];
+            *out = blend_rgb565_75(*out, lit[texel]);
         ++out;
         u += u_step;
         v += v_step;
@@ -1927,6 +1953,9 @@ static uint32_t draw_painter_polygon(
         coverage_mode == 3 && !flat && min_light == max_light &&
         texture_power_of_two && !blend_75
             ? palette + (size_t)min_light * 256u : NULL;
+    const uint16_t *affine_palette =
+        coverage_mode == 0 && !perspective && texture_power_of_two &&
+        min_light == max_light ? palette + (size_t)min_light * 256u : NULL;
     for (;;) {
         const raster_painter_edge_t *l = &left.edge;
         const raster_painter_edge_t *r = &right.edge;
@@ -1976,6 +2005,14 @@ static uint32_t draw_painter_polygon(
             }
             uint16_t *out = target->pixels +
                             (size_t)row * target->stride_pixels + x0;
+            if (affine_palette != NULL) {
+                const uint32_t length = (uint32_t)(x1 - x0);
+                painter_span_textured(out, length, u, v, du, dv, texture->pixels,
+                                      affine_palette, texture_mask_u, texture_mask_v,
+                                      texture_log2_width, transparent, blend_75);
+                covered += length;
+                goto next_row;
+            }
             uint8_t *opaque_mask = opaque_coverage != NULL
                 ? opaque_coverage + (size_t)row * coverage_stride +
                       ((uint32_t)x0 >> 3)
@@ -2149,9 +2186,6 @@ static uint32_t draw_painter_polygon(
                     const uint16_t *lit =
                         palette + ((uint32_t)light >> 16) * 256u;
                     if (texture_power_of_two && coverage_mode == 0) {
-                        /* Cut-out (leaves) and blended (water) faces share the
-                         * unrolled stride; the per-pixel test lives inside it
-                         * instead of falling back to the scalar loop. */
                         painter_span_textured(
                             out, (uint32_t)(bx1 - bx0), u, v, du, dv,
                             texture->pixels, lit, texture_mask_u,
@@ -2430,21 +2464,28 @@ static uint32_t draw_quad(const uint8_t *record, uint8_t textured,
                          row_begin, row_end);
 }
 
+typedef struct {
+    uint32_t advance, remainder, error, width;
+} raster_sprite_step_t;
+
 static RASTER_ALWAYS_INLINE uint32_t draw_masked_sprite_row(
     uint16_t *destination, const uint8_t *source, const uint16_t *palette,
-    uint32_t count, uint32_t advance, uint32_t remainder_step,
-    uint32_t error, uint32_t width) {
+    uint32_t count, raster_sprite_step_t step, int texel_alpha, uint16_t color) {
     uint32_t covered = 0, tx = 0;
-    for (uint32_t x = 0; x < count; ++x) {
+    for (uint32_t index = 0; index < count; ++index) {
         const uint8_t texel = source[tx];
         if (texel != 0) {
-            destination[x] = palette[texel];
+            if (texel_alpha)
+                destination[index] = texel == 255 ? color :
+                    blend_rgb565_alpha(color, destination[index], texel);
+            else
+                destination[index] = palette[texel];
             ++covered;
         }
-        tx += advance;
-        error += remainder_step;
-        if (error >= width) {
-            error -= width;
+        tx += step.advance;
+        step.error += step.remainder;
+        if (step.error >= step.width) {
+            step.error -= step.width;
             ++tx;
         }
     }
@@ -2491,6 +2532,7 @@ static uint32_t draw_sprite_instance(
     uint32_t y_error = y_numerator % height;
     uint32_t covered = 0;
     uint32_t dy;
+    const int32_t first_column = x0 + (int32_t)dx_begin;
     if (flags == 0) {
         const uint32_t count = dx_end - dx_begin;
         const size_t row_bytes = (size_t)count * sizeof(uint16_t);
@@ -2498,7 +2540,7 @@ static uint32_t draw_sprite_instance(
         uint32_t previous_ty = UINT32_MAX;
         for (dy = dy_begin; dy < dy_end; ++dy) {
             uint16_t *destination = target->pixels +
-                (size_t)(y0 + (int32_t)dy) * target->stride_pixels + x0 + (int32_t)dx_begin;
+                (size_t)(y0 + (int32_t)dy) * target->stride_pixels + first_column;
             /* Nearest sampling can repeat an opaque row during enlargement.
              * The first row of each worker's band always samples the texture. */
             if (ty == previous_ty) {
@@ -2531,30 +2573,28 @@ static uint32_t draw_sprite_instance(
     const uint8_t masked = PXA_RASTER_SPRITE_TRANSPARENT_INDEX0;
     const uint8_t glyph = masked | PXA_RASTER_SPRITE_SOLID_COLOR |
                          PXA_RASTER_SPRITE_TEXEL_ALPHA;
-    if (flags == masked || (source_width == width && flags == glyph)) {
+    if (flags == masked || flags == glyph) {
         const uint32_t count = dx_end - dx_begin;
         const uint16_t *palette = resources->palette;
+        const raster_sprite_step_t direct = {.advance = 1, .width = 1};
+        const raster_sprite_step_t scaled = {x_advance, x_remainder_step, x_error_begin, width};
         for (dy = dy_begin; dy < dy_end; ++dy) {
             const uint8_t *source = texture->pixels + (size_t)ty * texture->width + tx_begin;
             uint16_t *destination = target->pixels +
-                (size_t)(y0 + (int32_t)dy) * target->stride_pixels + x0 + (int32_t)dx_begin;
-            uint32_t dx;
+                (size_t)(y0 + (int32_t)dy) * target->stride_pixels + first_column;
             if (flags == masked) {
                 if (source_width == width)
                     covered += draw_masked_sprite_row(destination, source, palette,
-                                                     count, 1, 0, 0, 1);
+                                                     count, direct, 0, 0);
                 else
                     covered += draw_masked_sprite_row(destination, source, palette,
-                                                     count, x_advance, x_remainder_step,
-                                                     x_error_begin, width);
+                                                     count, scaled, 0, 0);
+            } else if (source_width == width) {
+                covered += draw_masked_sprite_row(destination, source, NULL,
+                                                 count, direct, 1, solid_color);
             } else {
-                for (dx = 0; dx < count; ++dx) {
-                    const uint8_t alpha = source[dx];
-                    if (alpha == 0) continue;
-                    destination[dx] = alpha == 255 ? solid_color :
-                        blend_rgb565_alpha(solid_color, destination[dx], alpha);
-                    ++covered;
-                }
+                covered += draw_masked_sprite_row(destination, source, NULL,
+                                                 count, scaled, 1, solid_color);
             }
             ty += y_advance;
             y_error += y_remainder_step;
