@@ -11737,6 +11737,12 @@ static void file_entry_long_pressed(lv_event_t* event) {
     show_file_properties(ui, &ui->file_entries[index]);
 }
 
+static void file_entry_key(lv_event_t* event) {
+    /* The shared keypad sends LV_KEY_DEL for X. Open the same properties
+     * dialog as a long press, where deletion still requires confirmation. */
+    if (lv_event_get_key(event) == LV_KEY_DEL) file_entry_long_pressed(event);
+}
+
 static void file_entry_clicked(lv_event_t* event) {
     pxsys_reference_lvgl_t* ui =
         (pxsys_reference_lvgl_t*)lv_event_get_user_data(event);
@@ -11946,6 +11952,7 @@ static void build_file_manager(pxsys_reference_lvgl_t* ui,
                             LV_EVENT_SHORT_CLICKED, ui);
         lv_obj_add_event_cb(row, file_entry_long_pressed,
                             LV_EVENT_LONG_PRESSED, ui);
+        lv_obj_add_event_cb(row, file_entry_key, LV_EVENT_KEY, ui);
     }
     if (ui->list_windowed) lv_obj_add_event_cb(ui->content, update_list_window, LV_EVENT_SCROLL, ui);
 }
@@ -14092,6 +14099,8 @@ lv_obj_t* pxsys_reference_lvgl_key_navigation_scope(pxsys_reference_lvgl_t* ui) 
     if (ui->app_ime != NULL && !lv_obj_is_hidden(ui->app_ime)) return ui->app_ime;
     if (ui->confirm_dialog != NULL) return ui->confirm_dialog;
     if (ui->app_dialog != NULL) return ui->app_dialog;
+    if (ui->content_active && ui->active_page == REFERENCE_PAGE_FILE_MANAGER)
+        return navigation_page_root(ui);
     /* Input adapters can detach their group while consuming the held Back or
      * Home key after the page has already returned. Reattach its remembered
      * target before the adapter recollects controls; never override live focus. */

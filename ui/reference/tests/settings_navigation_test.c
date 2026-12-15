@@ -1242,6 +1242,7 @@ static void check_storage_mount(fixture_t* f) {
     assert(!strcmp(lv_label_get_text(ui->title),
         translated(ui, "app.system-file-manager.name", "File Manager")));
     settle(ui);
+    assert(pxsys_reference_lvgl_key_navigation_scope(ui) == navigation_page_root(ui));
     assert(ui->file_entry_count == 2 && ui->file_entries[0].is_mount);
     lv_obj_t* sd = control(ui->content, file_entry_clicked, NULL);
     assert(sd != NULL);
@@ -1253,11 +1254,16 @@ static void check_storage_mount(fixture_t* f) {
     assert(!strcmp(ui->file_path, "/sdcard") && ui->file_entry_count == 1);
     lv_obj_t* photo = control(ui->content, file_entry_clicked, NULL);
     assert(photo != NULL);
-    lv_obj_send_event(photo, LV_EVENT_LONG_PRESSED, NULL);
+    uint32_t options_key = LV_KEY_DEL;
+    lv_obj_send_event(photo, LV_EVENT_KEY, &options_key);
     assert(ui->app_dialog != NULL &&
            !strcmp(ui->file_selected.path, "/sdcard/photo.jpg"));
+    assert(pxsys_reference_lvgl_key_navigation_scope(ui) == ui->app_dialog);
     assert(control(ui->app_dialog, file_property_action, NULL) != NULL);
-    page_close_dialogs(ui);
+    assert(pxsys_reference_lvgl_back(ui) == PXSYS_STATUS_OK);
+    settle(ui);
+    assert(!ui->app_dialog && !strcmp(ui->file_path, "/sdcard"));
+    assert(pxsys_reference_lvgl_key_navigation_scope(ui) == navigation_page_root(ui));
 
     assert(pxsys_reference_lvgl_home(ui) == PXSYS_STATUS_OK);
     assert(ui->active_page == REFERENCE_PAGE_HOME && ui->file_entries == NULL);
