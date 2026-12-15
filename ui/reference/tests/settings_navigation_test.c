@@ -865,7 +865,9 @@ static void check_bluetooth(fixture_t* f) {
     const unsigned identity_reads = fixture.identity_reads;
     bluetooth_refresh(ui);
     assert(copies == fixture.copies && row == lv_obj_get_child(page->results, 0) && identity_reads == fixture.identity_reads);
-    assert(lv_obj_is_hidden(lv_obj_get_child(row, 2)));
+    // Settings can connect during its own BLE scan, but cannot interrupt another session.
+    assert(!lv_obj_is_hidden(lv_obj_get_child(row, 2)));
+    assert(page->owned_session && page->owned_session == fixture.state.session);
     fixture.state.scanning = 0;
     fixture.state.session = 0;
     ++fixture.state.generation;
@@ -929,10 +931,16 @@ static void check_bluetooth(fixture_t* f) {
     assert(fixture.transport == PXSYS_BT_CLASSIC);
     /* Another consumer took over after our scan completed. */
     fixture.cached_session = fixture.state.session = ++fixture.state.generation;
+    fixture.transport = PXSYS_BT_LE;
+    fixture.state.count = 1;
     fixture.state.last_error = PXSYS_STATUS_NO_MEMORY;
     bluetooth_refresh(ui);
     assert(lv_obj_has_state(page->le, LV_STATE_DISABLED) && lv_obj_has_state(page->classic, LV_STATE_DISABLED));
     assert(!page->owned_session && !lv_obj_is_hidden(page->message));
+    row = lv_obj_get_child(page->results, 0);
+    assert(row && lv_obj_is_hidden(lv_obj_get_child(row, 2)));
+    click(row);
+    assert(fixture.identity.link_state == PXSYS_BT_LINK_IDLE);
     assert(!strcmp(lv_label_get_text(page->message), "Could not allocate memory"));
     click(header_back(ui));
     assert(!ui->bt_page && fixture.stops == 3);
