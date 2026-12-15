@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-#define PXA_SERVICE_INDEX_NONE UINT32_MAX
+#define PXA_SERVICE_INDEX_NONE UINT16_MAX
 
 uint32_t pxa_service_registry_bucket_count(uint16_t capacity) {
     uint32_t target = (uint32_t)capacity * 2u;
@@ -20,20 +20,16 @@ static uint32_t service_hash(const pxa_service_registry_t *registry,
 
 void pxa_service_registry_init(pxa_service_registry_t *registry,
                                pxa_service_slot_t *slots, uint16_t capacity,
-                               uint32_t *buckets, uint32_t bucket_count) {
-    uint32_t index;
+                               uint16_t *buckets, uint32_t bucket_count) {
     if (registry == NULL) return;
     memset(registry, 0, sizeof(*registry));
     registry->slots = slots;
     registry->buckets = buckets;
     registry->capacity = capacity;
     registry->bucket_count = bucket_count;
-    if (slots != NULL)
-        memset(slots, 0, (size_t)capacity * sizeof(*slots));
-    if (buckets != NULL) {
-        for (index = 0; index < bucket_count; ++index)
-            buckets[index] = PXA_SERVICE_INDEX_NONE;
-    }
+    /* Registration is append-only. Slots below count are fully initialized. */
+    if (buckets != NULL)
+        memset(buckets, 0xff, (size_t)bucket_count * sizeof(*buckets));
 }
 
 const pxa_service_ops_t *pxa_service_registry_find(
@@ -51,7 +47,6 @@ const pxa_service_ops_t *pxa_service_registry_find(
         uint32_t slot_index = registry->buckets[bucket];
         if (slot_index == PXA_SERVICE_INDEX_NONE) return NULL;
         if (slot_index < registry->count &&
-            registry->slots[slot_index].occupied &&
             registry->slots[slot_index].operations.service_id == service_id) {
             return &registry->slots[slot_index].operations;
         }
@@ -70,19 +65,19 @@ pxa_status_t pxa_service_registry_register(
         service->service_id == 0 || service->control == NULL) {
         return PXA_STATUS_INVALID_ARGUMENT;
     }
-    if (pxa_service_registry_find(registry, service->service_id) != NULL)
-        return PXA_STATUS_BAD_STATE;
-    if (registry->count >= registry->capacity)
-        return PXA_STATUS_RESOURCE_LIMIT;
     bucket = service_hash(registry, service->service_id);
     for (probes = 0; probes < registry->bucket_count; ++probes) {
-        if (registry->buckets[bucket] == PXA_SERVICE_INDEX_NONE) break;
+        slot_index = registry->buckets[bucket];
+        if (slot_index == PXA_SERVICE_INDEX_NONE) break;
+        if (slot_index < registry->count &&
+            registry->slots[slot_index].operations.service_id == service->service_id)
+            return PXA_STATUS_BAD_STATE;
         bucket = (bucket + 1u) & (registry->bucket_count - 1u);
     }
-    if (probes == registry->bucket_count) return PXA_STATUS_RESOURCE_LIMIT;
+    if (probes == registry->bucket_count || registry->count >= registry->capacity)
+        return PXA_STATUS_RESOURCE_LIMIT;
     slot_index = registry->count++;
     registry->slots[slot_index].operations = *service;
-    registry->slots[slot_index].occupied = 1;
     registry->buckets[bucket] = slot_index;
     return PXA_STATUS_OK;
 }
@@ -94,7 +89,7 @@ void pxa_service_registry_notify_component_stopped(
     if (registry == NULL) return;
     for (index = 0; index < registry->count; ++index) {
         const pxa_service_slot_t *slot = &registry->slots[index];
-        if (slot->occupied && slot->operations.component_stopped != NULL) {
+        if (slot->operations.component_stopped != NULL) {
             slot->operations.component_stopped(slot->operations.context,
                                                runtime, component);
         }

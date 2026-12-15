@@ -2079,6 +2079,118 @@ static void test_coalescing_and_reserve(void) {
     destroy_runtime(&test);
 }
 
+static void test_fragmented_event_and_reserved_completion(void) {
+    pxa_runtime_limits_t limits;
+    pxa_runtime_usage_t usage;
+    pxa_runtime_t *runtime;
+    pxa_component_t component;
+    pxa_event_view_t view;
+    pxa_message_view_t message;
+    uint8_t payload[93], output[128];
+    const pxa_bytes_t parts[] = {
+        {payload, 7}, {NULL, 0}, {payload + 7, 66}, {payload + 73, 20}
+    };
+    size_t size;
+    void *workspace;
+    for (size_t i = 0; i < sizeof(payload); ++i) payload[i] = (uint8_t)(i + 1);
+    pxa_runtime_limits_init(&limits);
+    limits.event_block_size = 16; /* The envelope itself crosses a block. */
+    limits.event_block_count = 16;
+    size = pxa_runtime_workspace_size(&limits);
+    workspace = malloc(size);
+    assert(workspace != NULL);
+    assert(pxa_runtime_init(workspace, size, &limits, &runtime) == PXA_STATUS_OK);
+    component = create_started(runtime, 1);
+    /* Hold the second event while allocating from both sides of it. */
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(pxa_event_post_message(runtime, component, 7, 0x8001, 0,
+            parts[0], 1, 0) == PXA_STATUS_OK);
+    }
+    assert(pxa_event_pop(runtime, component, output, sizeof(output), &size) == PXA_STATUS_OK);
+    assert(pxa_event_post_messagev(runtime, component, 7, 0x8001, 0,
+        parts, 4, 1, 0) == PXA_STATUS_OK);
+    assert(pxa_event_pop(runtime, component, output, sizeof(output), &size) == PXA_STATUS_OK);
+    assert(pxa_event_peek(runtime, component, &view) == PXA_STATUS_OK);
+    assert(pxa_event_read(runtime, view.token, PXA_ENVELOPE_SIZE + 5, output, 72,
+                          &size) == PXA_STATUS_OK);
+    assert(size == 72 && memcmp(output, payload + 5, size) == 0);
+    assert(pxa_event_pop(runtime, component, output, sizeof(output), &size) == PXA_STATUS_OK);
+    assert(pxa_message_decode(output, size, sizeof(output), &message) == PXA_STATUS_OK);
+    assert(message.payload.size == sizeof(payload));
+    assert(memcmp(message.payload.data, payload, sizeof(payload)) == 0);
+
+    /* Queue only the actual result. The unused half must be reusable before pop. */
+    assert(pxa_request_begin_reserved(runtime, component, 42, 7, 2, 0, 224) == PXA_STATUS_OK);
+    assert(pxa_request_completev(runtime, component, 42, PXA_STATUS_OK, parts, 4) ==
+           PXA_STATUS_OK);
+    assert(pxa_runtime_usage_snapshot(runtime, &usage) == PXA_STATUS_OK);
+    assert(usage.current_event_blocks == 8 && usage.peak_event_blocks == 16);
+    assert(pxa_request_begin_reserved(runtime, component, 43, 7, 2, 0, 104) == PXA_STATUS_OK);
+    assert(pxa_request_cancel(runtime, component, 43) == PXA_STATUS_OK);
+    assert(pxa_event_pop(runtime, component, output, sizeof(output), &size) == PXA_STATUS_OK);
+    assert(pxa_message_decode(output, size, sizeof(output), &message) == PXA_STATUS_OK);
+    assert(message.request_token == 42 && message.payload.size == sizeof(payload) + 4);
+    assert(memcmp(message.payload.data + 4, payload, sizeof(payload)) == 0);
+    assert(pxa_runtime_usage_snapshot(runtime, &usage) == PXA_STATUS_OK);
+    assert(usage.current_event_blocks == 2);
+    assert(pxa_event_pop(runtime, component, output, sizeof(output), &size) == PXA_STATUS_OK);
+    assert(pxa_message_decode(output, size, sizeof(output), &message) == PXA_STATUS_OK);
+    assert(message.request_token == 43 && message.payload.size == 4);
+    assert(pxa_runtime_usage_snapshot(runtime, &usage) == PXA_STATUS_OK);
+    assert(!usage.current_requests && !usage.current_events && !usage.current_event_blocks);
+    pxa_runtime_deinit(runtime);
+    free(workspace);
+}
+
+static void test_full_slot_range(void) {
+    pxa_runtime_limits_t limits;
+    pxa_runtime_usage_t usage;
+    pxa_runtime_t *runtime;
+    pxa_component_t component;
+    pxa_service_ops_t service = {0};
+    pxa_event_view_t view;
+    uint8_t *storage;
+    size_t size;
+    pxa_runtime_limits_init(&limits);
+    limits.max_components = 1;
+    limits.max_requests = limits.max_requests_per_component = UINT16_MAX;
+    limits.max_events = limits.mailbox_capacity = UINT16_MAX;
+    limits.event_block_size = 32;
+    limits.event_block_count = limits.max_services = UINT16_MAX;
+    size = pxa_runtime_workspace_size(&limits);
+    assert(size != 0);
+    storage = malloc(size + 1);
+    assert(storage != NULL);
+    memset(storage, 0xa5, size + 1);
+    assert(pxa_runtime_init(storage + 1, size, &limits, &runtime) == PXA_STATUS_OK);
+    service.struct_size = sizeof(service);
+    service.control = usage_test_control;
+    for (uint32_t i = 1; i <= UINT16_MAX; ++i) {
+        service.service_id = (uint16_t)i;
+        assert(pxa_service_register(runtime, &service) == PXA_STATUS_OK);
+    }
+    assert(pxa_service_register(runtime, &service) == PXA_STATUS_BAD_STATE);
+    component = create_started(runtime, 1);
+    for (uint32_t i = 1; i <= UINT16_MAX; ++i)
+        assert(pxa_request_begin(runtime, component, i, 7, 2, 0) == PXA_STATUS_OK);
+    assert(pxa_request_begin(runtime, component, 65536, 7, 2, 0) == PXA_STATUS_RESOURCE_LIMIT);
+    for (uint32_t i = UINT16_MAX; i != 0; --i)
+        assert(pxa_request_complete(runtime, component, i, PXA_STATUS_OK, NULL, 0) ==
+               PXA_STATUS_OK);
+    assert(pxa_runtime_usage_snapshot(runtime, &usage) == PXA_STATUS_OK);
+    assert(usage.current_requests == UINT16_MAX && usage.current_events == UINT16_MAX &&
+           usage.current_event_blocks == UINT16_MAX && usage.registered_services == UINT16_MAX);
+    for (uint32_t i = 1; i <= UINT16_MAX; ++i) {
+        assert(pxa_event_peek(runtime, component, &view) == PXA_STATUS_OK);
+        assert((uint32_t)view.token == i);
+        assert(pxa_event_consume(runtime, component, view.token) == PXA_STATUS_OK);
+    }
+    assert(pxa_runtime_usage_snapshot(runtime, &usage) == PXA_STATUS_OK);
+    assert(!usage.current_requests && !usage.current_events && !usage.current_event_blocks);
+    pxa_runtime_deinit(runtime);
+    free(storage);
+}
+
 static void test_event_block_boundaries_and_stale_tokens(void) {
     test_runtime_t test = make_runtime(1, 1, 1, 1, 4, 2, 1);
     pxa_component_t component = create_started(test.runtime, 1);
@@ -6151,6 +6263,8 @@ int main(void) {
     test_reserved_completion_backpressure();
     test_coalescing_and_reserve();
     test_event_block_boundaries_and_stale_tokens();
+    test_fragmented_event_and_reserved_completion();
+    test_full_slot_range();
     test_event_generation_exhaustion();
     test_handles_authority_and_cleanup();
     test_handle_generation_exhaustion();

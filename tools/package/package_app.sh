@@ -171,6 +171,15 @@ generated_include_args=()
 
 component_rows="$work_dir/components.tsv"
 build_settings="$work_dir/build.tsv"
+# Direct packager users (including factory builds) get the same native
+# default as the CLI. A portable build still opts in via artifact mode.
+if [[ "${PXA_ALLOW_UNIVERSAL:-0}" != 1 ]]; then
+  if [[ -n "${PXA_EXTRA_AOT_DIR:-}" ]]; then
+    echo "Extra architectures require an explicit combined build (PXA_ALLOW_UNIVERSAL=1)." >&2
+    exit 2
+  fi
+  export PXA_PACKAGE_ARTIFACT_MODE="${PXA_PACKAGE_ARTIFACT_MODE:-aot}"
+fi
 package_artifact_mode="${PXA_PACKAGE_ARTIFACT_MODE:-}"
 if [[ -n "$package_artifact_mode" && "$package_artifact_mode" != "aot" && "$package_artifact_mode" != "wasm" ]]; then
   echo "PXA_PACKAGE_ARTIFACT_MODE must be aot or wasm" >&2

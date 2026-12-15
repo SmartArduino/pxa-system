@@ -198,7 +198,7 @@ def package_identity(environment, package):
         if len(lineage) < 96 or lineage[:4] != b'PXKL' or struct.unpack_from('<HHHHI', lineage, 4)[:3] != (0, 1, 16):
             raise ToolError('Invalid publisher lineage metadata')
         root = lineage[24:56].hex()
-    targets, contains_wasm = set(), False
+    targets, contains_wasm, aot_count = set(), False, 0
     for tag, component in records:
         if tag != 16:
             continue
@@ -211,6 +211,7 @@ def package_identity(environment, package):
                 if not target:
                     raise ToolError('An AOT artifact has no target in the signed manifest')
                 targets.add(target)
+                aot_count += 1
             elif artifact.get(1) == b'\x01':
                 contains_wasm = True
     sequence = fields.get(9, b'')
@@ -229,7 +230,8 @@ def package_identity(environment, package):
         interaction = validate_app(decode(interaction_records[0], MAX_APP_BYTES))
     return {'app_id': module.package_manifest_identity(package), 'spki': public, 'root': root,
             'version': fields.get(3, b'').decode('ascii'), 'release_sequence': struct.unpack('<Q', sequence)[0],
-            'aot_targets': sorted(targets), 'contains_wasm': contains_wasm, 'interaction': interaction}
+            'aot_targets': sorted(targets), 'aot_count': aot_count,
+            'contains_wasm': contains_wasm, 'interaction': interaction}
 
 
 def cache_path(server, identity):
@@ -503,8 +505,9 @@ def publish(environment, project, package, *, reference=None, server='https://ap
     server = server_origin(server)
     project, package = environment.project(project), environment.project(package)
     identity = package_identity(environment, package)
-    if not allow_universal and len(identity.get('aot_targets', [])) > 1:
-        raise ToolError('Store uploads default to one target per .pxa. Use store build --targets and publish-targets, '
+    count = identity.get('aot_count', len(identity.get('aot_targets', [])))
+    if not allow_universal and (count > 1 or (count and identity.get('contains_wasm'))):
+        raise ToolError('Store uploads default to one target per .pxa. Keep Wasm separate. Use store build --targets and publish-targets, '
                         'or explicitly choose --allow-universal for an intentional universal package.')
     path = cache_path(server, identity)
     if reference and path.stem != reference:

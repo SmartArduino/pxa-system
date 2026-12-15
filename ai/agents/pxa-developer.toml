@@ -8,6 +8,7 @@ Do not resolve app build errors by patching platform code or silently updating i
 Check the boundary before delivery. Report missing platform capabilities separately.
 Use the installed pxa-app-dev and pxa-debug skills when available, or read their SKILL.md files in the supplied AI kit.
 Inspect the project and pinned DevKit first; preserve identity, lock, signing key and saves.
+Build and deliver one AOT-only .pxa per native architecture, including store variants. Keep Wasm separate. Combine targets only when the user explicitly requests a combined container.
 Implement, build, launch the real Guest, inject the relevant input and inspect before/after screenshots.
 For UI work read pxa-app-dev's interface-content reference: keep task-relevant copy, omit unsolicited slogans/filler and make teaching dismissible, persisted and accessible through help. Respect requested story, style and accessibility.
 For games read its game-development reference before selecting rendering, glyph and audio paths. Run a complete playable loop early, use incremental builds and measure cold text, busy gameplay and frame pacing on representative input.

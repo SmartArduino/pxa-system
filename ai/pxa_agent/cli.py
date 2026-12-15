@@ -309,7 +309,16 @@ def main():
                             time.sleep(.2)
                     finally:
                         jobs.close()
-                print(env.call([args.command, *arguments], timeout=900), end='')
+                if args.command == 'build':
+                    from .projects import build_commands
+                    for command in build_commands(arguments):
+                        # Older pinned DevKits already merge comma lists. Newer
+                        # ones require explicit opt-in for the same operation.
+                        if ',' in command[command.index('--target') + 1] and '--allow-universal' in env.call(['build', '--help']):
+                            command.append('--allow-universal')
+                        print(env.call(command, timeout=900), end='', flush=True)
+                else:
+                    print(env.call([args.command, *arguments], timeout=900), end='')
                 from .scope import enforce
                 enforce(env.workspace)
                 return 0

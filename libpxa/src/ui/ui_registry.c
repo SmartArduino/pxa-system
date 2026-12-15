@@ -96,17 +96,11 @@ static void add_free_chunk(pxa_ui_entry_t *entry,
     uint32_t index;
     for (index = 0; index < PXA_UI_NODE_CHUNK_COUNT; ++index) {
         pxa_ui_node_t *node = &chunk->nodes[index];
-        node->chunk_index = (uint8_t)index;
+        node->occupied = 0;
         node->hash_next = entry->free_nodes;
         entry->free_nodes = node;
     }
     entry->free_node_count += PXA_UI_NODE_CHUNK_COUNT;
-}
-
-static pxa_ui_node_chunk_t *node_chunk(pxa_ui_node_t *node) {
-    return (pxa_ui_node_chunk_t *)(
-        (uint8_t *)node - offsetof(pxa_ui_node_chunk_t, nodes) -
-        (size_t)node->chunk_index * sizeof(*node));
 }
 
 static pxa_ui_node_t *allocate_node(pxa_ui_service_t *service,
@@ -116,16 +110,13 @@ static pxa_ui_node_t *allocate_node(pxa_ui_service_t *service,
     if (entry->free_nodes == NULL) {
         chunk = (pxa_ui_node_chunk_t *)pxa_ui_alloc(service, sizeof(*chunk));
         if (chunk == NULL) return NULL;
-        memset(chunk, 0, sizeof(*chunk));
         chunk->next = entry->chunks;
         entry->chunks = chunk;
         add_free_chunk(entry, chunk);
     }
     node = entry->free_nodes;
     entry->free_nodes = node->hash_next;
-    node->hash_next = NULL;
     --entry->free_node_count;
-    ++node_chunk(node)->used;
     return node;
 }
 
@@ -153,7 +144,6 @@ pxa_status_t pxa_ui_registry_reserve(pxa_ui_service_t *service,
             status = PXA_STATUS_RESOURCE_LIMIT;
             goto fail;
         }
-        memset(chunk, 0, sizeof(*chunk));
         chunk->next = pending_chunks;
         pending_chunks = chunk;
         --chunks_needed;
@@ -190,22 +180,19 @@ fail:
 }
 
 pxa_status_t pxa_ui_registry_insert(pxa_ui_service_t *service,
-                                       pxa_ui_entry_t *entry,
-                                       const pxa_ui_node_t *value,
-                                       pxa_ui_node_t **output) {
+                                    pxa_ui_entry_t *entry, uint32_t surface,
+                                    const pxa_ui_change_t *change) {
     pxa_ui_node_t *node;
     pxa_ui_node_t *parent = NULL;
     size_t bucket;
     pxa_status_t status;
-    uint8_t chunk_index;
-    if (output != NULL) *output = NULL;
-    if (service == NULL || entry == NULL || value == NULL || value->id == 0 ||
-        value->surface == 0 || value->parent == value->id ||
+    if (service == NULL || entry == NULL || change == NULL || change->node == 0 ||
+        surface == 0 || change->parent == change->node ||
         entry->node_count == SIZE_MAX ||
-        pxa_ui_registry_find(entry, value->surface, value->id) != NULL)
+        pxa_ui_registry_find(entry, surface, change->node) != NULL)
         return PXA_STATUS_INVALID_ARGUMENT;
-    if (value->parent != 0) {
-        parent = pxa_ui_registry_find(entry, value->surface, value->parent);
+    if (change->parent != 0) {
+        parent = pxa_ui_registry_find(entry, surface, change->parent);
         if (parent == NULL) return PXA_STATUS_NOT_FOUND;
     }
     if (registry_capacity_insufficient(entry->node_count + 1u,
@@ -217,19 +204,22 @@ pxa_status_t pxa_ui_registry_insert(pxa_ui_service_t *service,
     }
     node = allocate_node(service, entry);
     if (node == NULL) return PXA_STATUS_RESOURCE_LIMIT;
-    chunk_index = node->chunk_index;
-    *node = *value;
-    node->chunk_index = chunk_index;
+    /* Free nodes only carry the free-list link and occupied flag. */
+    node->id = change->node;
+    node->surface = surface;
+    node->parent = change->parent;
+    node->first_child = 0;
+    node->next_sibling = parent != NULL ? parent->first_child : 0;
+    node->event_mask = change->event_mask;
+    node->backend_handle = change->backend_handle;
+    node->type = change->type;
+    node->subtype = change->subtype;
     node->occupied = 1;
-    if (parent != NULL) {
-        node->next_sibling = parent->first_child;
-        parent->first_child = node->id;
-    }
+    if (parent != NULL) parent->first_child = node->id;
     bucket = node_hash(node->surface, node->id, entry->bucket_count);
     node->hash_next = entry->buckets[bucket];
     entry->buckets[bucket] = node;
     ++entry->node_count;
-    if (output != NULL) *output = node;
     return PXA_STATUS_OK;
 }
 
@@ -321,9 +311,7 @@ pxa_status_t pxa_ui_registry_remove_subtree(
     root->next_sibling = 0;
     while (pending != 0) {
         pxa_ui_node_t *node = pxa_ui_registry_find(entry, surface, pending);
-        pxa_ui_node_chunk_t *chunk;
         uint32_t child_id;
-        uint8_t chunk_index;
         if (node == NULL) return PXA_STATUS_INTERNAL;
         pending = node->next_sibling;
         child_id = node->first_child;
@@ -338,14 +326,10 @@ pxa_status_t pxa_ui_registry_remove_subtree(
             child_id = next_child;
         }
         unlink_node(entry, node);
-        chunk = node_chunk(node);
-        chunk_index = node->chunk_index;
-        memset(node, 0, sizeof(*node));
-        node->chunk_index = chunk_index;
+        node->occupied = 0;
         node->hash_next = entry->free_nodes;
         entry->free_nodes = node;
         ++entry->free_node_count;
-        --chunk->used;
         --entry->node_count;
     }
     return PXA_STATUS_OK;

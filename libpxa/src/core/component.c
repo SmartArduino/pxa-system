@@ -317,7 +317,7 @@ static void close_authority_resources(pxa_runtime_t *runtime,
         &runtime->resources, &component->resources, component_index,
         authority);
     pxa_request_table_revoke_authority(
-        &runtime->requests, &component->requests, component_index,
+        &runtime->requests, &component->requests,
         &runtime->event_pool, &component->mailbox,
         runtime->limits.mailbox_capacity, authority);
     pxa_resource_table_finish_authority(&runtime->resources, component_index,

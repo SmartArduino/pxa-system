@@ -103,11 +103,16 @@ static void rgb565_cases(pxa_runtime_t *runtime, pxa_component_t component, uint
     uint8_t *m = malloc(bytes), *expected = malloc(bytes), *before = malloc(bytes);
     assert(m && expected && before);
     uint32_t random = 173;
-    for (unsigned pass = 0; pass < 260; ++pass) {
+    for (unsigned pass = 0; pass < 268; ++pass) {
         memset(m, 0x59, bytes);
         unsigned sw = pass < 256 ? 19 : 288, sh = pass < 256 ? 13 : 288;
         unsigned w = pass < 256 ? 47 : 480, hgt = pass < 256 ? 31 : 480;
-        unsigned sp = (sw + 3) * 2, tp = (w + (pass == 257 ? 0 : 5)) * 2;
+        if (pass >= 260) {
+            sw = pass < 264 ? 240 : 256;
+            sh = pass < 264 ? 160 : 224;
+            w = 320; hgt = pass < 264 ? 213 : 240;
+        }
+        unsigned sp = (sw + 3) * 2, tp = (w + (pass >= 256 && pass % 4 == 1 ? 0 : 5)) * 2;
         for (unsigned y = 0; y < sh; ++y) for (unsigned x = 0; x < sw; ++x) {
             random = random * 1664525u + 1013904223u;
             pxa_write_u16(m + 64 + y * sp + x * 2, x % 7 ? random >> 16 : 0);
@@ -123,8 +128,8 @@ static void rgb565_cases(pxa_runtime_t *runtime, pxa_component_t component, uint
         cmds[0].width = w; cmds[0].height = hgt;
         cmds[1].kind = 1; cmds[1].light = pass < 256 ? pass : 255;
         cmds[1].flags = pass < 256 ? pass % 4 : 0;
-        cmds[1].x = pass < 256 ? (int)(pass % 13) - 6 : pass == 258 ? -7 : pass == 259 ? 3 : 0;
-        cmds[1].y = pass < 256 ? (int)(pass % 9) - 4 : pass == 258 ? -2 : pass == 259 ? 5 : 0;
+        cmds[1].x = pass < 256 ? (int)(pass % 13) - 6 : pass % 4 == 2 ? -7 : pass % 4 == 3 ? 3 : 0;
+        cmds[1].y = pass < 256 ? (int)(pass % 9) - 4 : pass % 4 == 2 ? -2 : pass % 4 == 3 ? 5 : 0;
         cmds[1].width = w; cmds[1].height = hgt;
         cmds[1].source_offset = 64; cmds[1].source_bytes = (sh - 1) * sp + sw * 2;
         cmds[1].source_width = sw; cmds[1].source_height = sh; cmds[1].source_pitch = sp;

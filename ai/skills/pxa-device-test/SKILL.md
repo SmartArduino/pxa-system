@@ -5,6 +5,10 @@ description: Validate a PXA app on an explicitly selected physical device using 
 
 # PXA physical-device validation
 
+Install a signed AOT-only package matching the selected device CPU. When
+testing multiple architectures, keep a separate `.pxa` per target. Only use
+a combined package if the user explicitly asks for one.
+
 When Agent Kit setup is present, use workspace `.pxa/pxa` (Windows `.pxa/pxa.cmd`) instead of bare `pxa`; MCP tools expose the same implementation. Apps belong in `apps/<name>`. Start with `doctor`; do not rebuild the firmware environment for an app task. Follow the user goal through actual runtime and visual checks, then iterate on feedback. Use `.pxa/pxa install <app> --port <port>` for host-side USB, including when compilation runs in a container. For an authorized official firmware update, use `firmware prepare` then `firmware upgrade`; app mode checks the real partition table, full mode requires explicit data-loss authorization.
 
 Use the port and baud requested by the user; query `pxa device info --port <port> --baud <baud>` before assuming the board, Core, services or memory capability. Device paths can change after a reconnect. If a port was not supplied, discover endpoints and identify the target before mutating a device. Do not hard-code a developer's /dev/ttyACM number into project configuration.

@@ -28,19 +28,29 @@ def inspect(package: Path):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     fields = {}
+    aot_count, has_wasm = 0, False
     for tag, value in module.manifest_records(module.read_package_manifest(package)[12:]):
+        if tag == 16:
+            for field, artifact in module.manifest_records(value):
+                if field == 4:
+                    kind = dict(module.manifest_records(artifact)).get(1)
+                    aot_count += int(kind == b'\x02')
+                    has_wasm |= kind == b'\x01'
         if tag in (2, 11):
             if tag in fields:
                 raise ToolError('Duplicate package identity/public key')
             fields[tag] = value
     if set(fields) != {2, 11} or len(fields[11]) > 4096:
         raise ToolError('Missing package identity/public key')
-    return SimpleNamespace(app_id=module.package_manifest_identity(package), publisher_spki_der=fields[11])
+    return SimpleNamespace(app_id=module.package_manifest_identity(package), publisher_spki_der=fields[11],
+                           combined=aot_count > 1 or (aot_count > 0 and has_wasm))
 
 
-def publish(package: Path, server: str, token_file: Path | None, *, check_only=False):
+def publish(package: Path, server: str, token_file: Path | None, *, check_only=False, allow_universal=False):
     package = package.resolve()
     metadata = inspect(package)
+    if not check_only and not allow_universal and metadata.combined:
+        raise ToolError('Upload one AOT per .pxa and keep Wasm separate. Use --allow-universal only for an explicit combined release.')
     with tempfile.TemporaryDirectory(prefix='pxa-publish-') as td:
         temporary = Path(td)
         public = temporary / 'publisher.der'

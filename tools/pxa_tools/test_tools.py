@@ -22,6 +22,36 @@ from .project import Project, SDK_ROOT, TARGETS, aot_flags, resolve_tools, sdk_i
 
 
 class DevelopmentToolsTest(unittest.TestCase):
+    def test_cli_build_and_reuse_the_same_separate_outputs(self):
+        from . import cli
+        from types import SimpleNamespace
+        project = SimpleNamespace(path=Path('demo'), app_id='pxa-demo')
+        args = cli.parser().parse_args(['build', 'demo', '--target', 'esp32s3,esp32p4,wasm'])
+        with patch.object(cli, 'build') as build, patch.object(cli, 'existing_build') as check:
+            cli.build_variants(project, args)
+            calls = [c.kwargs for c in build.call_args_list]
+            self.assertEqual([k['targets'] for k in calls], [['esp32s3'], ['esp32p4'], ['wasm']])
+            self.assertEqual([k['aot_only'] for k in calls], [True, True, False])
+            self.assertFalse(any(k['allow_universal'] for k in calls))
+            outputs = [k['output'] for k in calls]
+            self.assertEqual(len(set(outputs)), 3)
+            args.check_existing = True
+            cli.build_variants(project, args)
+            self.assertEqual([c.kwargs['output'] for c in check.call_args_list], outputs)
+            args.check_existing, args.allow_universal = False, True
+            cli.build_variants(project, args)
+            self.assertEqual(build.call_count, 4)
+            self.assertEqual(build.call_args.kwargs['targets'], ['esp32s3','esp32p4','wasm'])
+            self.assertFalse(build.call_args.kwargs['aot_only'])
+            self.assertTrue(build.call_args.kwargs['allow_universal'])
+
+    def test_direct_build_rejects_accidental_combined_outputs(self):
+        from .build import build
+        with self.assertRaisesRegex(ToolError, 'one native target'):
+            build(None, targets=('esp32s3', 'esp32p4'))
+        with self.assertRaisesRegex(ToolError, 'one native target'):
+            build(None, targets=('esp32s3',), aot_only=False)
+
     @unittest.skipUnless(sys.platform.startswith('linux') and platform.machine() == 'x86_64',
                          'Linux x64 source SDK bootstrap')
     def test_offline_source_toolchain_uses_only_the_pinned_wamrc(self):

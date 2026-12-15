@@ -23,16 +23,16 @@ PY
 export PXA_APP_SOURCE_ROOT="$work_dir/source"
 export PXA_BUILD_CACHE_DIR="$work_dir/cache"
 export PXA_SIGNING_KEY="$pxa_system_dir/apps/pxa/.dev-signing/publisher-private.pem"
-unset PXA_PACKAGE_ARTIFACT_MODE
+unset PXA_PACKAGE_ARTIFACT_MODE PXA_ALLOW_UNIVERSAL
 default_package="$work_dir/default/pxa-cmake-components-lab"
 aot_package="$work_dir/aot-only/pxa-cmake-components-lab"
 export PXA_PACKAGE_OUTPUT_ROOT="$work_dir/default"
-"$script_dir/package_app.sh" cmake-components-lab simulator "$default_package"
+PXA_ALLOW_UNIVERSAL=1 "$script_dir/package_app.sh" cmake-components-lab simulator "$default_package"
 test -s "$default_package/artifacts/main.wasm"
 test -s "$default_package/artifacts/main.linux-x86_64.aot"
 test -s "$default_package/artifacts/responder.wasm"
 ! test -e "$default_package/artifacts/responder.linux-x86_64.aot"
-export PXA_PACKAGE_ARTIFACT_MODE=aot
+# The default native build must strip the optional Wasm fallback.
 export PXA_PACKAGE_OUTPUT_ROOT="$work_dir/aot-only"
 "$script_dir/package_app.sh" cmake-components-lab simulator "$aot_package"
 test -s "$aot_package/artifacts/main.linux-x86_64.aot"

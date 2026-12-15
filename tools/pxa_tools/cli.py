@@ -12,7 +12,7 @@ import sys
 
 from .build import build, existing_build
 from .common import ToolError, atomic_json, command
-from .project import Project, SDK_ROOT, ID_PATTERN, lock_project, resolve_tools, installed_sdk
+from .project import Project, SDK_ROOT, ID_PATTERN, TARGETS, lock_project, resolve_tools, installed_sdk
 
 
 def parser():
@@ -40,6 +40,8 @@ def parser():
         cmd.add_argument('--jobs', type=int)
         cmd.add_argument('--debug', action='store_true')
         if name == 'build':
+            cmd.add_argument('--allow-universal', action='store_true',
+                             help='explicitly combine targets instead of separate AOT-only packages')
             cmd.add_argument('--check-existing', action='store_true', help='validate an existing build without compiling or packaging')
         if name == 'run':
             cmd.add_argument('--no-build', action='store_true', help='reuse a prepared package after validating inputs, parameters, identity and hash')
@@ -68,6 +70,7 @@ def parser():
     publish = commands.add_parser('publish', help='verify and upload an existing signed package')
     publish.add_argument('package', type=Path)
     publish.add_argument('--check-only', action='store_true')
+    publish.add_argument('--allow-universal', action='store_true', help='explicitly allow a combined upload')
     publish.add_argument('--server', default='https://app.doit.am')
     publish.add_argument('--token-file', type=Path)
     return result
@@ -90,6 +93,32 @@ def init_project(directory: Path, app_id: str | None):
     atomic_json(directory / 'package.json', metadata)
     Project.open(directory)
     print(f'Created {directory.resolve()}. Run: pxa run "{directory}"')
+
+
+def build_variants(project, args):
+    targets = list(dict.fromkeys(args.target.split(',')))
+    if any(target not in TARGETS for target in targets):
+        raise ToolError('Targets: ' + ', '.join(TARGETS))
+    if args.check_existing and args.update_lock:
+        raise ToolError('--check-existing cannot update the SDK lock')
+    if args.aot_only:
+        targets = [target for target in targets if target != 'wasm']
+        if not targets:
+            raise ToolError('--aot-only cannot be used with --target wasm')
+    groups = [targets] if args.allow_universal else [[target] for target in targets]
+    for group in groups:
+        output = args.output
+        if len(groups) > 1:
+            # Separate siblings must not invalidate each other's source receipts.
+            prefix = output or project.path / '.pxa' / 'variants' / project.app_id
+            output = Path(f'{prefix}-{group[0]}')
+        options = dict(targets=group, output=output, key=args.signing_key, definitions=args.define)
+        if args.check_existing:
+            existing_build(project, **options)
+        else:
+            build(project, **options, offline=args.offline, update_lock=args.update_lock,
+                  aot_only='wasm' not in group, jobs=args.jobs, allow_universal=args.allow_universal,
+                  build_type='Debug' if args.debug else 'Release')
 
 
 def main():
@@ -118,17 +147,11 @@ def main():
             project = Project.open(args.project)
             if args.command == 'run':
                 from .run import run
+                if ',' in args.target:
+                    raise ToolError('Run one target at a time. Use build to package multiple targets.')
                 run(project, args)
-            elif args.check_existing:
-                if args.update_lock:
-                    raise ToolError('--check-existing cannot update the SDK lock')
-                existing_build(project, targets=args.target.split(','), output=args.output,
-                               key=args.signing_key, definitions=args.define)
             else:
-                build(project, targets=args.target.split(','), output=args.output,
-                      key=args.signing_key, offline=args.offline, update_lock=args.update_lock,
-                      definitions=args.define, aot_only=args.aot_only, jobs=args.jobs,
-                      build_type='Debug' if args.debug else 'Release')
+                build_variants(project, args)
         elif args.command == 'sdk':
             if args.sdk_command == 'update':
                 project = Project.open(args.project)
@@ -147,7 +170,8 @@ def main():
             command([sys.executable, pxadb_path(), *args.arguments])
         elif args.command == 'publish':
             from .publish import publish
-            publish(args.package, args.server, args.token_file, check_only=args.check_only)
+            publish(args.package, args.server, args.token_file, check_only=args.check_only,
+                    allow_universal=args.allow_universal)
         return 0
     except (ToolError, OSError, ValueError) as error:
         print(f'pxa: {error}', file=sys.stderr)

@@ -15,9 +15,11 @@ pxa run hello --debug --watch
 pxa run hello --profile sensecap-watcher
 pxa build hello --target esp32s3,esp32s31,simulator --offline
 pxa run hello --device /dev/ttyACM1 --baud 2000000
-pxa publish hello/dist/pxa-hello.pxa --check-only
-pxa publish hello/dist/pxa-hello.pxa --token-file /path/to/pxa-upload-token.json
+pxa publish hello/.pxa/variants/pxa-hello-esp32s3.pxa --check-only
+pxa publish hello/.pxa/variants/pxa-hello-esp32s3.pxa --token-file /path/to/pxa-upload-token.json
 ```
+
+当前工具的单目标构建默认写入 `dist/`，多目标构建按目标分别签名，文件写入 `.pxa/variants/`。原生包只含该目标的 AOT。旧版工具请逐个目标调用 `build --target TARGET --aot-only` 并指定不同的 `--output` 前缀。上架时另备独立的 Wasm 包。仅在用户明确要求合包时使用 `--allow-universal`。
 
 每条 run 命令分别执行，关闭窗口或按 Ctrl+C 停止后再执行下一条。上传前先准备发布者身份及应用授权，不要直接照抄占位令牌路径。
 

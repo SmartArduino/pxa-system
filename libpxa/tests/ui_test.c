@@ -110,6 +110,7 @@ static void *test_allocate(void *context, size_t size) {
     header = (allocation_header_t *)malloc(sizeof(*header) + size);
     if (header == NULL) return NULL;
     header->size = size;
+    memset(header + 1, 0xa5, size);
     ++state->allocations;
     state->current += size;
     if (state->current > state->peak) state->peak = state->current;
@@ -517,26 +518,59 @@ static void test_empty_text(pxa_runtime_t *runtime, pxa_component_t component,
 static void test_atomic_patch(pxa_runtime_t *runtime,
                               pxa_component_t component,
                               pxa_ui_service_t *service,
-                              backend_state_t *backend) {
+                              backend_state_t *backend,
+                              allocator_state_t *allocator) {
     bytes_t stream = {0};
     pxa_ui_node_snapshot_t node;
     const char text[] = "new";
+    size_t limit = service->config.max_transaction_bytes;
+    size_t allocations = allocator->allocations;
+    uint8_t payload[64];
     create_node(&stream, 5, 2, PXA_UI_NODE_TEXT, 0);
-    set_property(&stream, 5, PXA_UI_PROPERTY_TEXT,
-                 text, sizeof(text) - 1u);
+    /* Even the inline path must honor the configured transaction limit.
+     * Rejecting the first fragment must leave the stream empty. */
+    allocator->fail_at = allocations + 1;
     assert(begin(runtime, component, 8, 2, 0, PXA_UI_PATCH) ==
            PXA_STATUS_OK);
+    service->config.max_transaction_bytes = stream.size - 1u;
+    pxa_write_u32(payload, 8);
+    assert(stream.size + 4u <= sizeof(payload));
+    memcpy(payload + 4, stream.data, stream.size);
+    assert(control(runtime, component, PXA_UI_TX_WRITE,
+                   payload, stream.size + 4u) == PXA_STATUS_RESOURCE_LIMIT);
+    service->config.max_transaction_bytes = limit;
     assert(write_stream(runtime, component, 8, &stream) == PXA_STATUS_OK);
     backend->reject_commit = 1;
     assert(commit(runtime, component, 8) == PXA_STATUS_DENIED);
     backend->reject_commit = 0;
+    allocator->fail_at = 0;
+    assert(allocator->allocations == allocations);
     assert(backend->cancels == 1);
     assert(pxa_ui_find_node(service, component, 1, 5, &node) ==
            PXA_STATUS_NOT_FOUND);
     assert(begin(runtime, component, 9, 2, 0, PXA_UI_PATCH) ==
            PXA_STATUS_OK);
     assert(write_stream(runtime, component, 9, &stream) == PXA_STATUS_OK);
+    /* Fill the inline buffer exactly, fail the first spill, then retry
+     * the same fragment. The already accepted prefix must survive. */
+    stream.size = 0;
+    set_property(&stream, 5, PXA_UI_PROPERTY_TEXT, text, sizeof(text) - 1u);
+    assert(stream.size > 4 && stream.size <= sizeof(payload));
+    pxa_write_u32(payload, 9);
+    memcpy(payload + 4, stream.data, 4);
+    assert(control(runtime, component, PXA_UI_TX_WRITE, payload, 8) ==
+           PXA_STATUS_OK);
+    assert(allocator->allocations == allocations);
+    memcpy(payload + 4, stream.data + 4, stream.size - 4);
+    allocator->fail_at = allocations + 1;
+    assert(control(runtime, component, PXA_UI_TX_WRITE, payload, stream.size) ==
+           PXA_STATUS_RESOURCE_LIMIT);
+    allocator->fail_at = 0;
+    assert(control(runtime, component, PXA_UI_TX_WRITE, payload, stream.size) ==
+           PXA_STATUS_OK);
+    allocator->fail_at = allocator->allocations + 1;
     assert(commit(runtime, component, 9) == PXA_STATUS_OK);
+    allocator->fail_at = 0;
     assert(pxa_ui_find_node(service, component, 1, 5, &node) ==
            PXA_STATUS_OK);
     free(stream.data);
@@ -1050,7 +1084,9 @@ static void test_registry_reserve_rollback(pxa_ui_service_t *service,
     const size_t additional_nodes = 100;
     assert(entry != NULL);
     for (chunk = entry->chunks; chunk != NULL; chunk = chunk->next)
-        free_nodes += PXA_UI_NODE_CHUNK_COUNT - chunk->used;
+        for (size_t i = 0; i < PXA_UI_NODE_CHUNK_COUNT; ++i)
+            if (!chunk->nodes[i].occupied) ++free_nodes;
+    assert(free_nodes == entry->free_node_count);
     if (additional_nodes > free_nodes) {
         chunks_needed = (additional_nodes - free_nodes +
                          PXA_UI_NODE_CHUNK_COUNT - 1u) /
@@ -1281,7 +1317,7 @@ int main(void) {
     assert(pxa_component_begin_start(runtime, component) == PXA_STATUS_OK);
     test_initial_tree(runtime, component, service, &backend_state);
     test_registry_reserve_rollback(service, component, &allocator);
-    test_atomic_patch(runtime, component, service, &backend_state);
+    test_atomic_patch(runtime, component, service, &backend_state, &allocator);
     test_invalid_utf8(runtime, component, &backend_state);
     test_canvas_image_validation();
     test_canvas_sized_text_validation();
@@ -1329,7 +1365,28 @@ int main(void) {
                    pxa_read_u32(decoded.payload.data + 4) == 2);
         }
     }
-    test_font_glyph(runtime, component, &backend_state);
+    {
+        size_t allocations = allocator.allocations;
+        size_t baseline = allocator.current;
+        uint8_t event[32];
+        size_t event_size;
+        /* Consecutive blocks allow direct rendering even with no heap left. */
+        allocator.fail_at = allocations + 1;
+        test_font_glyph(runtime, component, &backend_state);
+        allocator.fail_at = 0;
+        assert(allocator.allocations == allocations && allocator.current == baseline);
+
+        /* Return adjacent events in FIFO order to reverse the first two
+         * free blocks. A fragmented reservation must use temporary storage. */
+        for (unsigned i = 0; i < 2; ++i)
+            assert(pxa_event_post_message(runtime, component, 7, 0x8001, 0,
+                (pxa_bytes_t){NULL, 0}, 1, 0) == PXA_STATUS_OK);
+        for (unsigned i = 0; i < 2; ++i)
+            assert(pxa_event_pop(runtime, component, event, sizeof(event), &event_size) ==
+                   PXA_STATUS_OK);
+        test_font_glyph(runtime, component, &backend_state);
+        assert(allocator.allocations == allocations + 2 && allocator.current == baseline);
+    }
     test_canvas_stream(runtime, component, &backend_state);
     test_events(runtime, component, service);
     test_controller_edges(runtime, component, service, &allocator);

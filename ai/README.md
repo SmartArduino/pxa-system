@@ -241,7 +241,9 @@ MCP 对应 `pxa_workspace_migrate(sdk_version=...)`，它会先停止本服务�
 
 `store authorize <project> <package>` 仍可使用：已有账号时自动授权应用，首次也可直接确认并记住电脑；`--app-only` 保留旧版单应用、30 天的授权方式。低层 SDK `pxa publish --token-file` 仍只接受单应用上传凭据。
 
-默认拒绝将多个 AOT 目标合在一个商城包中；明确需要通用包时可用 `store publish --allow-universal`。普通 `build --target a,b` / MCP `pxa_build(targets=[...])` 仍是合包构建，上架优先使用 `store build`。
+开发、设备安装、交付和上架均按架构分包。每个原生 `.pxa` 只含一个目标 AOT，Wasm 另包签名。即使 S31 和 P4 都使用 RISC-V，也各自生成独立包。普通 `build --target esp32s3,esp32p4` 和 MCP `pxa_build(targets=[...])` 将多目标产物保存在应用的 `.pxa/variants/`，自定义 `--output` 前缀会追加目标名。单目标保留原输出路径。
+
+上架使用 `store build` 和 `store publish-targets`，按签名清单核对目标。单包上传默认拒绝多个 AOT 以及 AOT 内嵌 Wasm。只有用户明确要求合包时才可为 `build` 或 `store publish` 指定 `--allow-universal`，MCP 对应 `allow_universal=true`。请求支持多个平台仍按平台分别构建。
 
 先运行 `.pxa/pxa store prepare apps/counter` 读取商城当前图片规格、分类与标签规则，并预检本地素材。推荐 512×512 图标和 1280×960（4:3）封面。可使用图片工具生成图标和封面；没有图片工具时，由用户提供图片或明确选择跳过上传。
 
@@ -313,7 +315,7 @@ uv run --python 3.12 https://pxa.doit.am/setup.py --workspace . --mode board
 
 `context` 与构建使用相同的已安装锁定 SDK；版本缺失时明确提示安装，不回退到其他版本。C++ 检索包含随该 SDK 发行的 `extensions/*/sdk/include` 与扩展示例，例如 `context apps/counter --query FrameReader`。应用边界审计也保护扩展 SDK。网络短暂失败时只重试 GET/HEAD 读取，不自动重放上传、授权或资料修改。
 
-开发期明确需要通用包时，可用 `pxa_build(project="apps/demo", targets=["esp32s3", "esp32s31", "esp32p4", "simulator", "windows-simulator", "wasm"])` 合包构建并复用公共编译结果；商城交付使用 `pxa_store_build` 分目标生成独立包。日常使用默认模拟器目标即可。任务轮询可用 `include_log=false`，需要诊断时再读取日志；已完成任务的耗时不会随轮询继续增长。
+例如 `pxa_build(project="apps/demo", targets=["esp32s3", "esp32s31", "esp32p4"])` 会复用公共编译缓存，生成三个独立的 AOT 包。商城交付使用 `pxa_store_build` 自动补齐独立的 Wasm 包。日常使用默认模拟器目标即可。任务轮询可用 `include_log=false`，需要诊断时再读取日志。
 
 ## 按设备设计与一句话上架
 

@@ -170,6 +170,16 @@ class StorePackagesTests(unittest.TestCase):
         self.assertEqual(result['completed'][0]['target'], 'wasm')
         self.assertTrue(str(upload.call_args_list[0].args[2]).endswith('-wasm.pxa'))
 
+    def test_native_package_cannot_embed_wasm_or_a_second_aot(self):
+        for change in ({'contains_wasm': True}, {'aot_count': 2}):
+            value = {'aot_targets': ['esp32-s3'], **change}
+            with self.subTest(value=value), self.assertRaises(ToolError):
+                store_packages.check_variant(value, 'esp32s3')
+            with patch.object(store, 'package_identity', return_value=value), \
+                    patch.object(store, 'cache_path', side_effect=AssertionError('authorization')), \
+                    self.assertRaisesRegex(ToolError, 'one target'):
+                store.publish(self.env, self.env.app, self.env.app / 'mixed.pxa')
+
     def test_signed_multi_target_metadata_is_rejected_by_default_before_authorization(self):
         with patch.object(store, 'package_identity', return_value={'aot_targets': ['esp32-s3', 'esp32-s31']}), \
              patch('pxa_agent.scope.enforce'), patch.object(store, 'authorize') as authorize, \
@@ -194,6 +204,7 @@ class PackageArchitectureParserTests(unittest.TestCase):
             path.write_bytes(header + manifest)
             value = store.package_identity(None, path)
             self.assertEqual(value['aot_targets'], ['esp32-s3', 'esp32-s31'])
+            self.assertEqual(value['aot_count'], 2)
             self.assertEqual(value['release_sequence'], 3)
 
 

@@ -15,7 +15,9 @@ def check_variant(identity, target):
     if target not in TARGETS:
         raise ToolError('Unsupported store package target')
     expected = [] if target == 'wasm' else [TARGETS[target]]
-    if identity.get('aot_targets') != expected or (target == 'wasm' and not identity.get('contains_wasm')):
+    if (identity.get('aot_targets') != expected
+            or bool(identity.get('contains_wasm')) != (target == 'wasm')
+            or identity.get('aot_count', len(expected)) != len(expected)):
         raise ToolError('Signed package does not contain exactly the selected target: ' + target)
 
 

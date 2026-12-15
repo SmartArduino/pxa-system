@@ -19,27 +19,23 @@ typedef struct pxa_ui_node pxa_ui_node_t;
 typedef struct pxa_ui_node_chunk pxa_ui_node_chunk_t;
 typedef struct pxa_ui_entry pxa_ui_entry_t;
 typedef struct pxa_ui_change pxa_ui_change_t;
-typedef struct pxa_ui_change_chunk pxa_ui_change_chunk_t;
 
 struct pxa_ui_node {
+    uint64_t event_mask;
+    pxa_ui_node_t *hash_next;
+    void *backend_handle;
     uint32_t id;
     uint32_t surface;
     uint32_t parent;
     uint32_t first_child;
     uint32_t next_sibling;
-    pxa_ui_node_t *hash_next;
-    uint64_t event_mask;
-    void *backend_handle;
     pxa_ui_node_type_t type;
     pxa_ui_control_type_t subtype;
     uint8_t occupied;
-    uint8_t chunk_index;
 };
 
 struct pxa_ui_node_chunk {
     pxa_ui_node_chunk_t *next;
-    uint32_t base_index;
-    uint32_t used;
     pxa_ui_node_t nodes[PXA_UI_NODE_CHUNK_COUNT];
 };
 
@@ -59,17 +55,13 @@ typedef struct {
     pxa_ui_transaction_kind_t kind;
     uint8_t flags;
     uint8_t active;
-    uint8_t failed;
     uint8_t *bytes;
     size_t size;
     size_t capacity;
-    pxa_ui_change_chunk_t *change_chunks;
-    size_t change_slots_left;
-    pxa_ui_change_t *changes;
-    pxa_ui_change_t *changes_tail;
-    pxa_ui_change_t **change_buckets;
-    size_t change_bucket_count;
-    size_t change_count;
+    /* Only commit needs the change list. Keep short command streams in
+     * the entry and allocate a separate buffer only when they overflow. */
+    struct pxa_ui_edits *edits;
+    uint8_t inline_bytes[24];
 } pxa_ui_transaction_t;
 
 typedef struct pxa_ui_canvas {
@@ -164,9 +156,8 @@ pxa_ui_node_t *pxa_ui_registry_find(pxa_ui_entry_t *entry,
 const pxa_ui_node_t *pxa_ui_registry_find_const(
     const pxa_ui_entry_t *entry, uint32_t surface, uint32_t node);
 pxa_status_t pxa_ui_registry_insert(pxa_ui_service_t *service,
-                                       pxa_ui_entry_t *entry,
-                                       const pxa_ui_node_t *node,
-                                       pxa_ui_node_t **output);
+                                    pxa_ui_entry_t *entry, uint32_t surface,
+                                    const pxa_ui_change_t *change);
 pxa_status_t pxa_ui_registry_move(pxa_ui_entry_t *entry,
                                      pxa_ui_node_t *node,
                                      uint32_t parent);

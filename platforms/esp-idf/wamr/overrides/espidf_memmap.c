@@ -86,7 +86,12 @@ os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
         && !load_memory.adopted) {
         if (size <= load_memory.bytes) {
             load_memory.adopted = true;
-            memset(load_memory.memory, 0, load_memory.bytes);
+            /* The original mapping was zero-filled. Only the monotonically
+             * allocated scratch prefix was visible to the loader. Clear the
+             * entire high-water mark (including alignment gaps and any
+             * reserved tail used by a larger scratch lease). */
+            if (load_memory.used)
+                memset(load_memory.memory, 0, load_memory.used);
 #ifdef ESP_PLATFORM
             ESP_LOGI("PxaWamrMap", "pinned mapping adopted: bytes=%u scratch=%u",
                      (unsigned)size, (unsigned)load_memory.used);

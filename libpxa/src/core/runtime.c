@@ -77,14 +77,14 @@ size_t pxa_runtime_workspace_size(const pxa_runtime_limits_t *limits) {
         !pxa_internal_add_array_size(
             &total, limits->max_services, sizeof(pxa_service_slot_t),
             PXA_INTERNAL_WORKSPACE_ALIGNMENT) ||
-        !pxa_internal_add_array_size(&total, bucket_total, sizeof(uint32_t),
-                                     sizeof(uint32_t)) ||
+        !pxa_internal_add_array_size(&total, bucket_total, sizeof(uint16_t),
+                                     sizeof(uint16_t)) ||
         !pxa_internal_add_array_size(&total, service_bucket_total,
-                                     sizeof(uint32_t), sizeof(uint32_t)) ||
+                                     sizeof(uint16_t), sizeof(uint16_t)) ||
         !pxa_internal_add_array_size(&total, authority_total, sizeof(uint64_t),
                                      sizeof(uint64_t)) ||
         !pxa_internal_add_array_size(&total, limits->event_block_count,
-                                     sizeof(uint32_t), sizeof(uint32_t)) ||
+                                     sizeof(uint16_t), sizeof(uint16_t)) ||
         !pxa_internal_add_array_size(
             &total, limits->event_block_count, limits->event_block_size,
             PXA_INTERNAL_WORKSPACE_ALIGNMENT)) {
@@ -104,12 +104,12 @@ pxa_status_t pxa_runtime_init(void *workspace, size_t workspace_size,
     size_t service_bucket_total;
     size_t authority_total;
     pxa_service_slot_t *service_slots;
-    uint32_t *service_buckets;
+    uint16_t *service_buckets;
     pxa_event_slot_t *event_slots;
     pxa_request_slot_t *request_slots;
     pxa_resource_slot_t *resource_slots;
-    uint32_t *request_buckets;
-    uint32_t *event_block_next;
+    uint16_t *request_buckets;
+    uint16_t *event_block_next;
     uint8_t *event_block_data;
     uint32_t index;
     if (output == NULL) return PXA_STATUS_INVALID_ARGUMENT;
@@ -148,18 +148,18 @@ pxa_status_t pxa_runtime_init(void *workspace, size_t workspace_size,
     service_slots = (pxa_service_slot_t *)pxa_internal_layout_take(
         &cursor, end, limits->max_services, sizeof(*service_slots),
         PXA_INTERNAL_WORKSPACE_ALIGNMENT);
-    request_buckets = (uint32_t *)pxa_internal_layout_take(
+    request_buckets = (uint16_t *)pxa_internal_layout_take(
         &cursor, end, bucket_total, sizeof(*request_buckets),
-        sizeof(uint32_t));
-    service_buckets = (uint32_t *)pxa_internal_layout_take(
+        sizeof(uint16_t));
+    service_buckets = (uint16_t *)pxa_internal_layout_take(
         &cursor, end, service_bucket_total, sizeof(*service_buckets),
-        sizeof(uint32_t));
+        sizeof(uint16_t));
     runtime->revoked_authorities = (uint64_t *)pxa_internal_layout_take(
         &cursor, end, authority_total, sizeof(*runtime->revoked_authorities),
         sizeof(uint64_t));
-    event_block_next = (uint32_t *)pxa_internal_layout_take(
+    event_block_next = (uint16_t *)pxa_internal_layout_take(
         &cursor, end, limits->event_block_count, sizeof(*event_block_next),
-        sizeof(uint32_t));
+        sizeof(uint16_t));
     event_block_data = (uint8_t *)pxa_internal_layout_take(
         &cursor, end, limits->event_block_count, limits->event_block_size,
         PXA_INTERNAL_WORKSPACE_ALIGNMENT);

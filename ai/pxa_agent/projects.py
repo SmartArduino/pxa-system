@@ -1,4 +1,5 @@
 """Language selection without changing the installed SDK."""
+import argparse
 import json
 import hashlib
 import re
@@ -14,6 +15,35 @@ def build_targets(target='simulator', targets=None):
             value not in ('simulator', 'windows-simulator', 'esp32s3', 'esp32s31', 'esp32p4', 'wasm') for value in values):
         raise ToolError('Choose 1..6 PXA build targets')
     return ','.join(dict.fromkeys(values))
+
+
+def build_commands(arguments):
+    """Split locally even when a project's pinned SDK still merges comma lists."""
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument('--target', default='simulator')
+    parser.add_argument('--output')
+    parser.add_argument('--allow-universal', action='store_true')
+    parser.add_argument('--aot-only', action='store_true')
+    options, rest = parser.parse_known_args(arguments[1:])
+    targets = build_targets(targets=options.target.split(',')).split(',')
+    if options.aot_only:
+        targets = [t for t in targets if t != 'wasm']
+        if not targets:
+            raise ToolError('--aot-only cannot be used with --target wasm')
+    project = arguments[0]
+    groups = [','.join(targets)] if options.allow_universal else targets
+    prefix = options.output
+    if len(groups) > 1 and not prefix:
+        prefix = project / '.pxa' / 'variants' / json.loads((project / 'package.json').read_text())['id']
+    commands = []
+    for target in groups:
+        args = ['build', project, *rest, '--target', target]
+        if prefix:
+            args.extend(['--output', f'{prefix}-{target}' if len(groups) > 1 else prefix])
+        if 'wasm' not in target.split(','):
+            args.append('--aot-only')
+        commands.append(args)
+    return commands
 
 
 def initialize(env, project, app_id=None, language='cpp'):

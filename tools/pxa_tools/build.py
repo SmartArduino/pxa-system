@@ -105,14 +105,16 @@ def existing_build(project: Project, *, root=SDK_ROOT, targets=('simulator',), o
 
 
 def build(project: Project, *, root=SDK_ROOT, targets=('simulator',), output=None,
-          key=None, offline=False, update_lock=False, definitions=(), aot_only=False,
-          jobs=None, build_type='Release') -> Path:
+          key=None, offline=False, update_lock=False, definitions=(), aot_only=True,
+          jobs=None, build_type='Release', allow_universal=False) -> Path:
     started = time.monotonic()
     if os.name == 'nt':
         targets = tuple('windows-simulator' if t == 'simulator' else t for t in targets)
     targets = tuple(dict.fromkeys(targets))
     if not targets or any(t not in TARGETS for t in targets):
         raise ToolError('Targets: ' + ', '.join(TARGETS))
+    if not allow_universal and (len(targets) > 1 or (targets != ('wasm',) and not aot_only)):
+        raise ToolError('Build one native target per package or explicitly request a combined build')
     for value in definitions:
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(=[^;\n\r]+)?', value):
             raise ToolError(f'Invalid definition: {value}')

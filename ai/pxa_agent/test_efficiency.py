@@ -6,12 +6,12 @@ import unittest
 from unittest.mock import patch
 
 from .common import ToolError
-from .projects import build_targets
+from .projects import build_commands, build_targets
 from .workbench import Jobs
 
 
 class EfficiencyTests(unittest.TestCase):
-    def test_targets_share_one_build_and_reject_invalid_requests(self):
+    def test_targets_keep_order_and_reject_invalid_requests(self):
         self.assertEqual(build_targets(targets=['esp32s3','esp32s31','simulator','wasm']),
                          'esp32s3,esp32s31,simulator,wasm')
         self.assertEqual(build_targets('wasm'), 'wasm')
@@ -22,6 +22,24 @@ class EfficiencyTests(unittest.TestCase):
         for targets in [[], ['--bad'], 'wasm', ['wasm']*7]:
             with self.subTest(targets=targets), self.assertRaises(ToolError):
                 build_targets(targets=targets)
+
+    def test_generic_build_splits_by_default_even_for_older_pinned_sdks(self):
+        project = Path('apps/demo')
+        args = [project, '--target=esp32s3,esp32p4,esp32s3,wasm', '--output', 'out/demo',
+                '--define', 'TEST=1', '--offline']
+        commands = build_commands(args)
+        self.assertEqual(len(commands), 3)
+        for target, cmd in zip(('esp32s3', 'esp32p4', 'wasm'), commands):
+            self.assertEqual(cmd[cmd.index('--target') + 1], target)
+            self.assertEqual(cmd[cmd.index('--output') + 1], 'out/demo-' + target)
+            self.assertEqual('--aot-only' in cmd, target != 'wasm')
+            self.assertIn('TEST=1', cmd)
+        self.assertIn('--aot-only', build_commands([project])[0])
+        combined, = build_commands([*args, '--allow-universal'])
+        self.assertIn('esp32s3,esp32p4,wasm', combined)
+        self.assertNotIn('--aot-only', combined)
+        with self.assertRaises(ToolError):
+            build_commands([project, '--target', 'wasm', '--aot-only'])
 
     def test_status_only_poll_skips_logs_and_elapsed_stops_at_completion(self):
         with tempfile.TemporaryDirectory() as temporary:

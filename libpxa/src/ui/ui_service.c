@@ -1,4 +1,5 @@
 #include "ui/ui_internal.h"
+#include "core/request_internal.h"
 #include "common/checked_math.h"
 #include "common/bytes_internal.h"
 
@@ -182,7 +183,7 @@ static pxa_status_t begin_transaction(pxa_ui_service_t *service,
     if (kind == PXA_UI_REPLACE_SUBTREE &&
         pxa_ui_registry_find(entry, surface, target) == NULL)
         return PXA_STATUS_NOT_FOUND;
-    memset(transaction, 0, sizeof(*transaction));
+    /* Binding and transaction reset leave all inactive fields clear. */
     transaction->id = id;
     transaction->surface = surface;
     transaction->node = target;
@@ -199,22 +200,33 @@ static pxa_status_t write_transaction(pxa_ui_service_t *service,
     pxa_ui_transaction_t *transaction = &entry->transaction;
     size_t fragment;
     size_t required;
-    void *grown;
+    uint8_t *buffer;
     if (message->request_token != 0 || message->payload.size <= 4 ||
-        !transaction->active ||
+        !transaction->active || transaction->edits != NULL ||
         pxa_read_u32(message->payload.data) != transaction->id)
         return PXA_STATUS_BAD_STATE;
     fragment = message->payload.size - 4u;
     if (fragment > SIZE_MAX - transaction->size)
         return PXA_STATUS_RESOURCE_LIMIT;
     required = transaction->size + fragment;
-    grown = pxa_ui_grow(service, transaction->bytes, transaction->size,
-                           &transaction->capacity, required,
-                           service->config.max_transaction_bytes);
-    if (grown == NULL) return PXA_STATUS_RESOURCE_LIMIT;
-    transaction->bytes = (uint8_t *)grown;
-    memcpy(transaction->bytes + transaction->size,
-           message->payload.data + 4, fragment);
+    if (required > service->config.max_transaction_bytes)
+        return PXA_STATUS_RESOURCE_LIMIT;
+    if (required <= sizeof(transaction->inline_bytes)) {
+        buffer = transaction->inline_bytes;
+    } else {
+        buffer = transaction->bytes;
+        if (required > transaction->capacity) {
+            int spill = buffer == NULL;
+            buffer = pxa_ui_grow(service, buffer, spill ? 0 : transaction->size,
+                                 &transaction->capacity, required,
+                                 service->config.max_transaction_bytes);
+            if (buffer == NULL) return PXA_STATUS_RESOURCE_LIMIT;
+            if (spill && transaction->size != 0)
+                memcpy(buffer, transaction->inline_bytes, transaction->size);
+            transaction->bytes = buffer;
+        }
+    }
+    memcpy(buffer + transaction->size, message->payload.data + 4, fragment);
     transaction->size = required;
     return PXA_STATUS_OK;
 }
@@ -225,7 +237,7 @@ static pxa_status_t finish_transaction(pxa_ui_service_t *service,
                                        int commit) {
     pxa_status_t status;
     if (message->request_token != 0 || message->payload.size != 4 ||
-        !entry->transaction.active ||
+        !entry->transaction.active || entry->transaction.edits != NULL ||
         pxa_read_u32(message->payload.data) != entry->transaction.id)
         return PXA_STATUS_BAD_STATE;
     status = commit ? pxa_ui_transaction_commit(service, entry)
@@ -302,7 +314,11 @@ static pxa_status_t ui_control(void *context, pxa_runtime_t *runtime,
             if (status != PXA_STATUS_OK) return status;
             status = pxa_request_commit(runtime, component, message->request_token);
             if (status != PXA_STATUS_OK) return status;
-            out = pxa_ui_alloc(service, 16 + PXA_UI_FONT_GLYPH_MAX_BYTES);
+            /* Render directly into the reserved reply when its blocks are adjacent. */
+            out = pxa_request_borrow_completion(runtime, component, message->request_token,
+                                                16 + PXA_UI_FONT_GLYPH_MAX_BYTES);
+            const int borrowed = out != NULL;
+            if (!borrowed) out = pxa_ui_alloc(service, 16 + PXA_UI_FONT_GLYPH_MAX_BYTES);
             if (!out) return pxa_request_complete(runtime, component, message->request_token,
                 PXA_STATUS_RESOURCE_LIMIT, NULL, 0);
             status = entry->backend.font_glyph(entry->backend.context, codepoint, pixels,
@@ -324,7 +340,7 @@ static pxa_status_t ui_control(void *context, pxa_runtime_t *runtime,
             }
             pxa_status_t completed = pxa_request_complete(runtime, component, message->request_token,
                 status, status == PXA_STATUS_OK ? out : NULL, status == PXA_STATUS_OK ? 16 + bytes : 0);
-            pxa_ui_free(service, out);
+            if (!borrowed) pxa_ui_free(service, out);
             return completed;
         }
         case PXA_UI_THEME_GET: {

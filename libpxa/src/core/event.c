@@ -5,7 +5,10 @@
 
 #include <string.h>
 
-#define PXA_EVENT_INDEX_NONE UINT32_MAX
+#define PXA_EVENT_INDEX_NONE UINT16_MAX
+
+_Static_assert(PXA_MAX_CONTROL_MESSAGE <= UINT16_MAX,
+               "event lengths and reserved payload sizes must fit in a slot");
 
 static const pxa_event_slot_t *find_event(const pxa_event_pool_t *pool,
                                           pxa_event_token_t token,
@@ -25,14 +28,48 @@ static const pxa_event_slot_t *find_event(const pxa_event_pool_t *pool,
 }
 
 static void release_blocks(pxa_event_pool_t *pool, uint32_t first) {
-    uint32_t block = first;
-    while (block != PXA_EVENT_INDEX_NONE) {
-        uint32_t next = pool->block_next[block];
-        pool->block_next[block] = pool->block_free_head;
-        pool->block_free_head = block;
-        pool->block_free_count++;
-        block = next;
+    /* Splice the chain back intact to preserve contiguous runs. */
+    uint32_t last = first;
+    uint32_t count = 1;
+    while (pool->block_next[last] != PXA_EVENT_INDEX_NONE) {
+        last = pool->block_next[last];
+        ++count;
     }
+    pool->block_next[last] = pool->block_free_head;
+    pool->block_free_head = (uint16_t)first;
+    pool->block_free_count += count;
+}
+
+/* A completion owns the whole reservation until its final size is known.
+ * Return unused blocks before enqueueing, even if the mailbox is full. */
+void pxa_event_pool_trim(pxa_event_pool_t *pool, uint32_t event_index, uint16_t size) {
+    pxa_event_slot_t *event = &pool->slots[event_index];
+    uint32_t last = event->first_block;
+    size_t remaining = size;
+    if (size >= event->size) return;
+    event->size = size;
+    while (remaining > pool->block_size) {
+        last = pool->block_next[last];
+        remaining -= pool->block_size;
+    }
+    if (pool->block_next[last] != PXA_EVENT_INDEX_NONE) {
+        release_blocks(pool, pool->block_next[last]);
+        pool->block_next[last] = PXA_EVENT_INDEX_NONE;
+    }
+}
+
+/* Walk consecutive block numbers once and transfer the whole physical span
+ * with one memcpy. Fragmented chains still stop at every discontinuity. */
+static size_t block_span(const pxa_event_pool_t *pool, uint32_t *block,
+                         size_t skip, size_t remaining) {
+    size_t available = pool->block_size - skip;
+    while (available < remaining &&
+           pool->block_next[*block] != PXA_EVENT_INDEX_NONE &&
+           pool->block_next[*block] == *block + 1u) {
+        ++*block;
+        available += pool->block_size;
+    }
+    return available;
 }
 
 static size_t event_copy(const pxa_event_pool_t *pool,
@@ -43,18 +80,21 @@ static size_t event_copy(const pxa_event_pool_t *pool,
     size_t remaining = (size_t)event->size - offset;
     size_t copied = 0;
     if (remaining > capacity) remaining = capacity;
+    if (remaining == 0) return 0;
+    if (event->contiguous) {
+        memcpy(output, pool->block_data + (size_t)block * pool->block_size + offset,
+               remaining);
+        return remaining;
+    }
     while (skip >= pool->block_size) {
         block = pool->block_next[block];
         skip -= pool->block_size;
     }
     while (copied < remaining) {
-        size_t available = pool->block_size - skip;
-        size_t part = remaining - copied < available
-                          ? remaining - copied
-                          : available;
-        memcpy((uint8_t *)output + copied,
-               pool->block_data + (size_t)block * pool->block_size + skip,
-               part);
+        const uint8_t *start = pool->block_data + (size_t)block * pool->block_size + skip;
+        size_t part = block_span(pool, &block, skip, remaining - copied);
+        if (part > remaining - copied) part = remaining - copied;
+        memcpy((uint8_t *)output + copied, start, part);
         copied += part;
         skip = 0;
         block = pool->block_next[block];
@@ -63,7 +103,7 @@ static size_t event_copy(const pxa_event_pool_t *pool,
 }
 
 void pxa_event_pool_init(pxa_event_pool_t *pool, pxa_event_slot_t *slots,
-                         uint16_t event_capacity, uint32_t *block_next,
+                         uint16_t event_capacity, uint16_t *block_next,
                          uint8_t *block_data, uint16_t block_size,
                          uint16_t block_count) {
     uint32_t index;
@@ -79,7 +119,7 @@ void pxa_event_pool_init(pxa_event_pool_t *pool, pxa_event_slot_t *slots,
         memset(slots, 0, (size_t)event_capacity * sizeof(*slots));
         for (index = 0; index < event_capacity; ++index) {
             slots[index].generation = 1;
-            slots[index].next_free = index + 1u < event_capacity
+            slots[index].link.next_free = index + 1u < event_capacity
                                          ? index + 1u
                                          : PXA_EVENT_INDEX_NONE;
         }
@@ -113,37 +153,40 @@ pxa_status_t pxa_event_pool_allocate(pxa_event_pool_t *pool,
                                      uint32_t *output) {
     size_t needed;
     uint32_t event_index;
-    uint32_t first = PXA_EVENT_INDEX_NONE;
-    uint32_t last = PXA_EVENT_INDEX_NONE;
+    uint32_t first, last;
+    uint8_t contiguous = 1;
     size_t count;
     if (pool == NULL || pool->slots == NULL || pool->block_next == NULL ||
         pool->block_data == NULL || pool->block_size == 0 || size == 0 ||
         size > PXA_MAX_CONTROL_MESSAGE || output == NULL) {
         return PXA_STATUS_INVALID_ARGUMENT;
     }
-    needed = (size + pool->block_size - 1u) / pool->block_size;
+    needed = size <= pool->block_size ? 1u :
+             (size + pool->block_size - 1u) / pool->block_size;
     if (pool->event_free_head == PXA_EVENT_INDEX_NONE ||
         needed > pool->block_free_count) {
         return PXA_STATUS_RESOURCE_LIMIT;
     }
     event_index = pool->event_free_head;
-    pool->event_free_head = pool->slots[event_index].next_free;
-    for (count = 0; count < needed; ++count) {
-        uint32_t block = pool->block_free_head;
-        pool->block_free_head = pool->block_next[block];
-        pool->block_next[block] = PXA_EVENT_INDEX_NONE;
-        pool->block_free_count--;
-        if (first == PXA_EVENT_INDEX_NONE) first = block;
-        if (last != PXA_EVENT_INDEX_NONE) pool->block_next[last] = block;
-        last = block;
+    pool->event_free_head = pool->slots[event_index].link.next_free;
+    /* The free list already links exactly the blocks we want. */
+    first = last = pool->block_free_head;
+    for (count = 1; count < needed; ++count) {
+        uint32_t next = pool->block_next[last];
+        if (next != last + 1u) contiguous = 0;
+        last = next;
     }
-    pool->slots[event_index].completion_request = PXA_EVENT_INDEX_NONE;
+    pool->block_free_head = pool->block_next[last];
+    pool->block_next[last] = PXA_EVENT_INDEX_NONE;
+    pool->block_free_count -= needed;
+    pool->slots[event_index].link.completion_request = PXA_EVENT_INDEX_NONE;
     pool->slots[event_index].occupied = 1;
     pool->slots[event_index].owner_index = (uint16_t)owner_index;
-    pool->slots[event_index].size = (uint32_t)size;
+    pool->slots[event_index].size = (uint16_t)size;
     pool->slots[event_index].first_block = first;
     pool->slots[event_index].next_queue = PXA_EVENT_INDEX_NONE;
     pool->slots[event_index].reliable = reliable != 0;
+    pool->slots[event_index].contiguous = contiguous;
     pool->slots[event_index].coalesce_key = coalesce_key;
     ++pool->event_count;
     if (pool->event_count > pool->event_peak)
@@ -165,59 +208,59 @@ void pxa_event_pool_release(pxa_event_pool_t *pool, uint32_t event_index) {
     if (!event->occupied) return;
     release_blocks(pool, event->first_block);
     event->occupied = 0;
-    event->first_block = PXA_EVENT_INDEX_NONE;
-    event->next_queue = PXA_EVENT_INDEX_NONE;
-    event->size = 0;
-    event->coalesce_key = 0;
-    event->owner_index = 0;
-    event->reliable = 0;
+    /* Allocation overwrites all live fields before publishing this slot. */
     if (pool->event_count != 0) --pool->event_count;
     if (event->generation == UINT32_MAX) {
-        event->next_free = PXA_EVENT_INDEX_NONE;
+        event->link.next_free = PXA_EVENT_INDEX_NONE;
     } else {
         event->generation++;
-        event->next_free = pool->event_free_head;
+        event->link.next_free = pool->event_free_head;
         pool->event_free_head = event_index;
     }
 }
 
-void pxa_event_writer_init(pxa_event_writer_t *writer,
-                           pxa_event_pool_t *pool, uint32_t event_index) {
-    if (writer == NULL) return;
-    writer->pool = pool;
-    writer->block = pool->slots[event_index].first_block;
-    writer->block_offset = 0;
-    writer->written = 0;
-}
-
-pxa_status_t pxa_event_writer_write(pxa_event_writer_t *writer,
-                                    const void *data, size_t size) {
-    const uint8_t *source = (const uint8_t *)data;
-    size_t remaining = size;
-    if (writer == NULL || writer->pool == NULL ||
-        (data == NULL && size != 0)) {
-        return PXA_STATUS_INVALID_ARGUMENT;
-    }
-    while (remaining != 0) {
-        size_t available;
-        size_t copied;
-        if (writer->block == PXA_EVENT_INDEX_NONE) return PXA_STATUS_INTERNAL;
-        available = writer->pool->block_size - writer->block_offset;
-        copied = remaining < available ? remaining : available;
-        memcpy(writer->pool->block_data +
-                   (size_t)writer->block * writer->pool->block_size +
-                   writer->block_offset,
-               source, copied);
-        source += copied;
-        remaining -= copied;
-        writer->written += copied;
-        writer->block_offset += copied;
-        if (writer->block_offset == writer->pool->block_size) {
-            writer->block = writer->pool->block_next[writer->block];
-            writer->block_offset = 0;
+pxa_status_t pxa_event_pool_write(pxa_event_pool_t *pool, uint32_t event_index,
+                                  pxa_bytes_t prefix, const pxa_bytes_t *parts,
+                                  size_t part_count) {
+    const pxa_event_slot_t *event = &pool->slots[event_index];
+    uint32_t block = event->first_block;
+    size_t offset = 0;
+    if (event->contiguous) {
+        uint8_t *destination = pool->block_data + (size_t)block * pool->block_size;
+        /* A synchronous producer may have filled the reservation in place. */
+        if (prefix.data != destination) memcpy(destination, prefix.data, prefix.size);
+        destination += prefix.size;
+        for (size_t i = 0; i < part_count; ++i) {
+            if (parts[i].size == 0) continue;
+            if (parts[i].data != destination)
+                memcpy(destination, parts[i].data, parts[i].size);
+            destination += parts[i].size;
         }
+        return PXA_STATUS_OK;
     }
-    return PXA_STATUS_OK;
+    /* Carry the cursor across parts, including partial blocks and empty parts. */
+    for (;;) {
+        const uint8_t *source = prefix.data;
+        size_t remaining = prefix.size;
+        while (remaining != 0) {
+            if (block == PXA_EVENT_INDEX_NONE) return PXA_STATUS_INTERNAL;
+            uint8_t *start = pool->block_data + (size_t)block * pool->block_size + offset;
+            size_t available = block_span(pool, &block, offset, remaining);
+            size_t copied = remaining < available ? remaining : available;
+            memcpy(start, source, copied);
+            source += copied;
+            remaining -= copied;
+            if (copied == available) {
+                block = pool->block_next[block];
+                offset = 0;
+            } else {
+                offset = pool->block_size - (available - copied);
+            }
+        }
+        if (part_count == 0) return PXA_STATUS_OK;
+        prefix = *parts++;
+        --part_count;
+    }
 }
 
 void pxa_event_mailbox_append(pxa_event_pool_t *pool,
@@ -250,31 +293,20 @@ static pxa_status_t event_mailbox_post_parts(
     pxa_event_pool_t *pool, pxa_event_mailbox_t *mailbox,
     uint32_t owner_index, uint16_t mailbox_capacity,
     uint16_t reliable_reserve, pxa_bytes_t prefix,
-    const pxa_bytes_t *parts, size_t part_count, uint8_t reliable,
+    const pxa_bytes_t *parts, size_t part_count, size_t message_size, uint8_t reliable,
     uint64_t coalesce_key) {
     uint32_t event_index;
     uint32_t existing = PXA_EVENT_INDEX_NONE;
     uint32_t previous = PXA_EVENT_INDEX_NONE;
     uint16_t transient_limit;
-    pxa_event_writer_t writer;
     pxa_status_t status;
-    size_t message_size = prefix.size;
-    size_t part_index;
     if (pool == NULL || mailbox == NULL || prefix.data == NULL ||
         prefix.size == 0 || prefix.size > PXA_MAX_CONTROL_MESSAGE ||
         (parts == NULL && part_count != 0) ||
         reliable_reserve > mailbox_capacity) {
         return PXA_STATUS_INVALID_ARGUMENT;
     }
-    for (part_index = 0; part_index < part_count; ++part_index) {
-        if ((parts[part_index].data == NULL && parts[part_index].size != 0) ||
-            parts[part_index].size >
-                PXA_MAX_CONTROL_MESSAGE - message_size) {
-            return PXA_STATUS_INVALID_ARGUMENT;
-        }
-        message_size += parts[part_index].size;
-    }
-    if (message_size == 0) return PXA_STATUS_INVALID_ARGUMENT;
+    /* Both callers validate the complete size before reserving a slot. */
     if (!reliable) {
         uint32_t scan;
         if (coalesce_key == 0) return PXA_STATUS_INVALID_ARGUMENT;
@@ -299,22 +331,10 @@ static pxa_status_t event_mailbox_post_parts(
     status = pxa_event_pool_allocate(pool, owner_index, message_size, reliable,
                                      coalesce_key, &event_index);
     if (status != PXA_STATUS_OK) return status;
-    pxa_event_writer_init(&writer, pool, event_index);
-    if (pxa_event_writer_write(&writer, prefix.data, prefix.size) !=
-        PXA_STATUS_OK) {
+    status = pxa_event_pool_write(pool, event_index, prefix, parts, part_count);
+    if (status != PXA_STATUS_OK) {
         pxa_event_pool_release(pool, event_index);
-        return PXA_STATUS_INTERNAL;
-    }
-    for (part_index = 0; part_index < part_count; ++part_index) {
-        if (pxa_event_writer_write(&writer, parts[part_index].data,
-                                   parts[part_index].size) != PXA_STATUS_OK) {
-            pxa_event_pool_release(pool, event_index);
-            return PXA_STATUS_INTERNAL;
-        }
-    }
-    if (writer.written != message_size) {
-        pxa_event_pool_release(pool, event_index);
-        return PXA_STATUS_INTERNAL;
+        return status;
     }
     if (existing != PXA_EVENT_INDEX_NONE) {
         pxa_event_slot_t *old = &pool->slots[existing];
@@ -340,7 +360,7 @@ pxa_status_t pxa_event_mailbox_post(
     pxa_bytes_t part = {(const uint8_t *)message, message_size};
     return event_mailbox_post_parts(
         pool, mailbox, owner_index, mailbox_capacity, reliable_reserve,
-        part, NULL, 0, reliable, coalesce_key);
+        part, NULL, 0, message_size, reliable, coalesce_key);
 }
 
 pxa_status_t pxa_event_mailbox_peek(const pxa_event_pool_t *pool,
@@ -432,9 +452,9 @@ pxa_status_t pxa_event_post(pxa_runtime_t *runtime,
                             uint8_t reliable, uint64_t coalesce_key) {
     uint32_t component_index;
     pxa_component_slot_t *component;
-    pxa_message_view_t decoded;
-    if (pxa_message_decode((const uint8_t *)message, message_size,
-                           PXA_MAX_CONTROL_MESSAGE, &decoded) != PXA_STATUS_OK) {
+    pxa_wire_view_t decoded;
+    if (!pxa_wire_decode((const uint8_t *)message, message_size,
+                         PXA_MAX_CONTROL_MESSAGE, &decoded)) {
         return PXA_STATUS_INVALID_ARGUMENT;
     }
     component = pxa_runtime_find_component(runtime, component_ref,
@@ -481,17 +501,17 @@ pxa_status_t pxa_event_post_messagev(
                                            &component_index);
     if (component == NULL) return PXA_STATUS_NOT_FOUND;
     if (component->state != PXA_COMPONENT_RUNNING) return PXA_STATUS_BAD_STATE;
-    pxa_write_u16(envelope, service);
-    pxa_write_u16(envelope + 2, opcode);
-    pxa_write_u64(envelope + PXA_WIRE_REQUEST_TOKEN_OFFSET, request_token);
-    pxa_write_u32(envelope + PXA_WIRE_PAYLOAD_LEN_OFFSET, (uint32_t)payload_size);
-    pxa_write_u32(envelope + PXA_WIRE_FLAGS_OFFSET, 0);
+    pxa_wire_generated_store_u16(envelope, service);
+    pxa_wire_generated_store_u16(envelope + 2, opcode);
+    pxa_wire_generated_store_u64(envelope + PXA_WIRE_REQUEST_TOKEN_OFFSET, request_token);
+    pxa_wire_generated_store_u32(envelope + PXA_WIRE_PAYLOAD_LEN_OFFSET, (uint32_t)payload_size);
+    pxa_wire_generated_store_u32(envelope + PXA_WIRE_FLAGS_OFFSET, 0);
     return event_mailbox_post_parts(
         &runtime->event_pool, &component->mailbox, component_index,
         runtime->limits.mailbox_capacity,
         runtime->limits.reliable_event_reserve,
         (pxa_bytes_t){envelope, sizeof(envelope)}, payload_parts,
-        payload_part_count, reliable, coalesce_key);
+        payload_part_count, sizeof(envelope) + payload_size, reliable, coalesce_key);
 }
 
 pxa_status_t pxa_event_peek(const pxa_runtime_t *runtime,
@@ -535,17 +555,18 @@ pxa_status_t pxa_event_pop(pxa_runtime_t *runtime,
     if (component->state != PXA_COMPONENT_RUNNING) return PXA_STATUS_BAD_STATE;
     event_index = component->mailbox.head;
     request_index = event_index != PXA_EVENT_INDEX_NONE
-        ? runtime->event_pool.slots[event_index].completion_request : PXA_EVENT_INDEX_NONE;
+        ? runtime->event_pool.slots[event_index].link.completion_request : PXA_EVENT_INDEX_NONE;
     status = pxa_event_mailbox_pop(&runtime->event_pool, &component->mailbox,
                                    output, capacity, event_size);
     if (status != PXA_STATUS_OK) return status;
     if (request_index != PXA_EVENT_INDEX_NONE)
         pxa_request_table_delivered(&runtime->requests, &component->requests,
             component_index, request_index, event_index, &runtime->event_pool);
-    pxa_request_table_flush(
-        &runtime->requests, &component->requests, component_index,
-        &runtime->event_pool, &component->mailbox,
-        runtime->limits.mailbox_capacity);
+    if (component->requests.completion_head != PXA_REQUEST_INDEX_NONE)
+        pxa_request_table_flush(
+            &runtime->requests, &component->requests,
+            &runtime->event_pool, &component->mailbox,
+            runtime->limits.mailbox_capacity);
     return PXA_STATUS_OK;
 }
 
@@ -561,7 +582,7 @@ pxa_status_t pxa_event_consume(pxa_runtime_t *runtime,
     /* Capture the internal association before the event returns to its pool. */
     event_index = component->mailbox.head;
     request_index = event_index != PXA_EVENT_INDEX_NONE
-        ? runtime->event_pool.slots[event_index].completion_request : PXA_EVENT_INDEX_NONE;
+        ? runtime->event_pool.slots[event_index].link.completion_request : PXA_EVENT_INDEX_NONE;
     status = pxa_event_mailbox_consume(&runtime->event_pool,
                                        &component->mailbox, component_index,
                                        token);
@@ -569,9 +590,10 @@ pxa_status_t pxa_event_consume(pxa_runtime_t *runtime,
     if (request_index != PXA_EVENT_INDEX_NONE)
         pxa_request_table_delivered(&runtime->requests, &component->requests,
             component_index, request_index, event_index, &runtime->event_pool);
-    pxa_request_table_flush(
-        &runtime->requests, &component->requests, component_index,
-        &runtime->event_pool, &component->mailbox,
-        runtime->limits.mailbox_capacity);
+    if (component->requests.completion_head != PXA_REQUEST_INDEX_NONE)
+        pxa_request_table_flush(
+            &runtime->requests, &component->requests,
+            &runtime->event_pool, &component->mailbox,
+            runtime->limits.mailbox_capacity);
     return PXA_STATUS_OK;
 }

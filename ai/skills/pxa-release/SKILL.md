@@ -48,9 +48,11 @@ variant blocks submission. Single native uploads also check the store for a sepa
 Wasm package with matching version/sequence/signer; use this to complete partial
 submissions without replaying successful uploads. Old/stale inputs require an explicit
 rebuild. On partial failure inspect store state and retry only unfinished targets;
-do not replay the full batch. Generic `pxa_build(targets=...)` still creates one
-universal container. Single-package store uploads reject multiple AOT targets by
-default; `--allow-universal` is for an explicitly requested universal package.
+do not replay the full batch. Generic `pxa_build(targets=...)` also builds one
+file per target. Check signed manifests for exactly one AOT and no embedded
+Wasm in each native package. Only use `--allow-universal` or
+`allow_universal=true` when the user explicitly asks for a combined container.
+Requests for several platforms retain separate files.
 
 Run `store prepare <project>` (MCP `pxa_store_prepare`) before authorization or
 submission. It reads the current store publishing specification and reports

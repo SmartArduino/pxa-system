@@ -35,8 +35,12 @@ Close the simulator, then build a package and check it for publishing:
 
 ```sh
 pxa build hello --target esp32s3,esp32s31,simulator
-pxa publish hello/dist/pxa-hello.pxa --check-only
+pxa publish hello/.pxa/variants/pxa-hello-esp32s3.pxa --check-only
 ```
+
+Multi-target builds write one AOT-only package per architecture under
+`.pxa/variants/`. Single-target builds keep the `dist/` default. Package
+portable Wasm separately for store releases.
 
 Device firmware must support the app's declared architecture, services and capabilities. See [Your first app](https://pxa.doit.am/docs/first-app/), the [C++ SDK guide (Chinese)](sdk/guest-cpp/README.zh-CN.md) and [DevKit and project locking (Chinese)](docs/zh-CN/devkit.md).
 

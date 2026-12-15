@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "pxa/runtime.h"
@@ -30,7 +31,8 @@ int main(void) {
     pxa_component_snapshot_t snapshot;
     pxa_writer_t writer;
     uint8_t message[32];
-    uint8_t event_bytes[32];
+    uint8_t event_bytes[1024];
+    uint8_t large_message[1024];
     uint8_t marker = 7;
     uint32_t index;
     volatile uint64_t checksum = 0;
@@ -40,6 +42,7 @@ int main(void) {
     void *workspace;
 
     pxa_runtime_limits_init(&limits);
+    printf("native_c default_workspace_bytes %zu\n", pxa_runtime_workspace_size(&limits));
     limits.max_components = 1;
     limits.max_requests = 8;
     limits.max_requests_per_component = 8;
@@ -94,6 +97,26 @@ int main(void) {
     }
     end = monotonic_ns();
     printf("native_c event_roundtrip_ns %.2f\n",
+           ns_per_operation(start, end, QUEUE_ITERATIONS));
+
+    memset(event_bytes, 0xa5, sizeof(event_bytes));
+    pxa_writer_init(&writer, large_message, sizeof(large_message));
+    if (pxa_writer_message(&writer, 3, UINT16_C(0x8001), 0, event_bytes,
+                           sizeof(large_message) - PXA_ENVELOPE_SIZE) != PXA_STATUS_OK)
+        return 1;
+    start = monotonic_ns();
+    for (index = 0; index < QUEUE_ITERATIONS; ++index) {
+        size_t read_size = 0;
+        if (pxa_event_post(runtime, component, large_message, writer.size, 1, 0) !=
+                PXA_STATUS_OK ||
+            pxa_event_pop(runtime, component, event_bytes, sizeof(event_bytes),
+                          &read_size) != PXA_STATUS_OK || read_size != sizeof(large_message))
+            return 1;
+        checksum += read_size;
+    }
+    end = monotonic_ns();
+    if (memcmp(large_message, event_bytes, sizeof(large_message)) != 0) return 1;
+    printf("native_c event_1k_roundtrip_ns %.2f\n",
            ns_per_operation(start, end, QUEUE_ITERATIONS));
 
     start = monotonic_ns();

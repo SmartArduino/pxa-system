@@ -251,16 +251,19 @@ def create_server(env):
 
     @tool()
     def pxa_build(project: str, target: Literal['simulator', 'windows-simulator', 'esp32s3', 'esp32s31', 'esp32p4', 'wasm'] = 'simulator',
-                  targets: list[Literal['simulator', 'windows-simulator', 'esp32s3', 'esp32s31', 'esp32p4', 'wasm']] | None = None) -> dict:
-        """Build offline with the pinned SDK/signing identity. Multiple targets produce a universal
-        container; use pxa_store_build for separate per-target store packages sharing build caches.
-        Target remains the single-target shortcut. Returns a job.
+                  targets: list[Literal['simulator', 'windows-simulator', 'esp32s3', 'esp32s31', 'esp32p4', 'wasm']] | None = None,
+                  allow_universal: bool = False) -> dict:
+        """Build offline. Each native target gets its own AOT-only .pxa. Multiple targets
+        go to .pxa/variants/. Set allow_universal only on explicit user request to combine.
+        Use pxa_store_build for releases including the separate mandatory Wasm package.
         """
         from .projects import build_targets
         selected_targets = build_targets(target, targets)
         path = env.project(project)
-        env.ensure_identity(path)
-        return jobs.start(['build', path, '--target', selected_targets, '--offline'])
+        options = ['--allow-universal'] if allow_universal else []
+        count = 1 if allow_universal else len(selected_targets.split(','))
+        return host_job(['build', str(path), '--target', selected_targets, '--offline', *options],
+                        timeout=900 * count + 60)
 
     @tool()
     def pxa_run(project: str, profile: Profile = 'pai-touch', headless: bool = True) -> dict:

@@ -35,8 +35,10 @@ DevKit 包含 SDK、编译工具、打包工具和预编译模拟器。项目通
 
 ```sh
 pxa build hello --target esp32s3,esp32s31,simulator
-pxa publish hello/dist/pxa-hello.pxa --check-only
+pxa publish hello/.pxa/variants/pxa-hello-esp32s3.pxa --check-only
 ```
+
+多目标构建在 `.pxa/variants/` 为每个架构分别生成一个仅含对应 AOT 的包。单目标默认输出到 `dist/`。商城所需的 Wasm 另行打包。
 
 实际部署时，设备固件须满足应用声明的架构、服务与能力要求。完整流程见 [第一个应用](https://pxa.doit.am/docs/first-app/) · [C++ SDK](sdk/guest-cpp/README.zh-CN.md) · [DevKit 与版本锁定](docs/zh-CN/devkit.md)。
 

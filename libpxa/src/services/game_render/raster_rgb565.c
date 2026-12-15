@@ -129,6 +129,32 @@ void pxa_raster_rgb565_execute_range(const pxa_raster_compute_t *b, uint32_t beg
                     (uint32_t)(y - c.y - 1) * c.source_height / c.height == sy) {
                     memcpy(b->target + first, b->target + first - pitch, last - first); continue;
                 }
+                /* Opaque 240 -> 320 and 256 -> 320. Each complete group
+                 * repeats just its first pixel. Keep clipped edges relative
+                 * to the command, including byte-partitioned worker rows. */
+                if (!c.flags && c.light == 255 &&
+                    (c.source_width * 4u == c.width * 3u || c.source_width * 5u == c.width * 4u)) {
+                    const unsigned group = c.source_width * 4u == c.width * 3u ? 4 : 5;
+                    uint32_t x = first_x, dx = x - c.x;
+                    for (; x < last_x && dx % group; ++x, ++dx)
+                        store16(b->target + row + x * 2, load16(src + dx * (group - 1) / group * 2));
+                    if (x == last_x) continue;
+                    const uint8_t *s = src + (dx / group) * (group - 1) * 2;
+                    uint8_t *out = b->target + row + x * 2;
+                    for (; x + group <= last_x; x += group, dx += group) {
+                        const uint16_t a = load16(s);
+                        store16(out, a);
+                        store16(out + 2, a);
+                        store16(out + 4, load16(s + 2));
+                        store16(out + 6, load16(s + 4));
+                        if (group == 5) store16(out + 8, load16(s + 6));
+                        out += group * 2;
+                        s += (group - 1) * 2;
+                    }
+                    for (; x < last_x; ++x, ++dx)
+                        store16(b->target + row + x * 2, load16(src + dx * (group - 1) / group * 2));
+                    continue;
+                }
                 /* Common 288 -> 480 viewport. Three source pixels produce
                  * exactly a,a,b,b,c. Preserve clipped and odd worker edges;
                  * avoid a sampling branch and division for every pixel. */

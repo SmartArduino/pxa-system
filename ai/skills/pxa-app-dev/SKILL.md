@@ -5,6 +5,12 @@ description: Implement and debug PXA C or C++ applications with a pinned DevKit,
 
 # PXA application development
 
+Build one signed `.pxa` per architecture for development, delivery and store
+releases. Use AOT-only for each native target and keep portable Wasm separate.
+On older DevKits, invoke `build --target TARGET --aot-only` for each native
+target with a distinct output prefix. Only combine targets when the user
+explicitly requests a combined package.
+
 The edit boundary is the selected application. SDK, public ABI, host/runtime,
 simulator and board sources are read-only, including dependency checkouts.
 Start `scope begin --mode app --project apps/name` before editing an existing

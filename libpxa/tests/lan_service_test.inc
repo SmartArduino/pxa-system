@@ -142,7 +142,10 @@ static void test_lan_services(void) {
   size_t legacy_size = offsetof(pxa_net_config_t, local);
   pxa_net_config_t *legacy = malloc(legacy_size);
   memcpy(legacy, &c, legacy_size);
-  legacy->struct_size = (uint32_t)legacy_size;
+  /* The allocation is only the legacy prefix, not a full pxa_net_config_t. */
+  const uint32_t legacy_struct_size = (uint32_t)legacy_size;
+  memcpy((uint8_t *)legacy + offsetof(pxa_net_config_t, struct_size),
+         &legacy_struct_size, sizeof(legacy_struct_size));
   size_t legacy_workspace_size = pxa_net_service_workspace_size(legacy);
   void *legacy_workspace = malloc(legacy_workspace_size);
   pxa_net_service_t *legacy_net = NULL;

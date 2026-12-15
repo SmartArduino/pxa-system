@@ -8,6 +8,10 @@ PXA 系统及 Host 实现禁止使用 GPL/AGPL/LGPL/MPL 等 copyleft 实现。
 `tools/licensing/check_system_licenses.py` 是构建检查，不代替来源和二进制审查。
 不得删除许可声明或盲目刷新审核哈希以通过检查。
 
+# PXA 分架构打包
+
+开发、设备安装、交付和商城发布都默认按架构分包。每个原生 `.pxa` 仅含一个目标 AOT，Wasm 单独签名。请求多个目标也要保留各自的独立包。仅在用户明确要求合包时启用 `--allow-universal` 或 `allow_universal=true`。
+
 # 商城截图
 
 商城截图使用真实 PXA 模拟器运行应用后的原始画面，统一采用无圆角矩形视口。
