@@ -152,6 +152,21 @@ static void collect_launcher(pxsys_reference_lvgl_t* ui, lv_group_t* group) {
     }
 }
 
+#if LV_USE_SNAPSHOT
+static unsigned polls, cancelled;
+static int poll_icon(void* context, const pxsys_app_descriptor_t* app,
+                     size_t row, uint32_t side, const uint8_t** data) {
+    (void)context;
+    static uint8_t pixels[64 * 64 * 4];
+    if (!side) { ++cancelled; return 0; }
+    assert(!row && app && side <= 64 && data);
+    if (++polls % 2) return 0;
+    memset(pixels, (int)polls, sizeof(pixels));
+    *data = pixels;
+    return 1;
+}
+#endif
+
 static void check_paging(lv_display_t* display, bool animations) {
     const size_t per_page = PXSYS_REFERENCE_UI_LAUNCHER_COLUMNS *
                             PXSYS_REFERENCE_UI_LAUNCHER_ROWS;
@@ -296,7 +311,7 @@ static void check_paging(lv_display_t* display, bool animations) {
     rebuild(ui);
     const size_t first = ui->launcher_page * per_page;
     assert(first + per_page <= count);
-    assert(launcher_load_icons(ui, ui->launcher_page, 0, per_page) == 0);
+    assert(launcher_load_icons(ui, ui->launcher_page, 0, per_page, false) == 0);
     launcher_item_t* sample = launcher_item_at(ui, first);
     assert(sample->icon.release == release_icon_raster);
     lv_draw_buf_t* previous = sample->icon.release_context;
@@ -320,7 +335,68 @@ static void check_paging(lv_display_t* display, bool animations) {
     assert(!ui->launcher_thumbnail_count);
     assert(app_foreground(NULL, &home) == PXSYS_STATUS_OK);
     assert(launcher_item_at(ui, first)->icon.source == NULL);
+    /* A delayed provider must not fall through to synchronous decoding.
+     * All pages should reuse one pool and an unchanged set of markers. */
+    ui->launcher_pool_bytes = 384 * 1024;
+    ui->launcher_thumbnail_bytes = 128 * 1024;
+    ui->launcher_poll = poll_icon;
+    polls = cancelled = 0;
+    rebuild(ui);
+    const size_t sync_count = icons.acquired;
+    assert(ui->launcher_pool && !launcher_load_icons(ui, ui->launcher_page, 0, 1, false));
+    assert(!launcher_item_at(ui, first)->icon_attempted && polls == 1);
+    for (size_t i = 0; i < count * 3; ++i) launcher_icons_idle(ui->launcher_icon_timer);
+    assert(icons.acquired == sync_count && polls == count * 2);
+    assert(ui->launcher_window_first == 0 && ui->launcher_window_end == count);
+    for (size_t i = 0; i < count; ++i) {
+        launcher_item_t* item = launcher_item_at(ui, i);
+        assert(item->icon.release == release_pool_slot);
+        assert(lv_obj_get_child_count(item->icon_marker) == 0);
+        lv_draw_buf_t* buf = item->icon.release_context;
+        assert(buf->data == lv_draw_buf_align(buf->data, LV_COLOR_FORMAT_ARGB8888));
+        for (size_t j = 0; j < i; ++j)
+            assert(item->icon.source != launcher_item_at(ui, j)->icon.source);
+    }
+    sample = launcher_item_at(ui, first);
+    lv_obj_t* marker = sample->icon_marker;
+    lv_draw_buf_t* raster = sample->icon.release_context;
+    const uint8_t saved = raster->data[0];
+    launcher_set_window(ui, 0, per_page);
+    launcher_set_window(ui, count - 1, count);
+    assert(sample->icon_marker == marker && sample->icon.source == raster);
+    assert(app_background(NULL, &home) == PXSYS_STATUS_OK);
+    assert(!ui->launcher_pool && ui->launcher_stash && ui->launcher_thumbnail_count == per_page);
+    assert(cancelled);
+    assert(app_foreground(NULL, &home) == PXSYS_STATUS_OK);
+    sample = launcher_item_at(ui, first);
+    assert(sample->icon.release == release_pool_slot);
+    assert(((lv_draw_buf_t*)sample->icon.release_context)->data[0] == saved);
+    assert(!ui->launcher_stash);
+    /* Hide with a partially loaded window and repeatedly restore. A
+     * completed or cancelled job must never keep an old marker alive. */
+    for (unsigned cycle = 0; cycle < 8; ++cycle) {
+        for (size_t tick = 0; tick <= cycle; ++tick)
+            launcher_icons_idle(ui->launcher_icon_timer);
+        lv_refr_now(display);
+        assert(app_background(NULL, &home) == PXSYS_STATUS_OK);
+        assert(!ui->launcher_pool);
+        assert(app_foreground(NULL, &home) == PXSYS_STATUS_OK);
+        assert(ui->launcher_pool && !ui->launcher_stash);
+        assert(icons.acquired == sync_count);
+    }
+    ui->launcher_pool_bytes = 1;
     ui->launcher_thumbnail_bytes = 0;
+    launcher_discard_thumbnails(ui);
+    rebuild(ui);
+    assert(!ui->launcher_pool && ui->launcher_poll);
+    for (size_t i = 0; i < per_page * 3; ++i)
+        launcher_icons_idle(ui->launcher_icon_timer);
+    assert(launcher_item_at(ui, first)->icon.release == release_icon_raster);
+    assert(icons.acquired == sync_count);
+    ui->launcher_poll = NULL;
+    launcher_discard_thumbnails(ui);
+    rebuild(ui);
+    assert(!ui->launcher_pool && !ui->launcher_stash);
 #endif
     /* Desktop selection survives eviction of the bounded page/folder cache. */
     memset(ui->navigation_states, 0, sizeof(ui->navigation_states));

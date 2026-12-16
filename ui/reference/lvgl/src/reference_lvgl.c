@@ -695,6 +695,7 @@ typedef struct {
     lv_obj_t* icon_marker;
     uint8_t icon_attempted;
     uint8_t system_app;
+    uint16_t preview_row; /* one-based, zero for registry apps */
     uint8_t uninstallable;
     uint8_t tap_cancelled;
     uint8_t edit_styled;
@@ -956,6 +957,12 @@ struct pxsys_reference_lvgl {
     lv_timer_t* launcher_icon_timer;
 #if LV_USE_SNAPSHOT
     size_t launcher_thumbnail_bytes;
+    size_t launcher_pool_bytes;
+    void* launcher_pool;
+    void* launcher_stash;
+    uint32_t launcher_pool_side;
+    int (*launcher_poll)(void*, const pxsys_app_descriptor_t*, size_t, uint32_t, const uint8_t**);
+    bool (*launcher_raster)(void*, const pxsys_app_descriptor_t*, lv_draw_buf_t*, bool);
     uint64_t launcher_catalog_generation;
     size_t launcher_thumbnail_count;
     struct {
@@ -963,6 +970,9 @@ struct pxsys_reference_lvgl {
         lv_draw_buf_t* raster;
     } launcher_thumbnails[LAUNCHER_PER_PAGE];
 #endif
+    size_t (*launcher_preview)(void*, size_t, pxsys_app_identity_t*, const char**, lv_draw_buf_t*);
+    void (*launcher_page_ready)(size_t, bool);
+    uint8_t launcher_preview_active, launcher_prefill;
     uint16_t launcher_page;
     uint8_t launcher_gap;
     char* launcher_order;
@@ -2289,6 +2299,15 @@ static void theme_clicked(lv_event_t* event) {
 static void launcher_clicked(lv_event_t* event) {
     launcher_item_t* item = (launcher_item_t*)lv_event_get_user_data(event);
     if (item == NULL || !ui_valid(item->ui)) return;
+    if (item->preview_row) {
+        if (!item->tap_cancelled && item->tile && item->icon_marker) {
+            lv_obj_t* label = lv_obj_get_child(item->tile, 1);
+            if (label && lv_obj_has_class(label, &lv_label_class))
+                lv_label_set_text(label, !strncmp(item->ui->locale.tag, "zh", 2)
+                                  ? "正在检查…" : "Checking…");
+        }
+        return;
+    }
     if (item->tap_cancelled || item->ui->launcher_drag_item != NULL) return;
     if (item->ui->launcher_long_pressed) {
         item->ui->launcher_long_pressed = 0;
@@ -2573,6 +2592,7 @@ static void launcher_gesture(lv_event_t* event) {
     /* The delete target shares tap cancellation, but never starts a tile drag
      * or changes the editing mode on a long press. */
     if (lv_event_get_current_target(event) == item->remove_button) return;
+    if (ui->launcher_preview_active) return; /* wait to edit a complete catalog */
     if (code == LV_EVENT_LONG_PRESSED) {
         if (item->tap_cancelled || ui->launcher_drag_item != NULL) return;
         indev = lv_event_get_indev(event);
@@ -4479,9 +4499,52 @@ static void release_icon_raster(void* data) {
     lv_draw_buf_destroy(data);
 }
 
+/* One allocation contains all descriptors and aligned pixel slots. The
+ * allocation is owned by Home, never by an individual tile or the decoder. */
+static size_t launcher_slot_bytes(uint32_t side) {
+    return sizeof(lv_draw_buf_t) + LV_DRAW_BUF_ALIGN - 1u +
+        (size_t)lv_draw_buf_width_to_stride(side, LV_COLOR_FORMAT_ARGB8888) * side;
+}
+
+static void* launcher_pool_create(pxsys_reference_lvgl_t* ui, size_t count, uint32_t side,
+                                  size_t budget) {
+    if (!count || !side || side > 64 || !budget) return NULL;
+    const size_t slot = launcher_slot_bytes(side);
+    if (count > budget / slot) return NULL;
+    return ui->allocator.allocate(ui->allocator.context, count * slot);
+}
+
+static lv_draw_buf_t* launcher_pool_slot(void* pool, size_t count, size_t index, uint32_t side) {
+    lv_draw_buf_t* buffers = pool;
+    const size_t span = launcher_slot_bytes(side) - sizeof(*buffers);
+    uint8_t* data = (uint8_t*)(buffers + count) + index * span;
+    const uint32_t stride = lv_draw_buf_width_to_stride(side, LV_COLOR_FORMAT_ARGB8888);
+    if (lv_draw_buf_init(&buffers[index], side, side, LV_COLOR_FORMAT_ARGB8888, stride,
+                         lv_draw_buf_align(data, LV_COLOR_FORMAT_ARGB8888), side * stride) != LV_RESULT_OK)
+        return NULL;
+    return &buffers[index];
+}
+
+static void release_pool_slot(void* data) {
+    lv_image_cache_drop(data);
+}
+
+static lv_draw_buf_t* launcher_buffer(pxsys_reference_lvgl_t* ui, launcher_item_t* item, uint32_t side) {
+    if (!ui->launcher_pool)
+        return lv_draw_buf_create(side, side, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+    if (side != ui->launcher_pool_side) return NULL;
+    return launcher_pool_slot(ui->launcher_pool, ui->launcher_count,
+                              (size_t)(item - ui->launcher_items), side);
+}
+
 static void launcher_discard_thumbnails(pxsys_reference_lvgl_t* ui) {
-    for (size_t i = 0; i < ui->launcher_thumbnail_count; ++i)
-        release_icon_raster(ui->launcher_thumbnails[i].raster);
+    if (ui->launcher_stash) {
+        ui->allocator.release(ui->allocator.context, ui->launcher_stash);
+        ui->launcher_stash = NULL;
+    } else {
+        for (size_t i = 0; i < ui->launcher_thumbnail_count; ++i)
+            release_icon_raster(ui->launcher_thumbnails[i].raster);
+    }
     ui->launcher_thumbnail_count = 0;
     ui->launcher_catalog_generation = 0;
 }
@@ -4493,13 +4556,47 @@ static void launcher_restore_thumbnail(pxsys_reference_lvgl_t* ui, launcher_item
         lv_draw_buf_t* raster = ui->launcher_thumbnails[i].raster;
         ui->launcher_thumbnails[i] = ui->launcher_thumbnails[--ui->launcher_thumbnail_count];
         if (raster->header.w != size || raster->header.h != size) {
-            release_icon_raster(raster);
+            if (!ui->launcher_stash) release_icon_raster(raster);
             return;
         }
-        item->icon = (pxsys_reference_lvgl_app_icon_t){raster, release_icon_raster, raster};
+        if (ui->launcher_stash || ui->launcher_pool) {
+            lv_draw_buf_t* buf = launcher_buffer(ui, item, size);
+            if (buf) memcpy(buf->data, raster->data, (size_t)size * raster->header.stride);
+            if (!ui->launcher_stash) release_icon_raster(raster);
+            else if (!ui->launcher_thumbnail_count) {
+                ui->allocator.release(ui->allocator.context, ui->launcher_stash);
+                ui->launcher_stash = NULL;
+            }
+            if (!buf) return;
+            raster = buf;
+        }
+        item->icon = (pxsys_reference_lvgl_app_icon_t){raster,
+            ui->launcher_pool ? release_pool_slot : release_icon_raster, raster};
         item->icon_attempted = 1;
         return;
     }
+}
+#endif
+
+#if LV_USE_SNAPSHOT
+/* An asynchronous tile is always exactly the marker size. Draw it in
+ * place: arrivals only invalidate pixels, never remove an image widget,
+ * rebuild styles, or force a layout of the scroll container. */
+static void launcher_draw_raster(lv_event_t* event) {
+    launcher_item_t* item = lv_event_get_user_data(event);
+    lv_area_t area;
+    lv_obj_get_coords(lv_event_get_current_target(event), &area);
+    lv_layer_t* layer = lv_event_get_layer(event);
+    if (!item->icon.source) {
+        pxa_lvgl_draw_default_app_icon(layer, &area,
+            color_token(item->ui, PXSYS_COLOR_PRIMARY_CONTAINER),
+            color_token(item->ui, PXSYS_COLOR_PRIMARY));
+        return;
+    }
+    lv_draw_image_dsc_t image;
+    lv_draw_image_dsc_init(&image);
+    image.src = item->icon.source;
+    lv_draw_image(layer, &image, &area);
 }
 #endif
 
@@ -4516,8 +4613,11 @@ static void launcher_decorate_tile(pxsys_reference_lvgl_t* ui, launcher_item_t* 
     lv_obj_set_size(marker, icon_size, icon_size);
 #if LV_USE_SNAPSHOT
     if (ui->launcher_thumbnail_count) launcher_restore_thumbnail(ui, item, (uint32_t)icon_size);
+    if (ui->launcher_poll && !item->system_app)
+        lv_obj_add_event_cb(marker, launcher_draw_raster, LV_EVENT_DRAW_MAIN, item);
+    else
 #endif
-    launcher_fill_icon(ui, marker, item, icon_size);
+        launcher_fill_icon(ui, marker, item, icon_size);
     const lv_font_t* font = typography_font(ui, PXSYS_TYPOGRAPHY_CAPTION);
     label = make_label(tile, name, font,
                        color_token(ui, PXSYS_COLOR_TEXT_PRIMARY));
@@ -4612,17 +4712,32 @@ static void launcher_keep_visible_thumbnails(pxsys_reference_lvgl_t* ui) {
     const size_t first = (size_t)ui->launcher_page * LAUNCHER_PER_PAGE;
     const size_t end = LV_MIN(ui->launcher_count, first + LAUNCHER_PER_PAGE);
     size_t remaining = ui->launcher_thumbnail_bytes;
+    if (ui->launcher_pool) {
+        ui->launcher_stash = launcher_pool_create(ui, LAUNCHER_PER_PAGE,
+                                                  ui->launcher_pool_side, remaining);
+        if (!ui->launcher_stash) return;
+    }
     for (size_t slot = first; slot < end; ++slot) {
         launcher_item_t* item = launcher_item_at(ui, slot);
-        if (!item || item->icon.release != release_icon_raster) continue;
+        if (!item || item->icon.release !=
+            (ui->launcher_pool ? release_pool_slot : release_icon_raster)) continue;
         lv_draw_buf_t* raster = item->icon.release_context;
         const size_t bytes = sizeof(*raster) + raster->data_size;
         if (bytes > remaining) continue;
         remaining -= bytes;
-        const size_t i = ui->launcher_thumbnail_count++;
+        const size_t i = ui->launcher_thumbnail_count;
+        if (ui->launcher_stash) {
+            lv_draw_buf_t* copy = launcher_pool_slot(ui->launcher_stash, LAUNCHER_PER_PAGE, i,
+                                                      ui->launcher_pool_side);
+            if (!copy) continue;
+            memcpy(copy->data, raster->data, copy->data_size);
+            raster = copy;
+        } else {
+            item->icon = (pxsys_reference_lvgl_app_icon_t){0};
+        }
         ui->launcher_thumbnails[i].catalog_index = (size_t)(item - ui->launcher_items);
         ui->launcher_thumbnails[i].raster = raster;
-        item->icon = (pxsys_reference_lvgl_app_icon_t){0};
+        ++ui->launcher_thumbnail_count;
     }
 }
 #endif
@@ -4667,6 +4782,14 @@ static void launcher_clear_window(pxsys_reference_lvgl_t* ui) {
 
 static void launcher_set_window(pxsys_reference_lvgl_t* ui, size_t first,
                                 size_t end) {
+#if LV_USE_SNAPSHOT
+    /* When the whole catalog fits, keep decorated tiles until Home closes.
+     * No delete/create of eight label trees when a swipe crosses a page. */
+    if (ui->launcher_pool && ui->launcher_window_end) {
+        first = LV_MIN(first, ui->launcher_window_first);
+        end = LV_MAX(end, ui->launcher_window_end);
+    }
+#endif
     if (ui->launcher_updating ||
         (first == ui->launcher_window_first && end == ui->launcher_window_end))
         return;
@@ -4689,8 +4812,11 @@ static void launcher_set_window(pxsys_reference_lvgl_t* ui, size_t first,
         }
         const pxsys_app_descriptor_t* app = pxsys_app_registry_find(registry, &item->identity);
         char name[96];
-        const pxsys_string_t title = app != NULL
-            ? localized_app_name(ui, app) : pxsys_string_from_cstr(item->app_id);
+        const char* preview_name = NULL;
+        if (item->preview_row)
+            ui->launcher_preview(ui->app_icon_context, item->preview_row - 1, NULL, &preview_name, NULL);
+        const pxsys_string_t title = app != NULL ? localized_app_name(ui, app)
+            : pxsys_string_from_cstr(preview_name && *preview_name ? preview_name : item->app_id);
         const size_t length = LV_MIN(title.size, sizeof(name) - 1u);
         memcpy(name, title.data, length);
         name[length] = '\0';
@@ -4710,7 +4836,7 @@ static void rasterize_icon(lv_obj_t* image, pxsys_reference_lvgl_app_icon_t* ico
 #endif
 
 static size_t launcher_load_icons(pxsys_reference_lvgl_t* ui, size_t page,
-                                  size_t distance, size_t remaining) {
+                                  size_t distance, size_t remaining, bool cache_only) {
     const size_t per_page = PXSYS_REFERENCE_UI_LAUNCHER_COLUMNS *
                             PXSYS_REFERENCE_UI_LAUNCHER_ROWS;
     pxsys_app_registry_t* registry = pxsys_standard_system_apps(ui->system);
@@ -4720,21 +4846,87 @@ static size_t launcher_load_icons(pxsys_reference_lvgl_t* ui, size_t page,
         launcher_item_t* item = launcher_item_at(ui, i);
         if (item->icon_marker == NULL || item->icon_attempted) continue;
         item->icon_attempted = 1;
+#if LV_USE_SNAPSHOT
+        /* The platform draws its own Settings and Files icons. */
+        if (ui->launcher_poll && item->system_app) continue;
+#endif
         --remaining;
         const pxsys_app_descriptor_t* app = pxsys_app_registry_find(registry, &item->identity);
-        if (app == NULL || !ui->resolve_app_icon(ui->app_icon_context, app, &item->icon)) {
+        bool cached = false;
+#if LV_USE_SNAPSHOT
+        if (!item->system_app && ui->launcher_poll && !cache_only) {
+            const int32_t size = lv_obj_get_style_width(item->icon_marker, 0);
+            const uint8_t* pixels = NULL;
+            int status = size > 0 && size <= 64
+                ? ui->launcher_poll(ui->app_icon_context, app, item->preview_row, (uint32_t)size, &pixels)
+                : -1;
+            if (status == 0) {
+                item->icon_attempted = 0;
+                return 0;
+            }
+            if (status < 0 || !pixels) continue;
+            lv_draw_buf_t* buf = launcher_buffer(ui, item, (uint32_t)size);
+            if (!buf) continue;
+            for (int32_t y = 0; y < size; ++y)
+                memcpy(buf->data + y * buf->header.stride, pixels + y * size * 4, (size_t)size * 4);
+            item->icon = (pxsys_reference_lvgl_app_icon_t){buf,
+                ui->launcher_pool ? release_pool_slot : release_icon_raster, buf};
+            cached = true;
+        } else if ((item->preview_row || (app && ui->launcher_raster)) && !item->system_app) {
+            int32_t size = lv_obj_get_style_width(item->icon_marker, 0);
+            if (size > 0 && size <= 128) {
+                lv_draw_buf_t* buf = launcher_buffer(ui, item, (uint32_t)size);
+                if (buf && (item->preview_row
+                        ? ui->launcher_preview(ui->app_icon_context, item->preview_row - 1, NULL, NULL, buf)
+                        : ui->launcher_raster(ui->app_icon_context, app, buf, false))) {
+                    item->icon = (pxsys_reference_lvgl_app_icon_t){buf,
+                        ui->launcher_pool ? release_pool_slot : release_icon_raster, buf};
+                    cached = true;
+                } else if (buf && !ui->launcher_pool) lv_draw_buf_destroy(buf);
+            }
+        }
+#endif
+        if (!cached && cache_only && !item->preview_row) {
+            item->icon_attempted = 0; /* normal idle loader handles PNG misses */
+            continue;
+        }
+        if (!cached && (item->preview_row || app == NULL ||
+            !ui->resolve_app_icon(ui->app_icon_context, app, &item->icon))) {
             memset(&item->icon, 0, sizeof(item->icon));
             continue;
         }
         if (item->icon.source == NULL) continue;
         lv_obj_t* marker = item->icon_marker;
+#if LV_USE_SNAPSHOT
+        if (ui->launcher_poll && cached) {
+            lv_obj_invalidate(marker);
+            continue;
+        }
+#endif
         lv_obj_clean(marker);
         launcher_fill_icon(ui, marker, item, lv_obj_get_style_width(marker, 0));
 #if LV_USE_SNAPSHOT
         /* Replace a downscaled source before it reaches the next scroll
          * frame, while only one icon's source and thumbnail coexist. */
-        rasterize_icon(lv_obj_get_child(marker, 0), &item->icon, ui->launcher_thumbnail_bytes ? marker : NULL);
+        if (!cached) {
+            rasterize_icon(lv_obj_get_child(marker, 0), &item->icon,
+                           (ui->launcher_thumbnail_bytes || ui->launcher_raster) ? marker : NULL);
+            if (ui->launcher_raster && !item->system_app && item->icon.release == release_icon_raster)
+                (void)ui->launcher_raster(ui->app_icon_context, app, item->icon.release_context, true);
+        }
 #endif
+    }
+    if (ui->launcher_page_ready && !page && !distance) {
+        size_t count = 0;
+        bool preview = false;
+        for (size_t i = first; i < end; ++i) {
+            const launcher_item_t* item = launcher_item_at(ui, i);
+            if (item->system_app) continue;
+            if (!item->icon.source) return remaining;
+            ++count;
+            preview |= item->preview_row != 0;
+        }
+        if (count) ui->launcher_page_ready(count, preview);
     }
     return remaining;
 }
@@ -4775,24 +4967,51 @@ static void launcher_icons_idle(lv_timer_t* timer) {
         lv_obj_is_scrolling(ui->content)) return;
     /* Bring the visible page to its final appearance before prefetching
      * off-screen objects or opening any of their icon files. */
-    if (ui->resolve_app_icon != NULL && launcher_load_icons(ui, ui->launcher_page, 0, 1) == 0) {
+    if (ui->resolve_app_icon != NULL && launcher_load_icons(ui, ui->launcher_page, 0, 1, false) == 0) {
 #if LV_USE_SNAPSHOT
         if (ui->launcher_thumbnail_bytes) lv_timer_set_period(timer, 16);
 #endif
         return;
     }
 #if LV_USE_SNAPSHOT
-    if (ui->launcher_thumbnail_bytes) lv_timer_set_period(timer, 32);
+    if (ui->launcher_poll) lv_timer_set_period(timer, 12);
+    else if (ui->launcher_thumbnail_bytes) lv_timer_set_period(timer, 32);
+    if (ui->launcher_pool && ui->launcher_poll) {
+        /* Split the neighboring label trees over idle ticks. In particular,
+         * returning from an app must not create 16 offscreen tiles at once. */
+        const size_t page = ui->launcher_page;
+        const size_t left = (page ? page - 1u : 0) * LAUNCHER_PER_PAGE;
+        const size_t right = LV_MIN(ui->launcher_count, (page + 2u) * LAUNCHER_PER_PAGE);
+        if (ui->launcher_window_end < right)
+            launcher_set_window(ui, ui->launcher_window_first,
+                                LV_MIN(ui->launcher_window_end + 2u, right));
+        else if (ui->launcher_window_first > left)
+            launcher_set_window(ui, ui->launcher_window_first -
+                LV_MIN(ui->launcher_window_first - left, 2u), ui->launcher_window_end);
+        if (ui->launcher_window_first > left || ui->launcher_window_end < right) return;
+    } else
 #endif
-    launcher_update_window(ui);
+        launcher_update_window(ui);
     if (ui->resolve_app_icon == NULL) {
         lv_timer_pause(timer);
         return;
     }
-    /* An icon can require a synchronous filesystem read. Admit one per
-     * idle tick, favoring the visible page, then its neighbors. */
-    if (launcher_load_icons(ui, ui->launcher_page, 1, 1) == 0)
+    /* Give adjacent pages priority before warming the rest of a small
+     * catalog. Bind at most one new raster per idle tick. */
+    if (launcher_load_icons(ui, ui->launcher_page, 1, 1, false) == 0)
         return;
+#if LV_USE_SNAPSHOT
+    if (ui->launcher_pool && ui->launcher_poll && !ui->launcher_preview_active) {
+        /* Grow the window one tile at a time, and only while idle. */
+        if (ui->launcher_window_end < ui->launcher_count)
+            launcher_set_window(ui, ui->launcher_window_first, ui->launcher_window_end + 1);
+        else if (ui->launcher_window_first)
+            launcher_set_window(ui, ui->launcher_window_first - 1, ui->launcher_window_end);
+        if (!launcher_load_icons(ui, ui->launcher_page, ui->launcher_count, 1, false)) return;
+        if (ui->launcher_window_first || ui->launcher_window_end < ui->launcher_count) return;
+    }
+    if (ui->launcher_poll) ui->launcher_poll(ui->app_icon_context, NULL, 0, 0, NULL);
+#endif
     lv_timer_pause(timer);
 }
 
@@ -4801,11 +5020,15 @@ static void launcher_load_visible_icons(pxsys_reference_lvgl_t* ui) {
         ui->rendered_view_key != (uint32_t)REFERENCE_PAGE_HOME + 1u) return;
     const size_t per_page = PXSYS_REFERENCE_UI_LAUNCHER_COLUMNS *
                             PXSYS_REFERENCE_UI_LAUNCHER_ROWS;
+    /* Complete the cached page in one frame, including the handover to
+     * live entries. Do not synchronously open any package on a miss. */
+    if (ui->launcher_prefill && ui->resolve_app_icon)
+        launcher_load_icons(ui, ui->launcher_page, 0, per_page, true);
     if (ui->launcher_count > per_page ||
         (ui->launcher_count != 0 && ui->resolve_app_icon != NULL))
         ui->launcher_icon_timer = lv_timer_create(launcher_icons_idle, 32, ui);
     if (ui->launcher_icon_timer == NULL && ui->resolve_app_icon != NULL)
-        launcher_load_icons(ui, ui->launcher_page, 0, per_page);
+        launcher_load_icons(ui, ui->launcher_page, 0, per_page, false);
 }
 
 static void release_launcher_icons(pxsys_reference_lvgl_t* ui) {
@@ -4833,6 +5056,14 @@ static void release_launcher_icons(pxsys_reference_lvgl_t* ui) {
         if (icon->release != NULL) icon->release(icon->release_context);
         memset(icon, 0, sizeof(*icon));
     }
+#if LV_USE_SNAPSHOT
+    if (ui->launcher_poll && ui->launcher_count)
+        ui->launcher_poll(ui->app_icon_context, NULL, 0, 0, NULL);
+    if (ui->launcher_pool) {
+        ui->allocator.release(ui->allocator.context, ui->launcher_pool);
+        ui->launcher_pool = NULL;
+    }
+#endif
     ui->launcher_count = 0;
     ui->launcher_slots = NULL;
     ui->launcher_keep_tiles = 0;
@@ -5723,7 +5954,12 @@ static void build_home(pxsys_reference_lvgl_t* ui,
     lv_obj_add_event_cb(ui->content, launcher_background_clicked,
                         LV_EVENT_CLICKED, ui);
 
+    const size_t previews = ui->launcher_preview
+        ? LV_MIN(ui->launcher_preview(ui->app_icon_context, 0, NULL, NULL, NULL), UINT16_MAX) : 0;
+    ui->launcher_prefill = previews || ui->launcher_preview_active;
+    ui->launcher_preview_active = previews != 0;
     size_t capacity = LV_MIN(ui->max_launcher_apps, pxsys_app_registry_count(registry));
+    capacity += LV_MIN(previews, ui->max_launcher_apps - capacity);
     const size_t max_pages = layout->content.width != 0
         ? LV_MIN((size_t)LV_COORD_MAX / layout->content.width, (size_t)UINT16_MAX) : 0;
     capacity = LV_MIN(capacity, max_pages * LAUNCHER_PER_PAGE);
@@ -5753,6 +5989,18 @@ static void build_home(pxsys_reference_lvgl_t* ui,
             ui->launcher_count++;
         }
 
+        for (size_t i = 0; i < previews && ui->launcher_count < capacity; ++i) {
+            pxsys_app_identity_t id = {0};
+            launcher_item_t* item = &ui->launcher_items[ui->launcher_count];
+            if (!ui->launcher_preview(ui->app_icon_context, i, &id, NULL, NULL) ||
+                !id.app_id.data || !id.app_id.size || id.app_id.size >= sizeof(item->app_id) ||
+                pxsys_app_registry_find(registry, &id)) continue;
+            *item = (launcher_item_t){.ui = ui, .identity = id, .preview_row = (uint16_t)(i + 1)};
+            memcpy(item->app_id, id.app_id.data, id.app_id.size);
+            item->identity.app_id.data = item->app_id;
+            ui->launcher_slots[ui->launcher_count++] = item;
+        }
+
         if (ui->launcher_order != NULL && ui->launcher_order[0]) {
             launcher_item_t** ordered = ui->launcher_slots;
             const char* line = ui->launcher_order;
@@ -5774,6 +6022,11 @@ static void build_home(pxsys_reference_lvgl_t* ui,
         for (size_t i = 0; i < ui->launcher_count; ++i)
             ui->launcher_slots[i]->slot = (uint32_t)i;
     }
+#if LV_USE_SNAPSHOT
+    ui->launcher_pool_side = (uint32_t)ui_px(ui, ui->display.width < 360 ? 42 : 50);
+    ui->launcher_pool = launcher_pool_create(ui, ui->launcher_count, ui->launcher_pool_side,
+                                             ui->launcher_pool_bytes);
+#endif
     /* Touch only needs the visible page and its neighbors. Keyboard
      * navigation keeps button objects for the board's ordered LVGL group. */
     if (ui->launcher_editing) {
@@ -12256,8 +12509,8 @@ static void rebuild_view(pxsys_reference_lvgl_t* ui, bool page_change) {
     launcher_drag_finish(ui, NULL);
     ui->launcher_long_pressed = 0;
 #if LV_USE_SNAPSHOT
-    /* The ordered tiles are still alive here. Transfer ownership of only the
-     * visible rasters before their widgets are deleted, without copying pixels. */
+    /* Retain only the visible rasters. Pooled pixels move to a small stash
+     * so an application never pins Home's entire thumbnail allocation. */
     launcher_keep_visible_thumbnails(ui);
 #endif
     if (keep_chrome) {
@@ -13669,6 +13922,19 @@ pxsys_status_t pxsys_reference_lvgl_create(
     if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, launcher_thumbnail_bytes) +
                                sizeof(config->launcher_thumbnail_bytes))
         ui->launcher_thumbnail_bytes = config->launcher_thumbnail_bytes;
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, launcher_raster) +
+                               sizeof(config->launcher_raster))
+        ui->launcher_raster = config->launcher_raster;
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, launcher_page_ready) +
+                               sizeof(config->launcher_page_ready)) {
+        ui->launcher_preview = config->launcher_preview;
+        ui->launcher_page_ready = config->launcher_page_ready;
+    }
+    if (config->struct_size >= offsetof(pxsys_reference_lvgl_config_t, launcher_pool_bytes) +
+                               sizeof(config->launcher_pool_bytes)) {
+        ui->launcher_poll = config->launcher_poll;
+        ui->launcher_pool_bytes = config->launcher_pool_bytes;
+    }
 #endif
     ui->app_metadata_context = config->app_metadata_context;
     ui->resolve_app_metadata = config->resolve_app_metadata;

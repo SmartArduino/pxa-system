@@ -171,7 +171,12 @@ static int16_t interpolate_pcm(int32_t previous, int32_t current,
     /* Same interpolation and signed truncation as eager expansion. The
      * full-scale product fits unsigned 32 bits for the supported rates. */
     const uint32_t magnitude = (uint32_t)(delta < 0 ? -delta : delta);
-    const int32_t offset = (int32_t)(magnitude * (output_rate - phase) / output_rate);
+    /* Constant divisors let the 32-bit compiler use a multiply-high and a
+     * shift for common sinks. Keep exact integer truncation for both signs. */
+    const uint32_t product = magnitude * (output_rate - phase);
+    const int32_t offset = (int32_t)(output_rate == 48000 ? product / 48000u :
+                                    output_rate == 16000 ? product / 16000u :
+                                    product / output_rate);
     return (int16_t)(previous + (delta < 0 ? -offset : offset));
 }
 static int16_t render_pcm(pxa_audio_mixer_packet_t *p, const pxa_audio_mixer_voice_t *v) {

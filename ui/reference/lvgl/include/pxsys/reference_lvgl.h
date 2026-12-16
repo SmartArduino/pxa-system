@@ -550,6 +550,20 @@ typedef struct {
     /* Maximum bytes for display-sized thumbnails retained while Home is hidden.
      * Zero releases all icons when leaving Home. Requires LV_USE_SNAPSHOT. */
     size_t launcher_thumbnail_bytes;
+    /* Optional read-through cache for exact-sized ARGB8888 launcher rasters.
+     * Called synchronously on the UI owner. The buffer remains UI-owned. */
+    bool (*launcher_raster)(void*, const pxsys_app_descriptor_t*, lv_draw_buf_t*, bool save);
+    /* Display-only rows while the registry is loading. With all outputs
+     * NULL, return the count. Otherwise fill one row or raster, returning
+     * zero on miss. Strings are borrowed until the next catalog refresh. */
+    size_t (*launcher_preview)(void*, size_t, pxsys_app_identity_t*, const char**, lv_draw_buf_t*);
+    void (*launcher_page_ready)(size_t apps, bool preview);
+    /* Optional async BGRA8888 provider. Return 0 while pending, 1 with a
+     * tightly packed result valid until the next poll, or -1 on failure.
+     * preview_row is one-based, or zero for live apps. side=0 cancels. */
+    int (*launcher_poll)(void*, const pxsys_app_descriptor_t*, size_t preview_row,
+                         uint32_t side, const uint8_t** pixels);
+    size_t launcher_pool_bytes; /* Active Home only. Zero keeps windowed eviction. */
 } pxsys_reference_lvgl_config_t;
 
 typedef struct pxsys_reference_lvgl pxsys_reference_lvgl_t;
