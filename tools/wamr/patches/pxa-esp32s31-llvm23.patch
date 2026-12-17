@@ -1,0 +1,194 @@
+--- a/wamr-compiler/CMakeLists.txt
++++ b/wamr-compiler/CMakeLists.txt
+@@ -181,10 +181,11 @@
+ # tests (see llvm_env.cmake).
+ include (${PROJECT_SOURCE_DIR}/../build-scripts/llvm_env.cmake)
+ 
+-# The pinned Espressif LLVM 18 backend uses the xesppie target feature.
+-if (LLVM_VERSION_MAJOR EQUAL 18 AND TARGET LLVMRISCVAsmParser)
+-  add_definitions(-DWAMR_HAVE_RISCV_ASM_PARSER=1)
+-endif ()
++# S31 has a separate RISC-V-only compiler. Never use a host LLVM by accident.
++if (NOT LLVM_VERSION_MAJOR EQUAL 23 OR NOT TARGET LLVMRISCVAsmParser)
++  message(FATAL_ERROR "ESP32-S31 requires the pinned Espressif LLVM 23 RISC-V backend")
++endif ()
++add_definitions(-DWAMR_HAVE_RISCV_ASM_PARSER=1)
+ 
+ if (LLVM_VERSION_MAJOR EQUAL 18 AND TARGET LLVMXtensaAsmParser)
+   add_definitions(-DWAMR_HAVE_XTENSA_ASM_PARSER=1)
+--- a/core/iwasm/compilation/aot_llvm_extra.cpp
++++ b/core/iwasm/compilation/aot_llvm_extra.cpp
+@@ -168,18 +168,14 @@
+        the host does support it. */
+     const llvm::TargetMachine *targetMachine =
+         reinterpret_cast<llvm::TargetMachine *>(target_machine);
+-    const llvm::MCSubtargetInfo *subTargetInfo =
+-        targetMachine->getMCSubtargetInfo();
+-    if (subTargetInfo == nullptr) {
+-        return false;
+-    }
++    const auto &subTargetInfo = targetMachine->getMCSubtargetInfo();
+ 
+     switch (targetMachine->getTargetTriple().getArch()) {
+         case llvm::Triple::x86_64:
+-            return subTargetInfo->checkFeatures("+sse4.1");
++            return subTargetInfo.checkFeatures("+sse4.1");
+         case llvm::Triple::aarch64:
+         case llvm::Triple::aarch64_be:
+-            return subTargetInfo->checkFeatures("+neon");
++            return subTargetInfo.checkFeatures("+neon");
+         case llvm::Triple::arc:
+             return true;
+         default:
+@@ -258,7 +254,7 @@
+         return nullptr;
+ 
+     /* These PIE arithmetic instructions only read and write ordinary GPRs. */
+-    auto *Call = CallInst::Create(Ty, Op, { Base, Index }, "", &I);
++    auto *Call = CallInst::Create(Ty, Op, { Base, Index }, "", I.getIterator());
+     Call->setDoesNotAccessMemory();
+     Call->setDoesNotThrow();
+     Call->addFnAttr(Attribute::WillReturn);
+@@ -295,18 +291,19 @@
+ static bool
+ rv32_feature(const TargetMachine &TM, StringRef Name)
+ {
+-    const MCSubtargetInfo *STI = TM.getMCSubtargetInfo();
+-    return llvm::any_of(STI->getAllProcessorFeatures(), [&](const auto &F) {
+-        return Name == F.Key && STI->getFeatureBits()[F.Value];
++    const auto &STI = TM.getMCSubtargetInfo();
++    return llvm::any_of(STI.getAllProcessorFeatures(), [&](const auto &F) {
++        return Name == F.key() && STI.getFeatureBits()[F.Value];
+     });
+ }
+ 
++/* S31 selects ESPV 2.2 via the xespv CPU feature. Respect -xespv. */
+ bool
+ aot_has_esp_rv32f(LLVMTargetMachineRef machine)
+ {
+     const auto &TM = *reinterpret_cast<const TargetMachine *>(machine);
+     return TM.getTargetTriple().getArch() == Triple::riscv32
+-           && rv32_feature(TM, "xesppie") && rv32_feature(TM, "f");
++           && rv32_feature(TM, "xespv") && rv32_feature(TM, "f");
+ }
+ 
+ /* Wasm folds an index mask into the shifted value. Move it back before
+@@ -346,8 +343,8 @@
+         return;
+ 
+     auto *Masked = BinaryOperator::CreateAnd(
+-        Index, ConstantInt::get(I.getContext(), Narrow), "", &I);
+-    auto *Scaled = BinaryOperator::CreateShl(Masked, Shift, "", &I);
++        Index, ConstantInt::get(I.getContext(), Narrow), "", I.getIterator());
++    auto *Scaled = BinaryOperator::CreateShl(Masked, Shift, "", I.getIterator());
+     Masked->setDebugLoc(I.getDebugLoc());
+     Scaled->setDebugLoc(I.getDebugLoc());
+     I.replaceAllUsesWith(Scaled);
+@@ -359,7 +356,7 @@
+ {
+     if (TM.getTargetTriple().getArch() != Triple::riscv32)
+         return;
+-    bool HasPie = rv32_feature(TM, "xesppie");
++    bool HasPie = rv32_feature(TM, "xespv");
+     bool HasZbb = rv32_feature(TM, "zbb");
+     bool HasZba = rv32_feature(TM, "zba");
+ 
+@@ -384,20 +381,20 @@
+                 if (use_zbb && I.getOpcode() == Instruction::Xor) {
+                     unsigned Shift;
+                     if (Value *X = match_wasm_bswap(I, Shift)) {
+-                        auto *BSwap = Intrinsic::getDeclaration(
++                        auto *BSwap = Intrinsic::getOrInsertDeclaration(
+                             &M, Intrinsic::bswap, I32);
+-                        Replacement = CallInst::Create(BSwap, { X }, "", &I);
++                        Replacement = CallInst::Create(BSwap, { X }, "", I.getIterator());
+                         if (Shift)
+                             Replacement = BinaryOperator::CreateLShr(
+                                 Replacement, ConstantInt::get(I32, Shift),
+-                                "", &I);
++                                "", I.getIterator());
+                     }
+                     else if (Value *X = match_wasm_bswap_low(I)) {
+-                        auto *BSwap = Intrinsic::getDeclaration(
++                        auto *BSwap = Intrinsic::getOrInsertDeclaration(
+                             &M, Intrinsic::bswap, I32);
+-                        auto *Word = CallInst::Create(BSwap, { X }, "", &I);
++                        auto *Word = CallInst::Create(BSwap, { X }, "", I.getIterator());
+                         Replacement = BinaryOperator::CreateAnd(
+-                            Word, ConstantInt::get(I32, 0xffff), "", &I);
++                            Word, ConstantInt::get(I32, 0xffff), "", I.getIterator());
+                     }
+                 }
+                 else if (HasPie
+--- a/core/iwasm/compilation/aot_llvm_extra2.cpp
++++ b/core/iwasm/compilation/aot_llvm_extra2.cpp
+@@ -149,7 +149,7 @@
+ 
+     // -fstack-usage equiv
+     if (StackUsageOutput != NULL) {
+-        opts.StackUsageOutput = StackUsageOutput;
++        opts.StackUsageFile = StackUsageOutput;
+     }
+ 
+     auto target = reinterpret_cast<llvm::Target *>(ctarget);
+--- a/wamr-compiler/main.c
++++ b/wamr-compiler/main.c
+@@ -695,6 +695,18 @@
+             printf("wamrc %u.%u.%u\n", major, minor, patch);
+             return 0;
+         }
++        else if (!strcmp(argv[0], "--pxa-llvm-revision")) {
++            extern const char *pxa_llvm_revision(void);
++            puts(pxa_llvm_revision());
++            return 0;
++        }
++        else if (!strcmp(argv[0], "--pxa-sched-model")) {
++            extern const char *pxa_sched_model(void);
++            const char *model = pxa_sched_model();
++            if (!model) return 1;
++            puts(model);
++            return 0;
++        }
+         else if (!strcmp(argv[0], "--llvm-version")) {
+             unsigned major, minor, patch;
+             LLVMGetVersion(&major, &minor, &patch);
+--- a/core/iwasm/compilation/aot_llvm_extra.cpp
++++ b/core/iwasm/compilation/aot_llvm_extra.cpp
+@@ -5,6 +5,37 @@
+ 
+ #include <llvm/Passes/StandardInstrumentations.h>
+ #include <llvm/Support/Error.h>
++#include <llvm/Support/VCSRevision.h>
++#include <llvm/MC/TargetRegistry.h>
++#include <llvm/MC/MCSubtargetInfo.h>
++#include <llvm/Support/TargetSelect.h>
++#include <memory>
++
++extern "C" const char *
++pxa_sched_model(void)
++{
++    llvm::InitializeAllTargetInfos();
++    llvm::InitializeAllTargetMCs();
++    const llvm::Triple triple("riscv32-unknown-elf");
++    std::string error;
++    const auto *target = llvm::TargetRegistry::lookupTarget(triple, error);
++    if (!target)
++        return nullptr;
++    std::unique_ptr<llvm::MCSubtargetInfo> info(
++        target->createMCSubtargetInfo(triple, "generic-rv32", ""));
++    const char *cpu = "esp32s31-pxa";
++    if (!info || !info->isCPUStringValid(cpu)
++        || !info->getSchedModelForCPU(cpu).hasInstrSchedModel())
++        return nullptr;
++    return cpu;
++}
++
++extern "C" const char *
++pxa_llvm_revision(void)
++{
++    return LLVM_REVISION;
++}
++
+ #if LLVM_VERSION_MAJOR < 17
+ #include <llvm/ADT/None.h>
+ #include <llvm/ADT/Optional.h>

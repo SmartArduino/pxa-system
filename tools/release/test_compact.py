@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
@@ -7,7 +8,7 @@ from unittest.mock import patch
 
 import assemble
 from compact import (compact_libraries, compact_python, compact_toolchain,
-                     deduplicate_binaries, payload_size, remove_payload)
+                     deduplicate_binaries, payload_size, remove_payload, wasi_sdk_version)
 
 
 class CompactTest(unittest.TestCase):
@@ -31,16 +32,42 @@ class CompactTest(unittest.TestCase):
             self.put('bin/' + name)
         (self.root / 'lib').mkdir()
 
+    def test_sdk_release_header(self):
+        for header in ('35.0', '35.0+m'):
+            self.put('VERSION', (header + '\nllvm-version: 23.1.6\n').encode())
+            self.assertEqual(wasi_sdk_version(self.root), header)
+        for header in ('34.0', '35.0-rc', '35.0+modified', ''):
+            self.put('VERSION', header.encode())
+            with self.assertRaises(ValueError):
+                wasi_sdk_version(self.root)
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'Linux SDK resolver')
+    def test_workspace_sdk_matches_release(self):
+        resolver = Path(__file__).resolve().parents[1] / 'package/resolve_wasi_sdk.sh'
+        self.toolchain()
+        for tool in ('clang', 'clang++', 'llvm-ar', 'llvm-ranlib'):
+            (self.root / 'bin' / tool).chmod(0o755)
+        env = dict(os.environ, PXA_WASI_SDK_DIR=str(self.root), PXA_WASI_SDK_AUTO_DOWNLOAD='0')
+        for version, expected in [('35.0+m\nllvm-version: 23.1.6', True), ('35.0', True),
+                                  ('34.0', False), ('35.0-rc', False), ('35.0+modified', False)]:
+            self.put('VERSION', version.encode())
+            result = subprocess.run(['bash', resolver], env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode == 0, expected, version)
+            if expected:
+                self.assertEqual(result.stdout.strip(), str(self.root))
+
     def test_preview1_notices_and_aliases_survive(self):
         self.toolchain()
         self.put('bin/clang-23')
         (self.root / 'bin/clang').unlink()
         (self.root / 'bin/clang').symlink_to('clang-23')
+        web = self.put('share/wasi-sysroot/include/wasm32-webp2/test.h')
         removed = self.put('share/wasi-sysroot/lib/wasm32-wasip2/libc.a')
         notice = self.put('share/wasi-sysroot/lib/wasm32-wasip2/LICENSE.txt', b'upstream notice')
         self.put('bin/clang-tidy')
         result = compact_toolchain(self.root)
         self.assertFalse(removed.exists())
+        self.assertFalse(web.exists())
         self.assertEqual(notice.read_bytes(), b'upstream notice')
         self.assertFalse((self.root / 'bin/clang-tidy').exists())
         self.assertEqual((self.root / 'bin/clang').read_bytes(), b'payload')
@@ -58,7 +85,7 @@ class CompactTest(unittest.TestCase):
         output = self.root / 'output'
         sentinel = self.put('output/pxa-toolchain-1.2.3-linux-x86_64.tar.gz', b'immutable release')
         arguments = ['assemble.py', '--workspace', str(self.root / 'workspace'),
-                     '--output', str(output), '--simulator', 'unused', '--wamrc', 'unused',
+                     '--output', str(output), '--simulator', 'unused', '--wamrc', 'unused', '--wamrc-esp32s31', 'unused',
                      '--wasi', 'unused', '--signing-key', 'unused']
         with patch('sys.argv', arguments), patch.object(assemble, 'run', return_value=''):
             with self.assertRaisesRegex(RuntimeError, 'already exist'):

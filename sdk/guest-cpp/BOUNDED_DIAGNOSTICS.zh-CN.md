@@ -18,7 +18,7 @@ pxa_use_bounded_libcpp_diagnostics(pxa_main)
 WASI 还显式链接 `src/libcpp_diagnostics.cpp`，将预编译 libc++ / libc++abi 的两个
 终止入口转入同一处理器；原生构建不替换系统运行库入口。
 
-当前验证工具链为 **wasi-sdk 34.0 / LLVM 23.1**。适配器涉及运行库内部 ABI，
+该可选适配器此前使用 **wasi-sdk 34.0 / LLVM 23.1** 验证。适配器涉及运行库内部 ABI，
 升级工具链时须重新验证链接、错误路径和 AOT 符号，不承诺其他版本的内部 ABI。
 它不替代应用的日志、用户错误处理器或通用 `printf`。
 

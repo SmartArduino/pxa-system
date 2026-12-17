@@ -35,7 +35,7 @@ function(pxa_check_cpp_features)
     if(NOT PXA_CPP_REQUIRED_FEATURES)
         message(FATAL_ERROR
             "PXA C++ SDK requires C++26 mode, explicit object parameters, pack indexing, deleted-function explanations, "
-            "std::expected, std::span and coroutine support. Use locked WASI SDK 34; "
+            "std::expected, std::span and coroutine support. Use locked WASI SDK 35; "
             "see sdk/guest-cpp/FEATURES.zh-CN.md. No language fallback is performed.")
     endif()
     check_cxx_source_compiles([=[

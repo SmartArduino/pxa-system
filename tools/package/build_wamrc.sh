@@ -9,11 +9,14 @@ if ! command -v "$python_bin" >/dev/null 2>&1; then
   printf 'Missing required command: %s\n' "$python_bin" >&2
   exit 1
 fi
+if [[ ${1:-} == --esp32s31 ]]; then
+  exec "$python_bin" "$script_dir/build_wamrc.py" "$@"
+fi
 cached_only=false
 if [[ $# == 1 && $1 == --cached-only ]]; then
   cached_only=true
 elif [[ $# != 0 ]]; then
-  printf 'Usage: %s [--cached-only]\n' "$0" >&2
+  printf 'Usage: %s [--esp32s31] [--cached-only]\n' "$0" >&2
   exit 1
 fi
 pins="$("$python_bin" "$metadata_tool" commit llvm.repository llvm.ref llvm.commit compiler_patch_key)"

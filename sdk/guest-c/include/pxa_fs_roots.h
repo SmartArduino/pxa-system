@@ -34,6 +34,13 @@ static inline int32_t pxa_fs_cancel_read_at(uint64_t handle,uint64_t cookie) {
 #define PXA_FS_OPEN_WITH_AT 24u
 #define PXA_FS_FEATURE_OPEN_WITH UINT64_C(1024)
 #define PXA_FS_OPEN_DEFAULT_AT 25u
+/* Single: parent:u64, length:u16, leaf. Pair: parents:u64[2],
+ * lengths:u16[2], source leaf, destination leaf. Never replace. */
+#define PXA_FS_MKDIR_AT 26u
+#define PXA_FS_REMOVE_AT 27u
+#define PXA_FS_RENAME_AT 28u
+#define PXA_FS_CHECK_COPY_AT 29u
+#define PXA_FS_ROOT_CAP_MUTATE 8u
 #define PXA_FS_FEATURE_OPEN_DEFAULT UINT64_C(2048)
 #define PXA_FS_QUERY_ROOT 17u
 #define PXA_FS_APP_MEDIA_PATH 18u

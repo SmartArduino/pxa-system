@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 from .common import ToolError, atomic_json, command, digest, executable, identity
@@ -54,6 +55,7 @@ def installed_sdk(release, *, root=SDK_ROOT):
 def sdk_identity(root: Path) -> dict:
     files = sorted([*root.glob('sdk/guest-cpp/include/**/*.hpp'),
                     *root.glob('sdk/guest-cpp/src/*.cpp'), *root.glob('sdk/cmake/*.cmake'),
+                    *root.glob('sdk/cmake/*.c'),
                     *root.glob('spec/draft/pxa-*.json'), *root.glob('tools/pxa_tools/*.py'),
                     *root.glob('tools/package/*.py'), *root.glob('config/*.json'), *root.glob('sdk/guest-c/include/*.h')])
     files = sorted(set(files) | {p for p in (root / 'tools/i18n').rglob('*')
@@ -128,10 +130,39 @@ def resolve_tools(root: Path, *, offline=False) -> tuple[Path, Path]:
     return wasi.resolve(), wamrc.resolve()
 
 
+def esp32s31_compiler(root: Path, *, offline=False) -> Path:
+    """Resolve the separately pinned RV32 compiler without changing Xtensa or P4."""
+    override = os.environ.get('WAMRC_ESP32S31')
+    compiler = Path(override) if override else executable(root / 'bin/wamrc-esp32s31')
+    if not compiler.is_file():
+        bootstrap = root / 'tools/package/build_wamrc.py'
+        if override or not bootstrap.is_file():
+            raise ToolError(f'Missing ESP32-S31 compiler: {compiler}')
+        args = [sys.executable, bootstrap, '--esp32s31']
+        if offline:
+            args.append('--cached-only')
+        # A first LLVM build can take many minutes. Stream its stderr while
+        # keeping stdout reserved for the path consumed by the package tool.
+        result = subprocess.run(args, text=True, stdout=subprocess.PIPE)
+        if result.returncode:
+            raise ToolError('Failed to prepare the ESP32-S31 compiler')
+        compiler = Path(result.stdout.strip())
+    # LLVM merely warns on an unknown CPU and may silently emit generic RV32.
+    pin = json.loads((root / 'config/wamr.json').read_text())['llvm_esp32s31']
+    version = pin['version']
+    if not compiler.is_file() or command([compiler, '--llvm-version'], capture=True) != 'LLVM ' + version:
+        raise ToolError(f'Expected the ESP32-S31 wamrc with Espressif LLVM {version}: {compiler}')
+    if command([compiler, '--pxa-llvm-revision'], capture=True) != pin['commit']:
+        raise ToolError(f'Wrong Espressif LLVM revision for ESP32-S31: {compiler}')
+    if command([compiler, '--pxa-sched-model'], capture=True) != pin['schedule_cpu']:
+        raise ToolError(f'Missing ESP32-S31 scheduling model: {compiler}')
+    return compiler.resolve()
+
+
 def lock_project(project: Project, root: Path, wasi: Path, wamrc: Path, *, update=False):
     wamr = json.loads((root / 'config/wamr.json').read_text())
     current = {'schema': 'pxa-lock-1', 'sdk': sdk_identity(root),
-               'toolchain': {'wasi_version': (wasi / 'VERSION').read_text().strip(),
+               'toolchain': {'wasi_version': (wasi / 'VERSION').read_text().partition('\n')[0].strip(),
                              'clang_sha256': digest(executable(wasi / 'bin/clang')),
                              'wamrc_sha256': digest(wamrc), 'recipe': wamr},
                'core': project.metadata.get('min_core', project.metadata.get('min_sdk', [2, 0]))}

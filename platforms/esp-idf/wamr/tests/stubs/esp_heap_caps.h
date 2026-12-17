@@ -9,3 +9,5 @@ void heap_caps_free(void *);
 void *heap_caps_realloc(void *,size_t,unsigned);
 size_t heap_caps_get_largest_free_block(unsigned);
 size_t heap_caps_get_allocated_size(void *);
+void *heap_caps_calloc(size_t,size_t,unsigned);
+size_t heap_caps_get_free_size(unsigned);

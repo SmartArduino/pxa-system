@@ -120,6 +120,15 @@ def main(argv: list[str]) -> None:
             "python": sys.version.split()[0],
         },
     }
+    if any(item['path'].endswith('.esp32-s31.aot') for item in files):
+        compiler = os.getenv('PXA_RESOLVED_WAMRC_ESP32S31') or os.getenv('PXA_RESOLVED_WAMRC')
+        if compiler and Path(compiler).is_file():
+            provenance['tools']['esp32s31'] = {
+                'llvm': version([compiler, '--llvm-version']),
+                'llvm_commit': version([compiler, '--pxa-llvm-revision']),
+                'schedule_cpu': version([compiler, '--pxa-sched-model']),
+                'wamrc_sha256': sha256(Path(compiler)),
+            }
     if any(item['path'].startswith('artifacts/') and item['path'].endswith('.esp32-p4.aot')
            for item in files):
         recipes = Path(__file__).resolve().parents[2] / 'config/aot-targets.json'

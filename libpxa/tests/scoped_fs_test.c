@@ -147,6 +147,29 @@ int main(void) {
     assert(!backend.open_root(backend.context,4,grants[0].id,&directory,&rights) && rights==3);
     assert(!backend.query_root(backend.context,directory,&root_info) && root_info.mount_epoch==epoch);
     assert(backend.open_at(backend.context,directory,bytes("new.mp4"),PXA_FS_OPEN_STAGED,&child,&entry,&features)==PXA_STATUS_DENIED);
+    assert(!(root_info.capabilities&PXA_FS_ROOT_CAP_MUTATE));
+#define MUT(op,name,to,newname) backend.mutate_at(backend.files.context,op,directory,bytes(name),to,bytes(newname))
+    assert(MUT(PXA_FS_MKDIR_AT,"dir",NULL,"")==PXA_STATUS_DENIED);
+    backend.files.close(backend.files.context,directory,2);
+    grants[0].rights=31; ++grants[0].revision;
+    assert(!backend.open_root(backend.context,4,grants[0].id,&directory,&rights));
+    assert(!backend.query_root(backend.context,directory,&root_info));
+    assert(root_info.capabilities&PXA_FS_ROOT_CAP_MUTATE);
+    assert(MUT(PXA_FS_MKDIR_AT,"../escape",NULL,"")==PXA_STATUS_INVALID_ARGUMENT);
+    assert(MUT(PXA_FS_REMOVE_AT,"link",NULL,"")==PXA_STATUS_DENIED);
+    assert(MUT(PXA_FS_REMOVE_AT,"hard",NULL,"")==PXA_STATUS_DENIED);
+    assert(!MUT(PXA_FS_MKDIR_AT,"dir",NULL,""));
+    assert(!MUT(PXA_FS_MKDIR_AT,"other",NULL,""));
+    assert(MUT(PXA_FS_RENAME_AT,"dir",directory,"other")==PXA_STATUS_BUSY);
+    assert(!backend.open_at(backend.context,directory,bytes("dir"),PXA_FS_OPEN_READ|PXA_FS_OPEN_DIRECTORY,&child,&entry,&features));
+    assert(MUT(PXA_FS_CHECK_COPY_AT,"dir",child,"inside")==PXA_STATUS_INVALID_ARGUMENT);
+    assert(!MUT(PXA_FS_RENAME_AT,"other",child,"sub"));
+    assert(MUT(PXA_FS_REMOVE_AT,"dir",NULL,"")!=PXA_STATUS_OK);
+    assert(!backend.mutate_at(backend.files.context,PXA_FS_REMOVE_AT,child,bytes("sub"),NULL,bytes("")));
+    backend.files.close(backend.files.context,child,2);
+    assert(!MUT(PXA_FS_RENAME_AT,"dir",directory,"renamed"));
+    assert(!MUT(PXA_FS_REMOVE_AT,"renamed",NULL,""));
+#undef MUT
     backend.files.close(backend.files.context,directory,2);
     grants[0].rights=15; ++grants[0].revision;
     assert(!backend.open_root(backend.context,4,grants[0].id,&directory,&rights));

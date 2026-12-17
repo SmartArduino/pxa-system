@@ -15,9 +15,9 @@
     "cpu": "riscv32",
     "flags": [
       "--target-abi=ilp32f",
-      "--cpu=generic-rv32",
-      "--cpu-features=+m,+a,+f,+c,+zba,+zbb,+zbs,+zcb,+fast-unaligned-access,+xesppie",
-      "--opt-level=3",
+      "--cpu=esp32s31-pxa",
+      "--cpu-features=+unaligned-scalar-mem,-zcmt,-xesploop",
+      "--opt-level=2",
       "--size-level=3"
     ],
     "target": "esp32-s31"

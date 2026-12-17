@@ -11,7 +11,7 @@
 ```sh
 # 在 pxa-system 仓库中，使用已有模拟器构建目录。
 cmake --build /path/to/simulator --target pxsys_declarative_ui_test
-WAMRC=/path/to/wamrc WASI_SDK_PATH=/path/to/wasi-sdk-34 \
+WAMRC=/path/to/wamrc WASI_SDK_PATH=/path/to/wasi-sdk-35 \
   bash tools/package/test_cpp_service_safety.sh /path/to/simulator /tmp/service-safety-captures
 ```
 

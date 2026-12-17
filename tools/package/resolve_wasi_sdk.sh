@@ -5,7 +5,7 @@ set -euo pipefail
 # machine-global toolchain. The pinned release stays outside version control.
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pxa_system_dir="$(cd "$script_dir/../.." && pwd)"
-wasi_version="34.0"
+wasi_version="35.0"
 cache_dir="${PXA_WASI_SDK_CACHE_DIR:-$pxa_system_dir/.pxa}"
 auto_download="${PXA_WASI_SDK_AUTO_DOWNLOAD:-1}"
 
@@ -15,14 +15,16 @@ fail() {
 }
 
 is_complete_sdk() {
-    local candidate="$1"
+    local candidate="$1" version
     [[ -x "$candidate/bin/clang" ]] &&
         [[ -x "$candidate/bin/clang++" ]] &&
         [[ -x "$candidate/bin/llvm-ar" ]] &&
         [[ -x "$candidate/bin/llvm-ranlib" ]] &&
         [[ -d "$candidate/share/wasi-sysroot" ]] &&
-        [[ -f "$candidate/VERSION" ]] &&
-        [[ "$(head -n 1 "$candidate/VERSION")" == "$wasi_version" ]]
+        [[ -f "$candidate/VERSION" ]] || return 1
+    # Release 35 ships a multi-line VERSION beginning with 35.0+m.
+    version="$(head -n 1 "$candidate/VERSION")"
+    [[ "$version" == "$wasi_version" || "$version" == "$wasi_version+m" ]]
 }
 
 emit_sdk() {
@@ -52,11 +54,11 @@ esac
 case "$(uname -m)" in
     x86_64|amd64)
         host_arch="x86_64"
-        archive_sha256="b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+        archive_sha256="92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72"
         ;;
     aarch64|arm64)
         host_arch="arm64"
-        archive_sha256="f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971"
+        archive_sha256="9f80f1cf1a9fcbcd205a9ac1f0a73b3e979b1f21a91838969429a4fd6401c76d"
         ;;
     *) fail "Automatic WASI SDK download supports x86_64 and arm64 hosts; set WASI_SDK_DIR" ;;
 esac
@@ -84,7 +86,7 @@ mkdir -p "$cache_dir"
 temporary_dir="$(mktemp -d "$cache_dir/.wasi-sdk-download.XXXXXX")"
 trap 'rm -rf "$temporary_dir"' EXIT
 archive="$temporary_dir/$sdk_name.tar.gz"
-url="https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/$sdk_name.tar.gz"
+url="https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${wasi_version%%.*}/$sdk_name.tar.gz"
 
 printf 'Downloading %s into %s\n' "$sdk_name" "$cache_dir" >&2
 curl --fail --location --retry 3 --output "$archive" "$url"

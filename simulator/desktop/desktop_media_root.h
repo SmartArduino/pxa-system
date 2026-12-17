@@ -20,7 +20,7 @@ typedef struct {
     pxa_fs_roots_backend_t api, base;
     pxa_scoped_fs_t *fs;
     pxa_scoped_fs_mount_t mount;
-    pxa_scoped_fs_grant_t grants[5];
+    pxa_scoped_fs_grant_t grants[7];
     void *volume_memory, *fs_memory;
     char *path;
     pxa_fs_service_t *service;
@@ -132,7 +132,7 @@ static int desktop_media_init(desktop_media_root_t *r, const char *state,
     r->grants[0].active = 1;
     config.struct_size = sizeof(config); config.volumes = volumes;
     config.mounts = &r->mount; config.mount_count = 1;
-    config.grants = r->grants; config.grant_count = 5; config.max_open_resources = 16;
+    config.grants = r->grants; config.grant_count = 7; config.max_open_resources = 16;
     r->fs_memory = malloc(pxa_scoped_fs_workspace_size(&config));
     if (!r->fs_memory || pxa_scoped_fs_init(r->fs_memory,
         pxa_scoped_fs_workspace_size(&config), &config, &r->fs, &r->base)) return 0;
@@ -146,6 +146,7 @@ static int desktop_media_init(desktop_media_root_t *r, const char *state,
     uint8_t id[16];
     (void)desktop_grant_path(r,NULL,3,1,0,id);
     (void)desktop_grant_path(r,NULL,15,1,0,id);
+    (void)desktop_grant_path(r,NULL,31,1,0,id);
     r->api.request_access=desktop_media_access;
     r->api.cancel_access=desktop_media_cancel_import;
     r->api.request_import=desktop_media_request_import;

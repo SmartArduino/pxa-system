@@ -27,7 +27,7 @@ mkdir -p "$package_dir/artifacts" "$package_dir/assets/flappy-bird" \
   "$app_source_root/weather/i18n/zh-CN.yaml" \
   --output "$work_dir/generated/weather/pxa_app_messages.h"
 
-clang++ -std=c++26 --target=wasm32-unknown-unknown -O2 -fno-builtin -nostdlib \
+clang++ -std=c++26 --target=wasm32-unknown-unknown -O2 -ffreestanding -fno-builtin -nostdlib \
   -I"$pxa_system_dir/sdk/guest-c/include" \
   -I"$app_source_root/common" \
   -I"$work_dir/generated/arcade" \
@@ -40,7 +40,7 @@ clang++ -std=c++26 --target=wasm32-unknown-unknown -O2 -fno-builtin -nostdlib \
 
 # Clang recognizes Weather's bounded string loop as strlen at -O2. The direct
 # builder must keep it self-contained instead of creating an ambient env import.
-clang++ -std=c++26 --target=wasm32-unknown-unknown -O2 -fno-builtin -nostdlib \
+clang++ -std=c++26 --target=wasm32-unknown-unknown -O2 -ffreestanding -fno-builtin -nostdlib \
   -I"$pxa_system_dir/sdk/guest-c/include" \
   -I"$app_source_root/common" \
   -I"$work_dir/generated/weather" \

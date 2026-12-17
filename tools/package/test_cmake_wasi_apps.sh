@@ -10,7 +10,7 @@ wamrc_bin="${WAMRC:-}"
 
 if [[ ! -x "$wasi_sdk_dir/bin/clang" ||
       ! -x "$wasi_sdk_dir/bin/llvm-nm" ]]; then
-  echo "WASI SDK 34 must include clang and llvm-nm" >&2
+  echo "WASI SDK 35 must include clang and llvm-nm" >&2
   exit 2
 fi
 if [[ -z "$wamrc_bin" ]]; then
@@ -39,7 +39,7 @@ PXA_CONTAINER_OUTPUT="$work_dir/pxa-hello.pxa" \
 PXA_SIGNING_KEY="$pxa_system_dir/apps/pxa/.dev-signing/publisher-private.pem" \
 WASI_SDK_DIR="$wasi_sdk_dir" WAMRC="$wamrc_bin" \
   "$script_dir/package_app.sh" hello simulator "$work_dir/pxa-hello"
-test -s "$work_dir/pxa-hello/artifacts/main.wasm"
+! test -e "$work_dir/pxa-hello/artifacts/main.wasm"
 test -s "$work_dir/pxa-hello/artifacts/main.linux-x86_64.aot"
 
 libc_lab="$test_apps_root/wasi-libc-lab"
@@ -196,18 +196,48 @@ grep -q "random_get requires features: random" \
     "$work_dir/undeclared-random.log"
 ! test -e "$work_dir/pxa-wasi-undeclared-random.pxa"
 
+# SDK 35's stdio lock must not pull in timed waits, but explicit waits
+# must still be visible to the import verifier even with both clocks enabled.
+cp -R "$test_apps_root/wasi-undeclared-random" "$work_dir/template-apps/"
+cat >"$work_dir/template-apps/wasi-undeclared-random/main.c" <<'C'
+#include "pxa.h"
+#include <time.h>
+int32_t pxa_app_start(const uint8_t *config, uint32_t size) {
+    const struct timespec delay = {0, 1};
+    return nanosleep(&delay, 0);
+}
+int32_t pxa_app_on_event(const uint8_t *event, uint32_t size) { return PXA_EVENT_UNHANDLED; }
+void pxa_app_stop(uint32_t reason) {}
+C
+if PXA_APP_SOURCE_ROOT="$work_dir/template-apps" \
+   PXA_PACKAGE_OUTPUT_ROOT="$work_dir" \
+   PXA_SIGNING_KEY="$pxa_system_dir/apps/pxa/.dev-signing/publisher-private.pem" \
+   WASI_SDK_DIR="$wasi_sdk_dir" WAMRC="$wamrc_bin" \
+   "$script_dir/package_app.sh" wasi-undeclared-random simulator \
+     "$work_dir/pxa-wasi-undeclared-random" >"$work_dir/timed-wait.log" 2>&1; then
+  echo "Explicit nanosleep unexpectedly passed packaging" >&2
+  exit 1
+fi
+grep -q "unsupported WASI import poll_oneoff" "$work_dir/timed-wait.log"
+! test -e "$work_dir/pxa-wasi-undeclared-random.pxa"
+
 for jobs in 1 4; do
-  PXA_APP_SOURCE_ROOT="$direct_apps_root" \
-  PXA_PACKAGE_OUTPUT_ROOT="$work_dir/jobs-$jobs" \
-  PXA_SIGNING_KEY="$pxa_system_dir/apps/pxa/.dev-signing/publisher-private.pem" \
-  PXA_BUILD_JOBS="$jobs" WASI_SDK_DIR="$wasi_sdk_dir" WAMRC="$wamrc_bin" \
-    "$script_dir/package_app.sh" direct-parallel simulator \
-      "$work_dir/jobs-$jobs/pxa-direct-parallel"
+  for mode in aot wasm; do
+    PXA_APP_SOURCE_ROOT="$direct_apps_root" \
+    PXA_PACKAGE_OUTPUT_ROOT="$work_dir/$mode-$jobs" \
+    PXA_PACKAGE_ARTIFACT_MODE="$mode" \
+    PXA_SIGNING_KEY="$pxa_system_dir/apps/pxa/.dev-signing/publisher-private.pem" \
+    PXA_BUILD_JOBS="$jobs" WASI_SDK_DIR="$wasi_sdk_dir" WAMRC="$wamrc_bin" \
+      "$script_dir/package_app.sh" direct-parallel simulator \
+        "$work_dir/$mode-$jobs/pxa-direct-parallel"
+  done
+  ! test -e "$work_dir/aot-$jobs/pxa-direct-parallel/artifacts/main.wasm"
+  ! test -e "$work_dir/wasm-$jobs/pxa-direct-parallel/artifacts/main.linux-x86_64.aot"
 done
-cmp "$work_dir/jobs-1/pxa-direct-parallel/artifacts/main.wasm" \
-    "$work_dir/jobs-4/pxa-direct-parallel/artifacts/main.wasm"
-cmp "$work_dir/jobs-1/pxa-direct-parallel/artifacts/main.linux-x86_64.aot" \
-    "$work_dir/jobs-4/pxa-direct-parallel/artifacts/main.linux-x86_64.aot"
+cmp "$work_dir/wasm-1/pxa-direct-parallel/artifacts/main.wasm" \
+    "$work_dir/wasm-4/pxa-direct-parallel/artifacts/main.wasm"
+cmp "$work_dir/aot-1/pxa-direct-parallel/artifacts/main.linux-x86_64.aot" \
+    "$work_dir/aot-4/pxa-direct-parallel/artifacts/main.linux-x86_64.aot"
 if PXA_APP_SOURCE_ROOT="$direct_apps_root" \
    PXA_PACKAGE_OUTPUT_ROOT="$work_dir/aot-failure" \
    PXA_SIGNING_KEY="$pxa_system_dir/apps/pxa/.dev-signing/publisher-private.pem" \

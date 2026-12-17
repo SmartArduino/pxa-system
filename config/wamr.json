@@ -7,5 +7,12 @@
     "repository": "https://github.com/espressif/llvm-project.git",
     "ref": "xtensa_release_18.1.2",
     "commit": "344b928e67bfc1d07cb150609c55548e86a9bf19"
+  },
+  "llvm_esp32s31": {
+    "repository": "https://github.com/espressif/llvm-project.git",
+    "ref": "release/esp_23.x",
+    "commit": "52e2d3945e367734271d628f387fd6d76fe7f02c",
+    "version": "23.1.2",
+    "schedule_cpu": "esp32s31-pxa"
   }
 }

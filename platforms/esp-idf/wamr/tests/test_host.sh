@@ -15,3 +15,11 @@ for cache_line in 64 128; do
     "$test_dir/../overrides/espidf_memmap.c" -o "$test_build/memmap_test"
   "$test_build/memmap_test"
 done
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -DCONFIG_IDF_TARGET_ESP32S31=1 -DCONFIG_SPIRAM=1 -DCONFIG_MMU_PAGE_SIZE=65536 \
+  -DWASM_MEM_EXEC_IN_PSRAM=1 -DWASM_MEM_DUAL_BUS_MIRROR=0 \
+  -I"$test_dir/stubs" -I"$test_dir/../../../../libpxa/adapters/wamr" \
+  "$test_dir/s31_pages_test.c" "$test_dir/../overrides/espidf_memmap.c" \
+  -o "$test_build/s31_pages_test"
+"$test_build/s31_pages_test"

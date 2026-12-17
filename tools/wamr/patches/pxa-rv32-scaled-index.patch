@@ -1,0 +1,117 @@
+--- a/core/iwasm/compilation/aot_llvm_extra.cpp
++++ b/core/iwasm/compilation/aot_llvm_extra.cpp
+@@ -221,6 +221,22 @@
+     return nullptr;
+ }
+ 
++/* The low half of a byte swap is often used when unpacking network or
++ * pixel data. LLVM's Wasm lowering cancels bits 16..23 with an XOR.
++ * Require the identical input on all three paths and both exact masks. */
++static Value *
++match_wasm_bswap_low(Instruction &I)
++{
++    using namespace llvm::PatternMatch;
++    Value *X;
++    auto Top = m_LShr(m_Value(X), m_SpecificInt(24));
++    auto Rest = m_LShr(m_Deferred(X), m_SpecificInt(8));
++    auto Part = m_c_Or(Top, m_c_And(Rest, m_SpecificInt(0x00ff0000)));
++    if (match(&I, m_c_Xor(Part, m_c_And(Rest, m_SpecificInt(0x00ffff00)))))
++        return X;
++    return nullptr;
++}
++
+ static CallInst *
+ match_esp_scaled_sub(Instruction &I, FunctionType *Ty, InlineAsm *Sub2,
+                      InlineAsm *Sub4)
+@@ -293,6 +309,51 @@
+            && rv32_feature(TM, "xesppie") && rv32_feature(TM, "f");
+ }
+ 
++/* Wasm folds an index mask into the shifted value. Move it back before
++ * the shift when RV32 can use one ANDI or ZEXT.H. The shift then feeds
++ * sh[123]add (Zba) or esp.subx[24] (PIE). For high-bit masks, arithmetic
++ * shift fills only bits that the following left shift discards. */
++static void
++expose_rv32_scaled_index(Instruction &I, bool HasZba, bool HasPie, bool HasZbb)
++{
++    using namespace llvm::PatternMatch;
++    Value *Index;
++    ConstantInt *Shift, *Mask;
++    if (!I.hasOneUse()
++        || !match(&I, m_And(m_OneUse(m_Shl(m_Value(Index), m_ConstantInt(Shift))),
++                            m_ConstantInt(Mask))))
++        return;
++    const unsigned N = Shift->getZExtValue();
++    if (N < 1 || N > 3)
++        return;
++    const APInt Narrow = Mask->getValue().ashr(N);
++    if (!Narrow.isSignedIntN(12) && !(HasZbb && Narrow == 0xffff))
++        return;
++    auto *User = dyn_cast<Instruction>(*I.user_begin());
++    if (!User)
++        return;
++    if (User->getOpcode() == Instruction::Sub) {
++        if (!HasPie || N == 3 || User->getOperand(1) != &I)
++            return;
++    }
++    else if (auto *GEP = dyn_cast<GetElementPtrInst>(User)) {
++        if (!HasZba || GEP->getNumIndices() != 1
++            || !GEP->getSourceElementType()->isIntegerTy(8))
++            return;
++    }
++    else if (!HasZba || User->getOpcode() != Instruction::Add
++             || isa<Constant>(User->getOperand(1)))
++        return;
++
++    auto *Masked = BinaryOperator::CreateAnd(
++        Index, ConstantInt::get(I.getContext(), Narrow), "", &I);
++    auto *Scaled = BinaryOperator::CreateShl(Masked, Shift, "", &I);
++    Masked->setDebugLoc(I.getDebugLoc());
++    Scaled->setDebugLoc(I.getDebugLoc());
++    I.replaceAllUsesWith(Scaled);
++    I.eraseFromParent();
++}
++
+ static void
+ lower_rv32_arithmetic(Module &M, const TargetMachine &TM)
+ {
+@@ -300,6 +361,7 @@
+         return;
+     bool HasPie = rv32_feature(TM, "xesppie");
+     bool HasZbb = rv32_feature(TM, "zbb");
++    bool HasZba = rv32_feature(TM, "zba");
+ 
+     Type *I32 = Type::getInt32Ty(M.getContext());
+     FunctionType *Ty = FunctionType::get(I32, { I32, I32 }, false);
+@@ -308,12 +370,16 @@
+     for (Function &F : M) {
+         bool use_zbb = HasZbb || (F.hasFnAttribute("target-features")
+             && F.getFnAttribute("target-features").getValueAsString().ends_with(",+zbb"));
+-        if (!HasPie && !use_zbb)
++        if (!HasPie && !use_zbb && !HasZba)
+             continue;
+         for (BasicBlock &BB : F) {
+             for (Instruction &I : llvm::make_early_inc_range(BB)) {
+                 if (I.getType() != I32)
+                     continue;
++                if (I.getOpcode() == Instruction::And && (HasZba || HasPie)) {
++                    expose_rv32_scaled_index(I, HasZba, HasPie, use_zbb);
++                    continue;
++                }
+                 Instruction *Replacement = nullptr;
+                 if (use_zbb && I.getOpcode() == Instruction::Xor) {
+                     unsigned Shift;
+@@ -325,6 +391,13 @@
+                             Replacement = BinaryOperator::CreateLShr(
+                                 Replacement, ConstantInt::get(I32, Shift),
+                                 "", &I);
++                    }
++                    else if (Value *X = match_wasm_bswap_low(I)) {
++                        auto *BSwap = Intrinsic::getDeclaration(
++                            &M, Intrinsic::bswap, I32);
++                        auto *Word = CallInst::Create(BSwap, { X }, "", &I);
++                        Replacement = BinaryOperator::CreateAnd(
++                            Word, ConstantInt::get(I32, 0xffff), "", &I);
+                     }
+                 }
+                 else if (HasPie

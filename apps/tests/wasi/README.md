@@ -9,7 +9,7 @@
 - `wasi-undeclared-random`: negative App. Packaging rejects `random_get`
   because the source manifest omits the required `random` feature.
 
-All C/WASI examples use the pinned WASI SDK 34. Its libc imports
+All C/WASI examples use the pinned WASI SDK 35. Its libc imports
 `clock_time_get` here, so the source manifests declare both clock features.
 The same regression script also compares serial and parallel direct C builds
 of `../direct-parallel` byte for byte.
@@ -19,7 +19,7 @@ factory assets. See `../../README.md` for the package layout.
 Run all packaging checks with:
 
 ```sh
-WASI_SDK_DIR=/opt/wasi-sdk-34.0 WAMRC=/path/to/wamrc \
+WASI_SDK_DIR=/opt/wasi-sdk-35.0 WAMRC=/path/to/wamrc \
   tools/package/test_cmake_wasi_apps.sh
 ```
 

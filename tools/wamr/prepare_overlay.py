@@ -156,6 +156,7 @@ def build_patches(metadata: pathlib.Path, profile: str) -> list[pathlib.Path]:
                         directory / "pxa-rv32-byte-swap.patch",
                         directory / "pxa-xtensa-s3-linear-access.patch",
                         directory / "pxa-rv32-saturating-conversion.patch",
+                        directory / "pxa-rv32-scaled-index.patch",
                         directory / "pxa-runtime-intrinsic-table.patch"))
     else:
         patches.extend(series_patches(directory / "series"))

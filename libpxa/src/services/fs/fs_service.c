@@ -851,6 +851,10 @@ static void clear_picker(pxa_fs_service_t *s) {
     s->picker_authority = 0; s->picker_rights = 0;
     s->picker_persistent = 0;
 }
+static int has_mutate(const pxa_fs_roots_backend_t *r) {
+    return r && r->struct_size >= offsetof(pxa_fs_roots_backend_t,mutate_at)+sizeof(r->mutate_at)
+        && r->mutate_at;
+}
 static int has_open_default(const pxa_fs_roots_backend_t *r) {
     return r && r->struct_size >= offsetof(pxa_fs_roots_backend_t,open_default_at)+sizeof(r->open_default_at)
         && r->open_default_at;
@@ -971,6 +975,33 @@ pxa_status_t pxa_fs_access_complete(pxa_fs_service_t *s, pxa_component_t c,
     return complete;
 }
 
+static pxa_status_t scoped_mutate(pxa_fs_service_t *s, pxa_component_t c,
+    const pxa_message_view_t *m, pxa_fs_resource_slot_t *parent) {
+    const uint8_t *p=m->payload.data;
+    int pair=m->opcode==PXA_FS_RENAME_AT || m->opcode==PXA_FS_CHECK_COPY_AT;
+    size_t prefix=pair?20:10;
+    if (!has_mutate(s->roots)) return PXA_STATUS_UNSUPPORTED;
+    if (m->payload.size<prefix) return PXA_STATUS_INVALID_ARGUMENT;
+    size_t a=pxa_read_u16(p+(pair?16:8)), b=pair?pxa_read_u16(p+18):0;
+    if (m->payload.size!=prefix+a+b) return PXA_STATUS_INVALID_ARGUMENT;
+    pxa_bytes_t from={p+prefix,a}, to={p+prefix+a,b};
+    if (!pxa_fs_scoped_path_is_valid(from) || memchr(from.data,'/',a) ||
+        (pair && (!pxa_fs_scoped_path_is_valid(to) || memchr(to.data,'/',b))))
+        return PXA_STATUS_INVALID_ARGUMENT;
+    const uint32_t create=PXA_FS_RIGHT_WRITE|PXA_FS_RIGHT_CREATE;
+    const uint32_t required=m->opcode==PXA_FS_CHECK_COPY_AT?PXA_FS_RIGHT_READ:
+        m->opcode==PXA_FS_MKDIR_AT?create:PXA_FS_RIGHT_WRITE|PXA_FS_RIGHT_REMOVE;
+    if ((parent->scoped_rights&required)!=required) return PXA_STATUS_DENIED;
+    pxa_fs_resource_slot_t *dst=NULL;
+    if (pair) {
+        pxa_status_t status=scoped_directory(s,c,pxa_read_u64(p+8),&dst);
+        if (status) return status;
+        if ((dst->scoped_rights&create)!=create) return PXA_STATUS_DENIED;
+    }
+    return pxa_status_normalize(s->roots->mutate_at(s->roots->files.context,m->opcode,
+        parent->backend_resource,from,dst?dst->backend_resource:NULL,to));
+}
+
 static pxa_status_t scoped_control(pxa_fs_service_t *s, pxa_component_t c,
     const pxa_message_view_t *m) {
     uint8_t result[PXA_FS_ROOT_INFO_BYTES]; size_t length = 0;
@@ -1052,6 +1083,8 @@ static pxa_status_t scoped_control(pxa_fs_service_t *s, pxa_component_t c,
                     info.capabilities &= ~(uint64_t)PXA_FS_ROOT_CAP_STAGED_CREATE;
                 if (!(info.rights & PXA_FS_RIGHT_WRITE))
                     info.capabilities &= ~(uint64_t)PXA_FS_ROOT_CAP_STAGED_REPLACE;
+                if (!has_mutate(s->roots) || (info.rights & 31u)!=31u)
+                    info.capabilities &= ~(uint64_t)PXA_FS_ROOT_CAP_MUTATE;
                 memcpy(result,info.volume_id.bytes,16);
                 pxa_write_u64(result+16,info.mount_epoch);
                 pxa_write_u32(result+24,info.rights);
@@ -1067,6 +1100,9 @@ static pxa_status_t scoped_control(pxa_fs_service_t *s, pxa_component_t c,
                 length = sizeof(result);
             }
         }
+    } else if (status == PXA_STATUS_OK && m->opcode >= PXA_FS_MKDIR_AT &&
+               m->opcode <= PXA_FS_CHECK_COPY_AT) {
+        status = scoped_mutate(s,c,m,parent);
     } else if (status == PXA_STATUS_OK) {
         size_t prefix = m->opcode == PXA_FS_OPEN_AT ? 14u : 10u;
         pxa_fs_entry_t info; pxa_bytes_t path;
@@ -1179,6 +1215,7 @@ static pxa_status_t fs_control_sync(void *context, pxa_runtime_t *runtime,
         message->opcode == PXA_FS_REQUEST_ACCESS ||
         message->opcode == PXA_FS_OPEN_AT || message->opcode == PXA_FS_STAT_AT ||
         message->opcode == PXA_FS_OPEN_WITH_AT || message->opcode == PXA_FS_OPEN_DEFAULT_AT ||
+        (message->opcode >= PXA_FS_MKDIR_AT && message->opcode <= PXA_FS_CHECK_COPY_AT) ||
         message->opcode == PXA_FS_QUERY_ROOT)
         return scoped_control(service,component,message);
     if (message->opcode < PXA_FS_OPEN ||

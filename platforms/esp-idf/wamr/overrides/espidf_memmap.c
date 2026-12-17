@@ -52,6 +52,13 @@
 #endif
 #define PXA_WAMR_DATA_OVERHEAD (PXA_WAMR_LINEAR_ALIGNMENT - 1u + sizeof(uintptr_t))
 
+#if defined(CONFIG_IDF_TARGET_ESP32S31) && CONFIG_SPIRAM
+#define PXA_S31_SCATTER 1
+#include "pxa_s31_pages.h"
+#else
+#define PXA_S31_SCATTER 0
+#endif
+
 static uint8_t *
 aligned_data(void *origin)
 {
@@ -150,8 +157,18 @@ os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
 #else
         uint32_t mem_caps = MALLOC_CAP_EXEC;
 #endif
+#if PXA_S31_SCATTER && WASM_MEM_EXEC_IN_PSRAM
+        /* Keep the inexpensive heap path for small, contiguous code. A
+         * successful linear reservation can leave enough free PSRAM for
+         * TEXT in total but no single hole large enough to hold it. */
+        if (size > PXA_S31_RUN_LIMIT)
+            return pxa_s31_map_pages(size, true);
+#endif
         void *buf_origin =
             heap_caps_malloc(size + 4 + sizeof(uintptr_t), mem_caps);
+#if PXA_S31_SCATTER && WASM_MEM_EXEC_IN_PSRAM
+        if (!buf_origin) return pxa_s31_map_pages(size, true);
+#endif
         if (!buf_origin) {
 #ifdef ESP_PLATFORM
             ESP_LOGE("PxaWamrMap", "code allocation failed: bytes=%u free=%u largest=%u",
@@ -173,8 +190,24 @@ os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
 #endif
     }
     else {
+#if PXA_S31_SCATTER
+        if (size > PXA_S31_RUN_LIMIT) {
+            void *data = pxa_s31_map_pages(size, false);
+            if (!data) {
+                failed_mapping_bytes = size;
+                failed_mapping_largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+            }
+            return data;
+        }
+#endif
         void *buf_origin = heap_caps_malloc(size + PXA_WAMR_DATA_OVERHEAD,
                                            PXA_WAMR_DATA_CAPS);
+#if PXA_S31_SCATTER
+        if (!buf_origin && size >= CONFIG_MMU_PAGE_SIZE) {
+            void *data = pxa_s31_map_pages(size, false);
+            if (data) return data;
+        }
+#endif
         if (!buf_origin) {
             failed_mapping_bytes = size;
             failed_mapping_largest = heap_caps_get_largest_free_block(PXA_WAMR_DATA_CAPS);
@@ -260,6 +293,16 @@ os_mremap(void *old_addr, size_t old_size, size_t new_size)
 {
     if (old_addr != NULL && new_size > old_size) {
         if (new_size > SIZE_MAX - PXA_WAMR_DATA_OVERHEAD) return NULL;
+#if PXA_S31_SCATTER
+        pxa_s31_map_t *map = pxa_s31_mapping(old_addr);
+        if (map) {
+            if (new_size > map->capacity) return os_mremap_slow(old_addr, old_size, new_size);
+            memset((uint8_t *)old_addr + old_size, 0, new_size - old_size);
+            return old_addr;
+        }
+        if (new_size > PXA_S31_RUN_LIMIT)
+            return os_mremap_slow(old_addr, old_size, new_size);
+#endif
         /* Preserve AF07's reservation contract. Surface consumers retain
          * native pointers into pinned Guest memory across memory.grow. */
         void *origin = (void *)*((uintptr_t *)old_addr - 1);
@@ -324,6 +367,13 @@ os_munmap(void *addr, size_t size)
                  "AOT released: ibus=%p dbus=%p size=%u free_psram=%u->%u delta=%d",
                  addr, dbus_ptr, (unsigned)size, (unsigned)free_psram_before,
                  (unsigned)free_psram_after, free_psram_delta);
+        return;
+    }
+#endif
+#if PXA_S31_SCATTER
+    pxa_s31_map_t *map = ptr ? pxa_s31_mapping(ptr) : NULL;
+    if (map) {
+        pxa_s31_unmap(map);
         return;
     }
 #endif
@@ -392,6 +442,14 @@ os_icache_flush(void *start, size_t len)
                 ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_TYPE_DATA));
         }
     }
+#if PXA_S31_SCATTER
+    else if ((uintptr_t)start >= SOC_EXTRAM_LOW && (uintptr_t)start < SOC_EXTRAM_HIGH) {
+        /* Dynamic MMU aliases are outside the boot heap, so IDF reports
+         * neither external RAM nor a cache line size for these pointers. */
+        ESP_ERROR_CHECK(esp_cache_msync(start, len, ESP_CACHE_MSYNC_FLAG_DIR_C2M |
+            ESP_CACHE_MSYNC_FLAG_TYPE_DATA | ESP_CACHE_MSYNC_FLAG_UNALIGNED));
+    }
+#endif
     __builtin___clear_cache((char *)start, (char *)start + len);
 #else
     (void)start;

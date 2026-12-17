@@ -39,6 +39,13 @@ extern "C" {
 #define PXA_FS_OPEN_WITH_AT UINT16_C(24)
 #define PXA_FS_FEATURE_OPEN_WITH UINT64_C(1024)
 #define PXA_FS_OPEN_DEFAULT_AT UINT16_C(25)
+/* Single: parent:u64, length:u16, leaf. Pair: parents:u64[2],
+ * lengths:u16[2], source leaf, destination leaf. Never replace. */
+#define PXA_FS_MKDIR_AT 26u
+#define PXA_FS_REMOVE_AT 27u
+#define PXA_FS_RENAME_AT 28u
+#define PXA_FS_CHECK_COPY_AT 29u
+#define PXA_FS_ROOT_CAP_MUTATE 8u
 #define PXA_FS_FEATURE_OPEN_DEFAULT UINT64_C(2048)
 #define PXA_FS_FEATURE_ASYNC_ATOMIC_WRITE UINT64_C(512)
 #define PXA_FS_ATOMIC_MAX_CHUNK 2048u
@@ -215,6 +222,9 @@ typedef struct {
     pxa_status_t (*open_with_at)(void *,void *directory,pxa_bytes_t path);
     /* Resolve the default or sole handler, showing the chooser when ambiguous. */
     pxa_status_t (*open_default_at)(void *,void *directory,pxa_bytes_t path);
+    /* Optional tail, using files.context like publish and read_at. */
+    pxa_status_t (*mutate_at)(void *,uint16_t opcode,void *parent,pxa_bytes_t leaf,
+                              void *destination,pxa_bytes_t new_leaf);
 } pxa_fs_roots_backend_t;
 
 typedef pxa_status_t (*pxa_fs_authorize_fn)(

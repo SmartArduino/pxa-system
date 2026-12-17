@@ -187,6 +187,30 @@ during publication and recovers interrupted renames when the directory reopens.
 The size limit is set by the destination filesystem. The fixed app media root
 and private atomic-write API have their own rights and limits.
 
+### File management in a selected directory
+
+A user-directory picker may grant READ, ENUMERATE, WRITE, CREATE and REMOVE
+together (31). QUERY_ROOT capability bit 3 indicates full management support.
+Older grants retain their rights. Request a new grant through the picker when
+the user wants to manage an existing directory. A read-only permission always
+narrows the result, including descendants.
+
+Each operation returns a status with no extra payload. Names are UTF-8 scoped
+path segments. Open each immediate parent before issuing the request.
+
+- MKDIR_AT (26) and REMOVE_AT (27) take a parent handle (u64), byte length
+  (u16) and name. Creation requires WRITE and CREATE. Removal requires WRITE
+  and REMOVE and accepts regular files or empty directories.
+- RENAME_AT (28) takes source and destination parent handles (two u64), both
+  name lengths (two u16), then the two names. It requires removal rights at
+  the source and creation rights at the destination. It never replaces a
+  destination. Cross-volume rename returns UNSUPPORTED.
+- CHECK_COPY_AT (29) uses the same two-parent payload. It requires READ at
+  the source and creation rights at the destination. It rejects existing
+  targets and copying a directory into itself or a descendant, including
+  through overlapping grants. This check reserves nothing. Use exclusive
+  creation and check the publication result.
+
 ## Paths
 
 A path is valid UTF-8, between one and 255 bytes, and consists of `/`-joined

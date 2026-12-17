@@ -83,7 +83,7 @@ static void desktop_media_cancel_import(void *context,pxa_component_t component,
  * A saved grant is Host state, outside the directory exposed to the Guest. */
 static pxa_status_t desktop_grant_path(desktop_media_root_t *r,const char *relative,
                                        uint32_t rights,int persistent,int saving,uint8_t id[16]) {
-    size_t index=(rights==15?2:1)+(persistent?0:2);
+    size_t index=rights==31?(persistent?5:6):(rights==15?2:1)+(persistent?0:2);
     pxa_scoped_fs_grant_t *g=&r->grants[index];
     char *sidecar=malloc(strlen(r->path)+16);
     if(!sidecar)return PXA_STATUS_RESOURCE_LIMIT;
@@ -147,7 +147,7 @@ static pxa_status_t desktop_media_access(void *ctx,pxa_component_t c,pxa_request
     pxa_bytes_t purpose,uint32_t rights,uint8_t persistent) {
     desktop_media_root_t *r=ctx;
     if(r->import)return PXA_STATUS_BUSY;
-    if(rights!=3 && rights!=15)return PXA_STATUS_UNSUPPORTED;
+    if(rights!=3 && rights!=15 && rights!=31)return PXA_STATUS_UNSUPPORTED;
     desktop_file_import_t *f=calloc(1,sizeof(*f));if(!f)return PXA_STATUS_RESOURCE_LIMIT;
     r->import=f;f->component=c;f->token=t;f->rights=rights;f->persistent=persistent;
     char reason[257];memcpy(reason,purpose.data,purpose.size);reason[purpose.size]=0;

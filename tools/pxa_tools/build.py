@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from .common import ToolError, atomic_json, command, digest, executable, identity, locked
-from .project import Project, SDK_ROOT, TARGETS, aot_flags, lock_project, resolve_tools
+from .project import Project, SDK_ROOT, TARGETS, aot_flags, esp32s31_compiler, lock_project, resolve_tools
 from package.linear_memory import maximum_for_targets
 from .build_state import output_prefix, source_snapshot, dependency_snapshot, check_inputs
 
@@ -86,6 +86,10 @@ def existing_build(project: Project, *, root=SDK_ROOT, targets=('simulator',), o
         raise ToolError('Original pxa.lock is missing; restore it or rebuild explicitly')
     wasi, wamrc = resolve_tools(root, offline=True)
     lock = lock_project(project, root, wasi, wamrc)
+    if 'esp32s31' in receipt.get('targets', []):
+        actual = digest(esp32s31_compiler(root, offline=True))
+        if receipt.get('wamrc_esp32s31_sha256') != actual:
+            raise ToolError('ESP32-S31 compiler differs from the prepared package; rebuild before --no-build')
     if lock != receipt.get('lock'):
         raise ToolError('SDK/toolchain lock differs from this build; rebuild before --no-build')
     if any(target not in receipt.get('targets', []) for target in targets):
@@ -120,6 +124,8 @@ def build(project: Project, *, root=SDK_ROOT, targets=('simulator',), output=Non
             raise ToolError(f'Invalid definition: {value}')
     wasi, wamrc = resolve_tools(root, offline=offline)
     lock = lock_project(project, root, wasi, wamrc, update=update_lock)
+    s31 = esp32s31_compiler(root, offline=offline) if 'esp32s31' in targets else None
+    s31_hash = digest(s31) if s31 else None
     jobs = jobs or min(os.cpu_count() or 1, 8)
     if not 1 <= jobs <= 64:
         raise ToolError('jobs must be in 1..64')
@@ -181,7 +187,9 @@ def build(project: Project, *, root=SDK_ROOT, targets=('simulator',), output=Non
                 manifest_target, cpu, _ = TARGETS[target]
                 flags = aot_flags(project.metadata, target, debug=build_type == 'Debug')
                 wasm = package / 'artifacts' / (c['id'] + '.wasm')
-                recipe = identity({'wasm': digest(wasm), 'compiler': lock['toolchain']['wamrc_sha256'],
+                compiler = s31 if target == 'esp32s31' else wamrc
+                compiler_hash = s31_hash if target == 'esp32s31' else lock['toolchain']['wamrc_sha256']
+                recipe = identity({'wasm': digest(wasm), 'compiler': compiler_hash,
                                    'cpu': cpu, 'flags': flags})
                 cached = state / 'cache/aot' / (recipe + '.aot')
                 destination = package / 'artifacts' / f'{c["id"]}.{manifest_target}.aot'
@@ -191,7 +199,7 @@ def build(project: Project, *, root=SDK_ROOT, targets=('simulator',), output=Non
                         # WAMR creates intermediate files in its working
                         # directory. The caller may be in a read-only SDK or
                         # container root; keep those files in this app's cache.
-                        command([wamrc, '--target=' + cpu, *flags, '-o', temporary_aot, wasm],
+                        command([compiler, '--target=' + cpu, *flags, '-o', temporary_aot, wasm],
                                 cwd=cached.parent)
                         os.replace(temporary_aot, cached)
                 shutil.copy2(cached, destination)
@@ -276,13 +284,16 @@ def build(project: Project, *, root=SDK_ROOT, targets=('simulator',), output=Non
             shutil.copy2(cached_container, temporary_output)
             os.replace(temporary_output, container)
             env = os.environ.copy()
-            env.update(PXA_RESOLVED_CLANG=str(executable(wasi / 'bin/clang')), PXA_RESOLVED_WAMRC=str(wamrc),
+            env.update(PXA_RESOLVED_CLANG=str(executable(wasi / 'bin/clang')),
+                       PXA_RESOLVED_WAMRC=str(s31 if targets == ('esp32s31',) else wamrc),
+                       PXA_RESOLVED_WAMRC_ESP32S31=str(s31 or ''),
                        PXA_RESOLVED_WASI_SDK=str(wasi))
             command([sys.executable, tools / 'build_pxa_provenance.py', release / 'package',
                      container, project.path / 'package.json', ','.join(targets),
                      lock['toolchain']['recipe']['engine_abi'], str(container) + '.provenance.json'], env=env)
             atomic_json(Path(str(container) + '.build.json'), {'schema': 'pxa-build-2', 'content_id': content,
                         'lock': lock, 'targets': list(targets), 'configuration': config,
+                        'wamrc_esp32s31_sha256': s31_hash,
                         'inputs': inputs, 'publisher': public,
                         'seconds': round(time.monotonic() - started, 3), 'sha256': digest(container)})
             print(f'Built {container} ({time.monotonic() - started:.2f}s)')

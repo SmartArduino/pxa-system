@@ -91,7 +91,7 @@ request ID，应用关联 ready 通知，并接管成功返回的流句柄；丢
 
 libc 的 `malloc/free` 若已链接，会额外导出供 WAMR 分配配置和事件缓冲，
 避免第二套堆覆盖 Guest 对象。构建目标为 `wasm32-wasip1`，需要 WASI SDK 的 libc++。
-推荐使用仓库锁定的 WASI SDK 34；异常和 RTTI 默认关闭。
+推荐使用仓库锁定的 WASI SDK 35；异常和 RTTI 默认关闭。
 语言模式与必需特性在配置和公共头文件中检查，不静默回退。
 实际支持范围见 `FEATURES.zh-CN.md`；反射和 `template for` 不作为依赖。
 
@@ -969,7 +969,7 @@ libc 也可能带有大量 DWARF。需要保留时设置 `PXA_KEEP_WASM_DEBUG=ON
 Guest 线性内存、AOT 执行代码或运行时缓存。
 
 ```sh
-export WASI_SDK_DIR=/path/to/wasi-sdk-34.0
+export WASI_SDK_DIR=/path/to/wasi-sdk-35.0
 export PXA_APP_SOURCE_ROOT=/path/to/my-apps
 export PXA_PACKAGE_OUTPUT_ROOT=/path/to/output
 export PXA_SIGNING_KEY=/path/to/publisher-private.pem
@@ -987,10 +987,10 @@ Ninja，也可用 `CMAKE_GENERATOR='Unix Makefiles'` 指定生成器。独立 Co
 `PXA_BUILD_CACHE_DIR` 指定持久缓存目录；不设置时使用临时构建目录。
 
 开发包自带构建时所用的 `wamrc`，因此当前预编译包仅适用于相同的 Linux
-主机架构；其他主机可以通过 `WAMRC` 指定匹配的编译器。WASI SDK 34 可由
+主机架构；其他主机可以通过 `WAMRC` 指定匹配的编译器。WASI SDK 35 可由
 打包脚本按锁定摘要下载，也可显式设置 `WASI_SDK_DIR`。发布时先更新 PXA
 仓库根目录的 `VERSION`，开发包直接复制该值，不维护独立 SDK 版本号。
-WASI SDK 34 链接 libc++ 后，当前最小应用也会导入 `clock_time_get`；
+WASI SDK 35 链接 libc++ 后，当前最小应用也会导入 `clock_time_get`；
 清单需要声明 `monotonic-clock` 和 `wall-clock`，打包校验会检查实际导入。
 
 自绘游戏可选用 `<pxa/game_pacing.hpp>` 的 `can_build_frame(telemetry, limit)`，

@@ -18,7 +18,7 @@ from unittest.mock import patch
 from .build import resource_inputs
 from .common import ToolError, digest, identity
 from .distribution import extract, fetch, verify_manifest
-from .project import Project, SDK_ROOT, TARGETS, aot_flags, resolve_tools, sdk_identity
+from .project import Project, SDK_ROOT, TARGETS, aot_flags, esp32s31_compiler, resolve_tools, sdk_identity
 
 
 class DevelopmentToolsTest(unittest.TestCase):
@@ -127,6 +127,21 @@ class DevelopmentToolsTest(unittest.TestCase):
         for invalid in (None, 1, 'true', []):
             with self.assertRaises(ToolError):
                 aot_flags({'build': {'native_stack_checks': invalid}}, 'esp32s3')
+
+    def test_s31_uses_the_pinned_esp_backend(self):
+        pin = json.loads((SDK_ROOT / 'config/wamr.json').read_text())['llvm_esp32s31']
+        flags = aot_flags({}, 'esp32s31')
+        self.assertIn('--cpu=' + pin['schedule_cpu'], flags)
+        self.assertIn('--opt-level=2', flags)
+        self.assertIn('--target-abi=ilp32f', flags)
+        self.assertIn('--cpu-features=+unaligned-scalar-mem,-zcmt,-xesploop', flags)
+        with patch.dict(os.environ, {'WAMRC_ESP32S31': sys.executable}):
+            version = 'LLVM ' + pin['version']
+            with patch('pxa_tools.project.command', side_effect=[version, pin['commit'], pin['schedule_cpu']]):
+                self.assertEqual(esp32s31_compiler(SDK_ROOT, offline=True), Path(sys.executable).resolve())
+            for output in (['LLVM 18.1.2'], [version, '0' * 40], [version, pin['commit'], 'generic-rv32']):
+                with patch('pxa_tools.project.command', side_effect=output), self.assertRaises(ToolError):
+                    esp32s31_compiler(SDK_ROOT, offline=True)
 
     def test_p4_aot_uses_the_v32_hardware_baseline(self):
         recipes = json.loads((SDK_ROOT / 'config/aot-targets.json').read_text())

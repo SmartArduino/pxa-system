@@ -106,6 +106,14 @@ def deduplicate_binaries(directory):
                 temporary.unlink(missing_ok=True)
 
 
+def wasi_sdk_version(root):
+    # SDK 35 lists component revisions after the first line.
+    version = (root / 'VERSION').read_text(encoding='utf-8').partition('\n')[0].strip()
+    if version not in ('35.0', '35.0+m'):
+        raise ValueError('Expected WASI SDK 35.0, got ' + repr(version))
+    return version
+
+
 def compact_toolchain(root, *, profile='pxa', windows=False,
                       objdump='objdump', readelf='readelf'):
     root = root.resolve(strict=True)
@@ -116,9 +124,10 @@ def compact_toolchain(root, *, profile='pxa', windows=False,
     for required in ('include/c++/v1', 'include/wasm32-wasip1', 'lib/wasm32-wasip1'):
         if not (sysroot / required).is_dir():
             raise ValueError('Missing WASI preview1 input: ' + required)
+    targets = sorted(p.name for p in (sysroot / 'lib').glob('wasm32-*') if p.is_dir())
     if profile == 'pxa':
         for parent in ('include', 'lib'):
-            for target in ('wasm32-wasip1-threads', 'wasm32-wasip2', 'wasm32-wasip3'):
+            for target in ('wasm32-wasip1-threads', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-webp2'):
                 remove_payload(sysroot / parent / target)
         remove_payload(sysroot / 'experimental-coop-threads')
         tools = {'clang', 'clang++', 'clang.cfg', 'clang++.cfg', 'wasm-ld',
@@ -144,8 +153,7 @@ def compact_toolchain(root, *, profile='pxa', windows=False,
             for path in (root / 'lib').glob('*.lib'):
                 remove_payload(path)
     deduplicate_binaries(root / 'bin')
-    return {'profile': profile, 'targets': ['wasm32-wasip1'] if profile == 'pxa' else
-            ['wasm32-wasip1', 'wasm32-wasip1-threads', 'wasm32-wasip2', 'wasm32-wasip3'],
+    return {'profile': profile, 'targets': ['wasm32-wasip1'] if profile == 'pxa' else targets,
             'before': before, 'after': payload_size(root)}
 
 

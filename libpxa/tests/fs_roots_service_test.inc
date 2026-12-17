@@ -29,6 +29,12 @@ static pxa_status_t roots_test_at(void *c,void *d,pxa_bytes_t path,uint32_t flag
     if(flags!=1) return PXA_STATUS_DENIED;
     ++r->opens; *p=&r->file; info->kind=1; info->size=123; *features=0; return 0;
 }
+static pxa_status_t roots_unexpected_mutation(void *context,uint16_t op,void *src,
+    pxa_bytes_t leaf,void *dst,pxa_bytes_t name) {
+    (void)context;(void)op;(void)src;(void)leaf;(void)dst;(void)name;
+    assert(0 && "read-only grant must not reach mutation backend");
+    return PXA_STATUS_BAD_STATE;
+}
 static pxa_status_t roots_test_info(void *c,void *d,pxa_fs_root_info_t *i) {
     roots_test_t *r=c; assert(d==&r->directory);
     if(r->grant_revoked)return PXA_STATUS_DENIED;
@@ -155,6 +161,29 @@ static void test_fs_scoped_service(void) {
     assert(!pxa_writer_message(&writer,5,17,3,p,8));
     dispatch_control_completion(test.runtime,c,command,writer.size,event_bytes,sizeof(event_bytes),&event);
     assert(event.payload.size==76 && pxa_read_u64(event.payload.data+20)==19);
+    /* Optional tail: an old Host denies the operation, and a read-only
+     * permission must narrow even a writable backend before dispatch. */
+    {
+        uint8_t req[22]={0};
+        pxa_write_u64(req,root);pxa_write_u16(req+8,1);req[10]='x';
+        const uint16_t ops[]={PXA_FS_MKDIR_AT,PXA_FS_MKDIR_AT,PXA_FS_REMOVE_AT,
+            PXA_FS_RENAME_AT,PXA_FS_CHECK_COPY_AT,PXA_FS_RENAME_AT};
+        const pxa_status_t expected[]={PXA_STATUS_UNSUPPORTED,PXA_STATUS_DENIED,PXA_STATUS_DENIED,
+            PXA_STATUS_DENIED,PXA_STATUS_DENIED,PXA_STATUS_INVALID_ARGUMENT};
+        roots.mutate_at=roots_unexpected_mutation;
+        for (unsigned i=0;i<sizeof(ops)/sizeof(ops[0]);i++) {
+            roots.struct_size=i?sizeof(roots):offsetof(pxa_fs_roots_backend_t,mutate_at);
+            if (i==3) {
+                pxa_write_u64(req+8,root);pxa_write_u16(req+16,1);pxa_write_u16(req+18,1);
+                req[20]='x';req[21]='y';
+            }
+            if (i==5) req[21]='/';
+            pxa_writer_init(&writer,command,sizeof(command));
+            assert(!pxa_writer_message(&writer,5,ops[i],500+i,req,i>=3?22:11));
+            dispatch_control_completion(test.runtime,c,command,writer.size,event_bytes,sizeof(event_bytes),&event);
+            assert(event.payload.size==4 && (int32_t)pxa_read_u32(event.payload.data)==expected[i]);
+        }
+    }
     pxa_write_u32(p+8,PXA_FS_OPEN_STAGED);pxa_write_u16(p+12,1);p[14]='x';
     pxa_writer_init(&writer,command,sizeof(command));
     assert(!pxa_writer_message(&writer,5,PXA_FS_OPEN_AT,155,p,15));

@@ -343,12 +343,12 @@ static pxa_status_t grant_location(pxa_scoped_fs_t *fs,
     const pxa_scoped_fs_mount_t **mount) {
     pxa_status_t s;
     if (!g->active || !g->revision || !path_valid(g->relative_path) ||
-        !g->rights || (g->rights & ~15u)) return PXA_STATUS_DENIED;
+        !g->rights || (g->rights & ~31u)) return PXA_STATUS_DENIED;
     s=pxa_volume_find(fs->config.volumes,&g->volume_id,info);
     if (s!=PXA_STATUS_OK) return s==PXA_STATUS_BUSY ? PXA_STATUS_UNAVAILABLE : s;
     s=ready(fs,info->mount_epoch,info);
     if (s!=PXA_STATUS_OK) return s;
-    if ((g->rights&(PXA_FS_RIGHT_WRITE|PXA_FS_RIGHT_CREATE)) && !(info->capabilities&PXA_VOLUME_WRITE)) return PXA_STATUS_DENIED;
+    if ((g->rights&(PXA_FS_RIGHT_WRITE|PXA_FS_RIGHT_CREATE|PXA_FS_RIGHT_REMOVE)) && !(info->capabilities&PXA_VOLUME_WRITE)) return PXA_STATUS_DENIED;
     *mount=mount_for(fs,info->mount_epoch);
     return *mount ? PXA_STATUS_OK : PXA_STATUS_UNAVAILABLE;
 }
@@ -642,6 +642,124 @@ static pxa_status_t stat_at(void *context,void *directory,pxa_bytes_t path,
     if (s==PXA_STATUS_OK) close_entry(context,resource,info->kind);
     return s;
 }
+/* Resolve a leaf under a live directory grant. Never move an ancestor of a
+ * protected location or a nested mount through a less restricted grant. */
+typedef struct {
+    char relative[PXA_SCOPED_FS_PATH_BYTES];
+#ifdef ESP_PLATFORM
+    char native[2*PXA_SCOPED_FS_PATH_BYTES+2];
+#endif
+    const char *name;
+} mutation_path_t;
+
+static pxa_status_t mutation_path(pxa_scoped_fs_t *fs,scoped_entry_t *e,pxa_bytes_t leaf,
+    uint32_t rights,mutation_path_t *out,int exists) {
+    pxa_status_t status=check_entry(fs,e);
+    if (status) return status;
+    if (e->kind!=PXA_FS_KIND_DIRECTORY || !e->directory ||
+        !pxa_fs_scoped_path_is_valid(leaf) || memchr(leaf.data,'/',leaf.size))
+        return PXA_STATUS_INVALID_ARGUMENT;
+    if (e->grant_index==UINT16_MAX || (fs->config.grants[e->grant_index].rights&rights)!=rights)
+        return PXA_STATUS_DENIED;
+    pxa_volume_info_t volume;
+    status=ready(fs,e->epoch,&volume);
+    if (status) return status;
+    if ((rights&PXA_FS_RIGHT_WRITE) && !(volume.capabilities&PXA_VOLUME_WRITE))
+        return PXA_STATUS_DENIED;
+    const pxa_scoped_fs_mount_t *m=mount_for(fs,e->epoch);
+    if (!m) return PXA_STATUS_UNAVAILABLE;
+    int n=snprintf(out->relative,sizeof(out->relative),"%s%s%.*s",e->relative,
+        *e->relative?"/":"",(int)leaf.size,(const char *)leaf.data);
+    if (n<0 || (size_t)n>=sizeof(out->relative)) return PXA_STATUS_LIMIT_EXCEEDED;
+    out->name=out->relative+n-leaf.size;
+    if (!location_allowed(fs,m,out->relative)) return PXA_STATUS_DENIED;
+    for (uint16_t i=0;i<fs->config.protected_path_count;i++)
+        if (path_prefix(out->relative,fs->config.protected_paths[i])) return PXA_STATUS_DENIED;
+    size_t root=strlen(m->host_path);
+    for (uint16_t i=0;i<fs->config.mount_count;i++) {
+        const pxa_scoped_fs_mount_t *other=&fs->config.mounts[i];
+        if (other->mount_epoch && other->mount_epoch!=e->epoch &&
+            path_prefix(m->host_path,other->host_path) && other->host_path[root]=='/' &&
+            path_prefix(out->relative,other->host_path+root+1)) return PXA_STATUS_DENIED;
+    }
+    if (m->native_fat) {
+        if (exists && strchr(out->relative,'~')) {
+            status=literal_fat_path(fs,m,out->relative);
+            if (status) return status;
+        }
+        for (size_t i=0;i<leaf.size;i++)
+            if (leaf.data[i]<32 || strchr("\"*?<>|",leaf.data[i])) return PXA_STATUS_INVALID_ARGUMENT;
+    }
+#ifdef ESP_PLATFORM
+    if (!m->native_fat) return PXA_STATUS_UNSUPPORTED;
+    n=snprintf(out->native,sizeof(out->native),"%s/%s",m->host_path,out->relative);
+    if (n<0 || (size_t)n>=sizeof(out->native)) return PXA_STATUS_LIMIT_EXCEEDED;
+#endif
+    return PXA_STATUS_OK;
+}
+static pxa_status_t perform_mutation(pxa_scoped_fs_t *fs,uint16_t op,scoped_entry_t *src,
+    pxa_bytes_t leaf,scoped_entry_t *dst,pxa_bytes_t target,mutation_path_t *a) {
+    const uint32_t create=PXA_FS_RIGHT_WRITE|PXA_FS_RIGHT_CREATE;
+    uint32_t rights=op==PXA_FS_CHECK_COPY_AT?PXA_FS_RIGHT_READ:
+        op==PXA_FS_MKDIR_AT?create:PXA_FS_RIGHT_WRITE|PXA_FS_RIGHT_REMOVE;
+    pxa_status_t status=mutation_path(fs,src,leaf,rights,a,op!=PXA_FS_MKDIR_AT);
+    if (status) return status;
+    struct stat st;
+#ifdef ESP_PLATFORM
+    if (op==PXA_FS_MKDIR_AT) return mkdir(a->native,0700)?os_error():PXA_STATUS_OK;
+    if (stat(a->native,&st)) return os_error();
+    if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return PXA_STATUS_DENIED;
+    if (op==PXA_FS_REMOVE_AT)
+        return (S_ISDIR(st.st_mode)?rmdir(a->native):unlink(a->native))?os_error():PXA_STATUS_OK;
+#else
+    int fd=dirfd(src->directory);
+    if (op==PXA_FS_MKDIR_AT) return mkdirat(fd,a->name,0700)?os_error():PXA_STATUS_OK;
+    if (fstatat(fd,a->name,&st,AT_SYMLINK_NOFOLLOW)) return os_error();
+    if (!S_ISDIR(st.st_mode) && (!S_ISREG(st.st_mode) || st.st_nlink!=1)) return PXA_STATUS_DENIED;
+    if (op==PXA_FS_REMOVE_AT)
+        return unlinkat(fd,a->name,S_ISDIR(st.st_mode)?AT_REMOVEDIR:0)?os_error():PXA_STATUS_OK;
+#endif
+    mutation_path_t *b=a+1;
+    status=mutation_path(fs,dst,target,create,b,0);
+    if (status) return status;
+    if (src->epoch==dst->epoch && S_ISDIR(st.st_mode) && path_prefix(a->relative,b->relative))
+        return PXA_STATUS_INVALID_ARGUMENT;
+#ifdef ESP_PLATFORM
+    if (!stat(b->native,&st)) return PXA_STATUS_BUSY;
+#else
+    int dest=dirfd(dst->directory);
+    if (!fstatat(dest,b->name,&st,AT_SYMLINK_NOFOLLOW)) return PXA_STATUS_BUSY;
+#endif
+    if (errno!=ENOENT) return os_error();
+    if (op==PXA_FS_CHECK_COPY_AT) return PXA_STATUS_OK;
+    if (src->epoch!=dst->epoch) return PXA_STATUS_UNSUPPORTED;
+#if defined(ESP_PLATFORM)
+#ifdef CONFIG_FATFS_VFS_RENAME_REPLACES_DESTINATION
+    return PXA_STATUS_UNSUPPORTED;
+#else
+    if (rename(a->native,b->native)) return os_error();
+#endif
+#elif defined(_WIN32)
+    if (pxa_win_rename_noreplace(fd,a->name,dest,b->name)) return os_error();
+#elif defined(__linux__)
+    if (syscall(SYS_renameat2,fd,a->name,dest,b->name,1u)) return os_error();
+#elif defined(__APPLE__)
+    if (renameatx_np(fd,a->name,dest,b->name,RENAME_EXCL)) return os_error();
+#else
+    return PXA_STATUS_UNSUPPORTED;
+#endif
+    return PXA_STATUS_OK;
+}
+static pxa_status_t mutate_at(void *context,uint16_t op,void *src,pxa_bytes_t leaf,
+                              void *dst,pxa_bytes_t target) {
+    if (op<PXA_FS_MKDIR_AT || op>PXA_FS_CHECK_COPY_AT) return PXA_STATUS_INVALID_ARGUMENT;
+    mutation_path_t *paths=malloc(sizeof(*paths)*(op>=PXA_FS_RENAME_AT?2:1));
+    if (!paths) return PXA_STATUS_RESOURCE_LIMIT;
+    pxa_status_t status=perform_mutation(context,op,src,leaf,dst,target,paths);
+    free(paths);
+    return status;
+}
+
 static pxa_status_t query_root(void *context,void *directory,pxa_fs_root_info_t *out) {
     pxa_scoped_fs_t *fs=context; scoped_entry_t *e=directory;
     const pxa_scoped_fs_grant_t *g; pxa_volume_info_t v;
@@ -657,6 +775,7 @@ static pxa_status_t query_root(void *context,void *directory,pxa_fs_root_info_t 
     out->max_segment_bytes=PXA_SCOPED_FS_PATH_BYTES-1;
     out->capabilities=PXA_FS_FILE_FEATURE_READ_AT;
 #if defined(__linux__) || defined(_WIN32) || defined(__APPLE__) || (defined(ESP_PLATFORM) && !defined(CONFIG_FATFS_VFS_RENAME_REPLACES_DESTINATION))
+    if ((out->rights&31u)==31u) out->capabilities |= PXA_FS_ROOT_CAP_MUTATE;
     if (out->rights & PXA_FS_RIGHT_WRITE) out->capabilities |= PXA_FS_ROOT_CAP_STAGED_REPLACE;
     const uint32_t create_rights = PXA_FS_RIGHT_WRITE | PXA_FS_RIGHT_CREATE;
     if ((out->rights & create_rights) == create_rights) out->capabilities |= PXA_FS_ROOT_CAP_STAGED_CREATE;
@@ -785,6 +904,8 @@ GUARDED_OPERATION(open_at,(void *context,void *directory,pxa_bytes_t path,
     (context,directory,path,flags,resource,info,features))
 GUARDED_OPERATION(stat_at,(void *context,void *directory,pxa_bytes_t path,
     pxa_fs_entry_t *info),(context,directory,path,info))
+GUARDED_OPERATION(mutate_at,(void *context,uint16_t op,void *src,pxa_bytes_t leaf,
+    void *dst,pxa_bytes_t target),(context,op,src,leaf,dst,target))
 GUARDED_OPERATION(query_root,(void *context,void *directory,pxa_fs_root_info_t *info),
     (context,directory,info))
 GUARDED_OPERATION(read_file,(void *context,void *resource,uint8_t *output,
@@ -848,7 +969,7 @@ pxa_status_t pxa_scoped_fs_init(void *workspace,size_t bytes,
     b->files.write=guarded_write_file; b->publish=guarded_publish;
     b->files.read_directory=guarded_read_directory; b->files.close=guarded_close_entry;
     b->open_root=guarded_open_root; b->open_at=guarded_open_at;
-    b->stat_at=guarded_stat_at; b->query_root=guarded_query_root;
+    b->mutate_at=guarded_mutate_at; b->stat_at=guarded_stat_at; b->query_root=guarded_query_root;
     b->read_at=guarded_read_at_file;
     *out=fs; return PXA_STATUS_OK;
 }

@@ -86,19 +86,26 @@ recipe_output="$("${PYTHON:-python3}" - "$pxa_system_dir/config/aot-targets.json
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).parents[1] / 'tools'))
-from pxa_tools.project import aot_flags
+from pxa_tools.project import aot_flags, esp32s31_compiler
 entry = json.load(open(sys.argv[1])).get(sys.argv[2])
 if entry is None or not entry['cpu']:
     raise SystemExit('Unsupported AOT target: ' + sys.argv[2])
 print(entry['cpu'])
 print(entry['target'])
+if sys.argv[2] == 'esp32s31':
+    print(esp32s31_compiler(Path(sys.argv[1]).parents[1]))
 print('\n'.join(aot_flags(json.load(open(sys.argv[3])), sys.argv[2])))
 PYRECIPE
 )"
 mapfile -t recipe_lines <<< "$recipe_output"
 aot_target="${recipe_lines[0]}"
 manifest_target="${recipe_lines[1]}"
-wamrc_extra_args=("${recipe_lines[@]:2}")
+if [[ "$package_target" == esp32s31 ]]; then
+  wamrc_bin="${recipe_lines[2]}"
+  wamrc_extra_args=("${recipe_lines[@]:3}")
+else
+  wamrc_extra_args=("${recipe_lines[@]:2}")
+fi
 
 
 if [[ ! -f "$app_dir/package.json" ]]; then
@@ -435,7 +442,7 @@ else
       object_path="$object_dir/$source_index.o"
       component_objects+=("$object_path")
       compile_log="$object_dir/$source_index.log"
-      "$clang_bin" --target=wasm32-unknown-unknown -O3 -fno-builtin -nostdlib \
+      "$clang_bin" --target=wasm32-unknown-unknown -O3 -ffreestanding -fno-builtin -nostdlib \
         -I"$pxa_system_dir/sdk/guest-c/include" \
         -I"${PXA_APP_COMMON_DIR:-$app_source_root/common}" \
         "${generated_include_args[@]}" \

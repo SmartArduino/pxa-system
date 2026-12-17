@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tarfile
 
-from compact import compact_python, compact_toolchain, strip_compiler
+from compact import compact_python, compact_toolchain, strip_compiler, wasi_sdk_version
 
 def run(*args):
     return subprocess.check_output([str(a) for a in args], text=True).strip()
@@ -129,6 +129,7 @@ def main():
     parser.add_argument('--workspace', type=Path, required=True)
     parser.add_argument('--simulator', type=Path, required=True)
     parser.add_argument('--wamrc', type=Path, required=True)
+    parser.add_argument('--wamrc-esp32s31', type=Path, required=True)
     parser.add_argument('--wasi', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--signing-key', type=Path, required=True)
@@ -152,6 +153,14 @@ def main():
                 ('sdk', 'devtools', 'runtime', 'toolchain', 'simulator'))]
     if any(path.exists() for path in assets):
         raise RuntimeError('Release assets already exist; choose an empty output directory')
+    wasi_version = wasi_sdk_version(args.wasi)
+    pins = json.loads((source / 'config/wamr.json').read_text())
+    if run(args.wamrc_esp32s31, '--llvm-version') != 'LLVM ' + pins['llvm_esp32s31']['version']:
+        raise RuntimeError('Wrong LLVM version for ESP32-S31')
+    if run(args.wamrc_esp32s31, '--pxa-llvm-revision') != pins['llvm_esp32s31']['commit']:
+        raise RuntimeError('Wrong LLVM revision for ESP32-S31')
+    if run(args.wamrc_esp32s31, '--pxa-sched-model') != pins['llvm_esp32s31']['schedule_cpu']:
+        raise RuntimeError('Missing LLVM scheduling model for ESP32-S31')
     root.mkdir()
     ignore = shutil.ignore_patterns('__pycache__', '*.pyc', '.git', '.pxa', 'dist', 'build',
                                     '.venv', '.env', '.pytest_cache', '.ruff_cache')
@@ -172,9 +181,11 @@ def main():
     copy(source / 'bin/pxa', root / 'bin/pxa')
     copy(source / 'bin/pxadb', root / 'bin/pxadb')
     copy(args.wamrc, root / 'bin/wamrc')
+    copy(args.wamrc_esp32s31, root / 'bin/wamrc-esp32s31')
     copy(args.wasi, root / 'toolchains/wasi-sdk', ignore=ignore)
     compact = {'toolchain': compact_toolchain(root / 'toolchains/wasi-sdk', profile=args.toolchain_profile),
-               'wamrc': strip_compiler(root / 'bin/wamrc')}
+               'wamrc': strip_compiler(root / 'bin/wamrc'),
+               'wamrc-esp32s31': strip_compiler(root / 'bin/wamrc-esp32s31')}
     for name in ('pxsys_desktop_simulator', 'pxsys_product_simulator', 'pxsys_package_installer'):
         copy(args.simulator / name, root / 'simulator/bin' / name)
     copy(args.workspace / 'simulator/profiles', root / 'share/pxa/profiles', ignore=ignore)
@@ -207,7 +218,11 @@ def main():
     copy(args.workspace / 'factory/base/system/fonts/OFL-Latin.txt', licenses / 'font-OFL-Latin.txt')
     copy(args.workspace / 'factory/base/system/fonts/NOTICE', licenses / 'font-NOTICE.txt')
     copy(source / 'wamr/LICENSE', licenses / 'WAMR.txt')
-    copy(Path('/build/cache/llvm-344b928e67bfc1d07cb150609c55548e86a9bf19/llvm/LICENSE.TXT'), licenses / 'LLVM.txt')
+    cache = Path('/build/cache')
+    copy(cache / ('llvm-' + pins['llvm']['commit']) / 'llvm/LICENSE.TXT', licenses / 'LLVM.txt')
+    s31 = cache / ('llvm-s31-' + pins['llvm_esp32s31']['commit'])
+    for name in ('llvm', 'libc'):
+        copy(s31 / name / 'LICENSE.TXT', licenses / ('ESP32-S31-' + name + '.txt'))
     copy(args.workspace / 'firmware/managed_components/lvgl__lvgl/LICENCE.txt', licenses / 'LVGL.txt')
     (root / 'build-environment-packages.txt').write_text(run('dpkg-query', '-W', '-f=${Package}\t${Version}\n') + '\n')
     (root / 'README.md').write_text(f'''# PXA DevKit {version}
@@ -228,7 +243,7 @@ All required notices are retained. Full upstream tools are an optional release b
     groups = {'sdk': ['VERSION', 'LICENSE', 'sdk', 'config', 'spec', 'docs', 'extensions'],
               'devtools': ['bin/pxa', 'bin/pxadb', 'tools', 'ai', 'README.md'],
               'runtime': ['runtime', 'build-environment-packages.txt', 'licenses'],
-              'toolchain': ['bin/wamrc', 'toolchains'],
+              'toolchain': ['bin/wamrc', 'bin/wamrc-esp32s31', 'toolchains'],
               'simulator': ['simulator', 'share']}
     components = []
     for name, paths in groups.items():
@@ -246,7 +261,7 @@ All required notices are retained. Full upstream tools are an optional release b
                 'minimum_glibc': '2.39', 'sdk': sdk_identity(root), 'components': components,
                 'devkit': {'file': aggregate.name, 'size': aggregate.stat().st_size, 'sha256': sha(aggregate)},
                 'toolchain': json.loads((source / 'config/wamr.json').read_text()),
-                'wasi_sdk_version': (args.wasi / 'VERSION').read_text().strip()}
+                'wasi_sdk_version': wasi_version}
     path = output / 'distribution.json'
     path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
     run('openssl', 'dgst', '-sha256', '-sign', args.signing_key, '-out', str(path) + '.sig', path)
