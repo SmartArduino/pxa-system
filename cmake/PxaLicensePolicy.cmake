@@ -12,12 +12,17 @@ endfunction()
 function(pxa_add_system_license_gate target sdk_root)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(gate "${sdk_root}/tools/licensing/check_system_licenses.py")
+    set(source_root_option --source-root)
+    if(DEFINED PXA_HOST_SDK_ROOT)
+        # The verified offline SDK contains only exported sources, without an index.
+        set(source_root_option --archive-source-root)
+    endif()
     add_custom_target(${target}
         COMMAND "${Python3_EXECUTABLE}" "${gate}"
-            --source-root "${sdk_root}/libpxa"
-            --source-root "${sdk_root}/system"
-            --source-root "${sdk_root}/ui"
-            --source-root "${sdk_root}/platforms"
+            ${source_root_option} "${sdk_root}/libpxa"
+            ${source_root_option} "${sdk_root}/system"
+            ${source_root_option} "${sdk_root}/ui"
+            ${source_root_option} "${sdk_root}/platforms"
         COMMENT "Checking system source license policy"
         VERBATIM)
 endfunction()

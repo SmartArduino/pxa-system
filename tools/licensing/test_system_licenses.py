@@ -1,5 +1,8 @@
 import importlib.util
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 spec=importlib.util.spec_from_file_location('gate',Path(__file__).with_name('check_system_licenses.py'))
@@ -54,4 +57,51 @@ class PolicyTest(unittest.TestCase):
             self.assertIsNotNone(gate.inspect(path,review,[root]))
         self.assertFalse(gate.allowed_expression('GPL-2.0-or-later WITH LicenseRef-GCC-Header-Exception',True))
         self.assertTrue(gate.allowed_expression('curl AND ISC AND BSD-3-Clause'))
+
+    def scan_archive(self, root):
+        return subprocess.run(
+            [sys.executable, gate.__file__, '--archive-source-root', str(root)],
+            env={**os.environ, 'PATH': ''}, text=True, capture_output=True,
+        )
+
+    def test_archive_scans_nested_sources_without_git(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            nested = root / 'nested sources'
+            nested.mkdir()
+            source = nested / 'source.H'
+            source.write_text('/* SPDX-License-Identifier: MIT */\n')
+            (root / 'README.txt').write_text('SPDX-License-Identifier: GPL-3.0-only\n')
+            result = self.scan_archive(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('1 files, 0 violations', result.stdout)
+
+            source.write_text('/* SPDX-License-Identifier: GPL-3.0-only */\n')
+            result = self.scan_archive(root)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('1 files, 1 violations', result.stdout)
+            self.assertIn('source.H: prohibited', result.stdout)
+
+    def test_archive_rejects_symbolic_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            root = scratch / 'archive'
+            root.mkdir()
+            external = scratch / 'external'
+            external.mkdir()
+            source = external / 'forbidden.h'
+            source.write_text('/* SPDX-License-Identifier: GPL-3.0-only */\n')
+            for target, name in [(source, 'file.h'), (external, 'subdir')]:
+                link = root / name
+                try:
+                    link.symlink_to(target, target_is_directory=target.is_dir())
+                except (NotImplementedError, OSError) as error:
+                    self.skipTest(f'Symbolic links unavailable: {error}')
+                result = self.scan_archive(root)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Symbolic link in archive source tree', result.stderr)
+                self.assertEqual(result.stdout, '')
+                link.unlink()
+
+
 if __name__=='__main__':unittest.main()

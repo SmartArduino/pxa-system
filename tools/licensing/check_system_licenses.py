@@ -7,8 +7,10 @@ must also be reviewed when adding/updating a dependency.
 """
 from __future__ import annotations
 import argparse
+from collections.abc import Iterator
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -25,6 +27,7 @@ COPYLEFT = re.compile(r'\b(?:[AL]?GPL|MPL|EPL|CDDL|EUPL|OSL|SSPL)(?:[- /\d]|\b)|
     r'GNU\s+(?:(?:Affero|Lesser|Library)\s+)?General\s+Public\s+License|'
     r'Mozilla\s+Public\s+License',re.I)
 SPDX = re.compile(r'SPDX-License-Identifier:\s*([^\r\n]+)')
+SOURCE_SUFFIXES = frozenset({'.c', '.cc', '.cpp', '.h', '.hpp', '.s'})
 
 
 def allowed_expression(expression: str, runtime: bool = False) -> bool:
@@ -88,10 +91,31 @@ def inspect(path: Path, reviewed: dict, toolchain_roots: list[Path]) -> str | No
     return None
 
 
+def archive_sources(root: Path) -> Iterator[Path]:
+    """Enumerate source files in an exported tree without consulting Git."""
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f'Archive source root must be a directory: {root}')
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if entry.is_symlink():
+                    raise ValueError(f'Symbolic link in archive source tree: {path}')
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                elif path.suffix.lower() in SOURCE_SUFFIXES:
+                    if not entry.is_file(follow_symlinks=False):
+                        raise ValueError(f'Archive source must be a regular file: {path}')
+                    yield path
+
+
 def main() -> int:
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compile-commands',type=Path)
     parser.add_argument('--source-root',type=Path,action='append',default=[])
+    parser.add_argument('--archive-source-root',type=Path,action='append',default=[],
+                        help='Inspect exported source trees without Git metadata')
     parser.add_argument('--dependencies',type=Path,help='ninja -t deps text, including compiled headers')
     parser.add_argument('--ninja-dependencies',action='store_true',help='Inspect active Ninja header dependencies directly')
     parser.add_argument('--toolchain-root',type=Path,action='append',default=[])
@@ -107,7 +131,12 @@ def main() -> int:
     for root in args.source_root:
         for name in subprocess.check_output(['git','-C',str(root),'ls-files','--cached','--others','--exclude-standard'],text=True).splitlines():
             path=root/name
-            if path.suffix.lower() in ('.c','.cc','.cpp','.h','.hpp','.s') and path.exists():files.add(path.resolve())
+            if path.suffix.lower() in SOURCE_SUFFIXES and path.exists():files.add(path.resolve())
+    try:
+        for root in args.archive_source_root:
+            files.update(archive_sources(root))
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     dependency_text=args.dependencies.read_text() if args.dependencies else ''
     if args.ninja_dependencies:
         if not args.compile_commands:parser.error('--ninja-dependencies requires --compile-commands')
