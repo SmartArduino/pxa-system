@@ -5,10 +5,8 @@ if(NOT TARGET pxsys::reference_layout)
     add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/.." pxa_reference_layout)
 endif()
 
-add_library(pxa_system_reference_lvgl
-    src/reference_lvgl.c
-    src/reference_ime.c
-    src/reference_lock_digits_72.c)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/PxaSystemSources.cmake")
+add_library(pxa_system_reference_lvgl ${PXSYS_REFERENCE_LVGL_UI_SOURCES})
 add_library(pxsys::reference_lvgl ALIAS pxa_system_reference_lvgl)
 set_target_properties(pxa_system_reference_lvgl PROPERTIES EXPORT_NAME reference_lvgl)
 target_compile_features(pxa_system_reference_lvgl PUBLIC c_std_99)
@@ -18,17 +16,15 @@ target_link_libraries(pxa_system_reference_lvgl PUBLIC
     pxsys::standard pxsys::reference_layout lvgl)
 # The keyboard UI has no runtime dependency. Reuse the adapter when libpxa is
 # present; a native-only system compiles the same two UI sources directly.
-get_filename_component(_ime_core_root "${CMAKE_CURRENT_LIST_DIR}/../../../libpxa" ABSOLUTE)
-set(_reference_private_includes "${_ime_core_root}/include" "${_ime_core_root}/adapters/include")
+set(_ime_core_root "${PXSYS_ROOT}/libpxa")
+set(_reference_private_includes ${PXSYS_REFERENCE_LVGL_PRIVATE_INCLUDE_DIRS})
 target_include_directories(pxa_system_reference_lvgl PRIVATE ${_reference_private_includes})
 if(TARGET pxa::adapters_lvgl)
     target_link_libraries(pxa_system_reference_lvgl PRIVATE pxa::adapters_lvgl)
 else()
     include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/PxaBuiltinIme.cmake")
     pxa_configure_builtin_ime(pxa_system_reference_lvgl)
-    target_sources(pxa_system_reference_lvgl PRIVATE
-        "${_ime_core_root}/adapters/lvgl/pxa_lvgl_ime.c"
-        "${_ime_core_root}/adapters/lvgl/pxa_lvgl_ime_builtin.c")
+    target_sources(pxa_system_reference_lvgl PRIVATE ${PXSYS_REFERENCE_LVGL_IME_ADAPTER_SOURCES})
 endif()
 if(PXSYS_BUILD_TESTS OR BUILD_TESTING)
     add_executable(pxsys_reference_ime_test ../tests/reference_ime_test.c)

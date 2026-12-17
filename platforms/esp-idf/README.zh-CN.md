@@ -2,9 +2,19 @@
 
 [English](README.md)
 
-仓库根目录是后端无关的 ESP component 入口。需要额外 ESP 依赖的可选适配位于
-`platforms/esp-idf/components/`，产品通过 `EXTRA_COMPONENT_DIRS` 显式选择。
-启用 PXA 执行时将 `wamr/` 作为 component 加入，其 component 名为 `wamr`。
+在 `EXTRA_COMPONENT_DIRS` 中加入仓库根目录，可以使用后端无关的 ESP-IDF
+聚合组件。该组件包含 libpxa、系统核心、两种运行时、标准系统、参考布局和无界面渲染器。
+
+自行组合系统的产品可在 `EXTRA_COMPONENT_DIRS` 中加入
+`platforms/esp-idf/components/` 下所需的组件目录。目录名即组件名。
+`pxa_system_pxa` 依赖产品提供的 `pxa` 组件，由该组件构建 libpxa 并接入所需的
+ESP 适配。同一个构建选择一种接入方式。
+
+Host 与参考桌面共用 `pxa_lvgl_ime`。内置词典由该组件的 Kconfig 控制，已有 LVGL 界面无需链接桌面。
+
+`pxa_system_reference_ui` 组件直接提供 Kconfig 菜单。需要启用参考 UI 的蓝牙功能时，
+在载入该组件的注册脚本前将 ESP-IDF 构建属性 `PXA_BLUETOOTH_PROVIDER`
+设置为 `ON`，缺省为 `OFF`。
 
 板级服务、package 存储、产品 UI 与授权策略留在产品组件中。产品通过正常
 provider/role 注册替换参考实现，不覆盖弱符号，也不让核心依赖 `app_pages`。

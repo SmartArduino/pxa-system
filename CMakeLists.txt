@@ -1,29 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 
-include("${CMAKE_CURRENT_LIST_DIR}/cmake/PxaSystemSources.cmake")
-option(PXA_ENABLE_PERMISSIONS "Build permission policy, persistence and prompts" ON)
-
 if(COMMAND idf_component_register)
-    include("${PXSYS_ROOT}/libpxa/cmake/pxaSources.cmake")
-    pxa_collect_sources(PXSYS_LIBPXA_SOURCES "${PXSYS_ROOT}/libpxa")
-    idf_component_register(
-        SRCS
-            ${PXSYS_LIBPXA_SOURCES}
-            ${PXSYS_CORE_SOURCES}
-            ${PXSYS_NATIVE_SOURCES}
-            ${PXSYS_PXA_RUNTIME_SOURCES}
-            ${PXSYS_STANDARD_SOURCES}
-            ${PXSYS_REFERENCE_LAYOUT_SOURCES}
-            ${PXSYS_HEADLESS_RENDERER_SOURCES}
-        INCLUDE_DIRS
-            ${PXSYS_PUBLIC_INCLUDE_DIRS}
-            "${PXSYS_ROOT}/libpxa/include"
-        PRIV_INCLUDE_DIRS "${PXSYS_ROOT}/libpxa/src")
-    target_compile_features(${COMPONENT_LIB} PUBLIC c_std_99)
-    target_compile_definitions(${COMPONENT_LIB} PUBLIC
-        PXA_ENABLE_PERMISSIONS=$<BOOL:${PXA_ENABLE_PERMISSIONS}>)
+    include("${CMAKE_CURRENT_LIST_DIR}/platforms/esp-idf/PxaSystemAggregate.cmake")
     return()
 endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/PxaSystemSources.cmake")
+option(PXA_ENABLE_PERMISSIONS "Build permission policy, persistence and prompts" ON)
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/PxaVersion.cmake")
 project(pxa_system VERSION ${PXA_RELEASE_NUMERIC} LANGUAGES C)
@@ -92,6 +75,10 @@ if(PXSYS_BUILD_TESTS)
     add_test(NAME pxsys_wamr_source_pin_test
         COMMAND ${Python3_EXECUTABLE}
                 "${PXSYS_ROOT}/tools/wamr/test_source_pin.py")
+    add_test(NAME pxsys_esp_idf_component_registration_test
+        COMMAND ${CMAKE_COMMAND}
+                "-DTEST_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/idf-component-registration"
+                -P "${PXSYS_ROOT}/platforms/esp-idf/tests/test_component_registration.cmake")
 endif()
 
 if(PXSYS_BUILD_LIBPXA)

@@ -2,13 +2,10 @@ if(NOT COMMAND idf_component_register)
     cmake_minimum_required(VERSION 3.16)
 endif()
 
-include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/PxaSystemSources.cmake")
-
 if(COMMAND idf_component_register)
-    idf_component_register(
-        SRCS ${PXSYS_CORE_SOURCES}
-        INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include")
+    include("${CMAKE_CURRENT_LIST_DIR}/../../platforms/esp-idf/components/pxa_system_core/CMakeLists.txt")
 else()
+    include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/PxaSystemSources.cmake")
     if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/PxaVersion.cmake")
         project(pxa_system_core VERSION ${PXA_RELEASE_NUMERIC} LANGUAGES C)

@@ -2,11 +2,22 @@
 
 [简体中文](README.zh-CN.md)
 
-The repository root is the backend-neutral ESP component. Optional adapters
-that require extra ESP components live below `components/` so a product opts
-into those dependencies explicitly through `EXTRA_COMPONENT_DIRS`. Add the
-bundled `../../wamr` directory as an ESP-IDF component when enabling PXA
-execution; its component name is `wamr`.
+For a backend-neutral aggregate ESP-IDF component, add the repository root to
+`EXTRA_COMPONENT_DIRS`. It includes libpxa, core, both runtimes, the standard
+system, the reference layout and the headless renderer.
+
+For a product that composes the system, add the desired directories under
+`platforms/esp-idf/components/` to `EXTRA_COMPONENT_DIRS`. Each directory
+uses the product-facing component name. The `pxa_system_pxa` component
+requires the product's `pxa` component, which builds libpxa and can supply the
+ESP-specific adapters. Select either integration in a given build.
+
+The Host and reference UI share `pxa_lvgl_ime`. Its Kconfig controls the built-in dictionaries independently of the desktop.
+
+The `pxa_system_reference_ui` component supplies its Kconfig menu directly.
+To enable its Bluetooth UI, set the ESP-IDF build property
+`PXA_BLUETOOTH_PROVIDER` to `ON` before including that component's
+registration. It defaults to `OFF`.
 
 Board services, package storage and a concrete system UI should be separate
 product components. WAMR configuration and ESP32-S3 compatibility fixes belong

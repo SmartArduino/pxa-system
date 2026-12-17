@@ -1,8 +1,5 @@
 include_guard(GLOBAL)
 
-get_filename_component(PXSYS_WAMR_METADATA_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
-set(PXSYS_WAMR_METADATA "${PXSYS_WAMR_METADATA_ROOT}/config/wamr.json")
-
 function(pxsys_find_python output_variable)
     if(DEFINED PYTHON AND EXISTS "${PYTHON}")
         set(${output_variable} "${PYTHON}" PARENT_SCOPE)
@@ -13,6 +10,10 @@ function(pxsys_find_python output_variable)
 endfunction()
 
 function(pxsys_read_wamr_metadata output_variable key)
+    # A caller may import WAMR inside a function. The global include guard
+    # survives that scope, its directory variables do not.
+    get_filename_component(PXSYS_WAMR_METADATA_ROOT "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+    set(PXSYS_WAMR_METADATA "${PXSYS_WAMR_METADATA_ROOT}/config/wamr.json")
     pxsys_find_python(pxsys_python)
     execute_process(
         COMMAND "${pxsys_python}"

@@ -45,15 +45,22 @@ set(PXSYS_HEADLESS_RENDERER_SOURCES
 set(PXSYS_LVGL_RENDERER_SOURCES
     "${PXSYS_ROOT}/ui/renderers/lvgl/src/lvgl_renderer.c")
 
+set(PXSYS_LVGL_PAGE_MANAGER_SOURCES
+    "${PXSYS_ROOT}/ui/backends/lvgl/page_manager/src/page_manager.c")
+
 set(PXSYS_REFERENCE_LAYOUT_SOURCES
     "${PXSYS_ROOT}/ui/reference/src/reference_layout.c")
 
-set(PXSYS_REFERENCE_LVGL_SOURCES
+set(PXSYS_REFERENCE_LVGL_UI_SOURCES
     "${PXSYS_ROOT}/ui/reference/lvgl/src/reference_lvgl.c"
     "${PXSYS_ROOT}/ui/reference/lvgl/src/reference_ime.c"
-    "${PXSYS_ROOT}/ui/reference/lvgl/src/reference_lock_digits_72.c"
+    "${PXSYS_ROOT}/ui/reference/lvgl/src/reference_lock_digits_72.c")
+set(PXSYS_REFERENCE_LVGL_IME_ADAPTER_SOURCES
     "${PXSYS_ROOT}/libpxa/adapters/lvgl/pxa_lvgl_ime.c"
     "${PXSYS_ROOT}/libpxa/adapters/lvgl/pxa_lvgl_ime_builtin.c")
+set(PXSYS_REFERENCE_LVGL_SOURCES
+    ${PXSYS_REFERENCE_LVGL_UI_SOURCES}
+    ${PXSYS_REFERENCE_LVGL_IME_ADAPTER_SOURCES})
 set(PXSYS_REFERENCE_LVGL_PRIVATE_INCLUDE_DIRS
     "${PXSYS_ROOT}/libpxa/include"
     "${PXSYS_ROOT}/libpxa/adapters/include")
