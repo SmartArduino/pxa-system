@@ -207,6 +207,8 @@ class WorkflowTests(unittest.TestCase):
         self.board_workspace()
         boards.initialize(self.ws, 'new-board', target='esp32s31')
         (self.ws / 'firmware/boards/new-board/driver.cc').write_text('new driver')
+        for series in ('6.2', '6.3'):
+            (self.ws / f'firmware/boards/new-board/idf-{series}.lock').write_text('resolved')
         self.assertTrue(scope.check(self.ws)['passed'])
         other = self.ws / 'firmware/boards/other'
         other.mkdir()

@@ -105,8 +105,7 @@ def begin(workspace, *, mode, project=None, board=None, sdk=None, adopt=False):
         from .boards import board_id
         board = board_id(board)
         allowed = [str(workspace / 'firmware/boards' / board),
-                   str(workspace / 'simulator/profiles' / (board + '.toml')),
-                   str(workspace / 'firmware' / ('dependencies.lock.' + board))]
+                   str(workspace / 'simulator/profiles' / (board + '.toml'))]
         for value in allowed:
             if Path(value).resolve() != Path(value):
                 raise ToolError('Board scope cannot use symlink destinations')

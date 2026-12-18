@@ -108,8 +108,8 @@ extern "C" const pxa_board_port_t* pxa_board_selected(void) {
         'partitions.csv': '# Define offsets and sizes after verifying actual flash capacity.\n',
         'AGENTS.md': f'''# {name} board port
 
-Edit this board directory, its simulator/profiles/{name}.toml and the generated
-firmware/dependencies.lock.{name} only. Do not edit PXA interfaces, SDK,
+Edit this board directory and simulator/profiles/{name}.toml only.
+Keep generated idf-<major.minor>.lock files in this board directory. Do not edit PXA interfaces, SDK,
 runtime, shared board components or another board.
 Use the existing API at {api.relative_to(root)} read-only.
 Read the installed pxa-board-port skill. Complete board-port.json from the
