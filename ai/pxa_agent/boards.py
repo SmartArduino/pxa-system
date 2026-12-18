@@ -135,16 +135,30 @@ def inspect(workspace, name):
         raise ToolError('Choose an existing board directory without symlinks')
     required = ('board.cmake', 'CMakeLists.txt', 'idf_component.yml', 'sdkconfig.defaults', 'partitions.csv')
     missing = [p for p in required if not (directory / p).is_file()]
+    selected = directory
+    board_config = directory / 'board.cmake'
+    if board_config.is_file():
+        component = re.search(
+            r'^\s*set\(\s*PXA_BOARD_COMPONENT\s+"?([a-z][a-z0-9-]{1,47})"?\s*\)',
+            board_config.read_text(), re.MULTILINE,
+        )
+        if component:
+            selected = directory.parent / component[1]
     gates = []
     has_selector = False
-    for path in (directory / 'src').rglob('*'):
-        if path.suffix not in ('.c', '.cc', '.cpp', '.cxx') or not path.is_file():
+    for board_dir in sorted({directory, selected}):
+        if board_dir.resolve() != board_dir:
             continue
-        source = path.read_text(errors='replace')
-        if 'PXA_BOARD_BRINGUP_REQUIRED' in source:
-            gates.append(str(path))
-        if re.search(r'\bpxa_board_selected\s*\(\s*(?:void)?\s*\)\s*\{', source):
-            has_selector = True
+        for path in (board_dir / 'src').rglob('*'):
+            if (path.suffix not in ('.c', '.cc', '.cpp', '.cxx') or
+                    path.is_symlink() or not path.is_file()):
+                continue
+            source = path.read_text(errors='replace')
+            if 'PXA_BOARD_BRINGUP_REQUIRED' in source:
+                gates.append(str(path))
+            if (board_dir == selected and
+                    re.search(r'\bpxa_board_selected\s*\(\s*(?:void)?\s*\)\s*\{', source)):
+                has_selector = True
     if not has_selector:
         missing.append('pxa_board_selected() implementation')
     spec = directory / 'board-port.json'

@@ -213,6 +213,18 @@ class WorkflowTests(unittest.TestCase):
         (other / 'driver.cc').write_text('different board')
         self.assertFalse(scope.check(self.ws)['passed'])
 
+    def test_board_profile_can_select_a_shared_board_port(self):
+        self.board_workspace()
+        shared = self.ws / 'firmware/boards/shared-board/src'
+        shared.mkdir(parents=True)
+        (shared / 'port.cc').write_text('const pxa_board_port_t* pxa_board_selected(void) { return &port; }')
+        folder = Path(boards.initialize(self.ws, 'test-profile', target='esp32p4')['directory'])
+        (folder / 'src/board.cc').write_text('void configure_peripherals(void) {}')
+        (folder / 'board.cmake').write_text('set(PXA_BOARD_COMPONENT "shared-board")\n')
+        status = boards.inspect(self.ws, 'test-profile')
+        self.assertNotIn('pxa_board_selected() implementation', status['missing'])
+        self.assertTrue(status['scope']['passed'])
+
     def test_context_exact_sdk_declaration_and_bounded_output(self):
         value = context.sdk_context(self.sdk, 'pxa_ui_show', language='c', limit=1)
         self.assertEqual(value['release'], '0.5.0')
