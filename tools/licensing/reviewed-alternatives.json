@@ -157,6 +157,12 @@
   },
   {
     "source": "ESP-IDF/components/wpa_supplicant/src/rsn_supp/wpa.c",
+    "sha256": "517ae2812711b2d0f0dc14a38b19c9e5c44c2912143a7d96cbb1588c9f1590ca",
+    "selected": "BSD-3-Clause",
+    "evidence": "ESP-IDF v6.2-beta1 (9675f1c40ed). The file header offers BSD. The component COPYING confirms BSD distribution and README gives the three conditions. Retain the copyright, conditions and disclaimer."
+  },
+  {
+    "source": "ESP-IDF/components/wpa_supplicant/src/rsn_supp/wpa.c",
     "sha256": "8d4563e69115c2659c41a08d85806274ad61588d437785ef1bcb20b6dbccc53b",
     "selected": "BSD-3-Clause",
     "evidence": "IDF ec0340e8777. The file header offers the BSD alternative and the component README specifies its three redistribution conditions."
