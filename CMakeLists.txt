@@ -215,4 +215,13 @@ endif()
 if(PXSYS_BUILD_TESTS)
     include(libpxa/cmake/pxaTestAssertions.cmake)
     pxa_enable_test_assertions("${CMAKE_CURRENT_SOURCE_DIR}")
+
+    if(PXSYS_ENABLE_INSTALL AND PXSYS_BUILD_LIBPXA AND PXSYS_BUILD_PXA_RUNTIME AND
+       NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME pxsys_installed_package_test
+            COMMAND ${CMAKE_COMMAND}
+                    "-DSYSTEM_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                    "-DTEST_CONFIG=$<CONFIG>"
+                    -P "${PXSYS_ROOT}/cmake/tests/installed_package.cmake")
+    endif()
 endif()
