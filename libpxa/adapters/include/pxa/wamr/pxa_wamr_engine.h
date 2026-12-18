@@ -36,7 +36,9 @@ extern "C" {
  * Event delivery copies into a reusable Guest buffer owned by the instance.
  */
 
-#define PXA_WAMR_ENGINE_MAX_CONFIG_BYTES ((size_t)256)
+/* A UI launch with full display geometry, a 63-byte locale and text
+ * direction uses 258 bytes including service version and record headers. */
+#define PXA_WAMR_ENGINE_MAX_CONFIG_BYTES ((size_t)264)
 
 typedef void (*pxa_wamr_synchronize_fn)(void *context);
 typedef void *(*pxa_wamr_artifact_allocate_fn)(void *context, size_t size);

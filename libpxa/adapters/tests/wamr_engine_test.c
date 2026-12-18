@@ -1416,6 +1416,19 @@ int main(void) {
                 &missing_entry, UINT32_C(0x7ffffff9), UINT64_C(100)),
             PXA_STATUS_NOT_FOUND);
 
+        {
+            uint8_t full_config[PXA_WAMR_ENGINE_MAX_CONFIG_BYTES + 1u] = {0};
+            check_status("reject configuration over capacity",
+                         pxa_wamr_engine_set_config(
+                             engine, UINT64_C(101),
+                             (pxa_bytes_t){full_config, sizeof(full_config)}),
+                         PXA_STATUS_INVALID_ARGUMENT);
+            check_status("accept full pending configuration",
+                         pxa_wamr_engine_set_config(
+                             engine, UINT64_C(101),
+                             (pxa_bytes_t){full_config, sizeof(full_config) - 1u}),
+                         PXA_STATUS_OK);
+        }
         check_status("reserve first pending config",
                      pxa_wamr_engine_set_config(
                          engine, UINT64_C(101),
