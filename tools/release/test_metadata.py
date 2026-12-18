@@ -13,7 +13,6 @@ class MetadataTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root/'VERSION').write_text('0.10.0\n')
-            (root/'idf_component.yml').write_text('version: "0.10.0"\n')
             browser = root/'simulator/browser/capabilities.json'
             browser.parent.mkdir(parents=True)
             browser.write_text(json.dumps({'version': '0.10.1', 'compatibility': {

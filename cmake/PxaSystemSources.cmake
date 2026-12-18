@@ -64,11 +64,3 @@ set(PXSYS_REFERENCE_LVGL_SOURCES
 set(PXSYS_REFERENCE_LVGL_PRIVATE_INCLUDE_DIRS
     "${PXSYS_ROOT}/libpxa/include"
     "${PXSYS_ROOT}/libpxa/adapters/include")
-
-set(PXSYS_PUBLIC_INCLUDE_DIRS
-    "${PXSYS_ROOT}/system/core/include"
-    "${PXSYS_ROOT}/system/runtimes/native/include"
-    "${PXSYS_ROOT}/system/runtimes/pxa/include"
-    "${PXSYS_ROOT}/system/standard/include"
-    "${PXSYS_ROOT}/ui/reference/include"
-    "${PXSYS_ROOT}/ui/renderers/headless/include")

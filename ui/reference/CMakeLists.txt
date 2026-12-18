@@ -1,6 +1,4 @@
-if(NOT COMMAND idf_component_register)
-    cmake_minimum_required(VERSION 3.16)
-endif()
+cmake_minimum_required(VERSION 3.16)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/PxaSystemSources.cmake")
 add_library(pxa_system_reference_layout ${PXSYS_REFERENCE_LAYOUT_SOURCES})

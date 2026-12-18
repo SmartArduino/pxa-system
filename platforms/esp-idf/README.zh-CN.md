@@ -2,13 +2,21 @@
 
 [English](README.md)
 
-在 `EXTRA_COMPONENT_DIRS` 中加入仓库根目录，可以使用后端无关的 ESP-IDF
-聚合组件。该组件包含 libpxa、系统核心、两种运行时、标准系统、参考布局和无界面渲染器。
+在调用 ESP-IDF 的 `project()` 前，将 `platforms/esp-idf/components/` 下所需组件
+的目录加入 `EXTRA_COMPONENT_DIRS`。目录名即组件名。原生运行时与标准系统的组合
+可以使用下面的组件。
 
-自行组合系统的产品可在 `EXTRA_COMPONENT_DIRS` 中加入
-`platforms/esp-idf/components/` 下所需的组件目录。目录名即组件名。
-`pxa_system_pxa` 依赖产品提供的 `pxa` 组件，由该组件构建 libpxa 并接入所需的
-ESP 适配。同一个构建选择一种接入方式。
+```cmake
+set(pxsys_components "${PXA_SYSTEM_ROOT}/platforms/esp-idf/components")
+list(APPEND EXTRA_COMPONENT_DIRS
+    "${pxsys_components}/pxa_system_core"
+    "${pxsys_components}/pxa_system_native"
+    "${pxsys_components}/pxa_system_standard")
+```
+
+运行 Guest 应用时加入 `pxa_system_pxa`，并提供构建 libpxa 和 ESP 适配的产品 `pxa`
+组件。按产品需求加入渲染器和系统界面组件。仓库根目录与可移植模块目录用于独立 CMake
+构建和 `add_subdirectory()` 接入。
 
 Host 与参考桌面共用 `pxa_lvgl_ime`。内置词典由该组件的 Kconfig 控制，已有 LVGL 界面无需链接桌面。
 

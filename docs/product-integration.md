@@ -36,12 +36,12 @@ installation and higher-priority product overrides do not require rebuilding
 the Settings application.
 
 The backend-neutral reference layout and optional LVGL implementation live
-under `ui/reference/`. An ESP product can use the standard component or provide
-its own implementation, for example:
+under `ui/reference/`. An ESP product adds the system components it needs from
+[`platforms/esp-idf/components/`](../platforms/esp-idf/README.md). The product
+maintains its composition and board services in its own components directory.
 
 ```text
 components/
-  pxa_system/                 Git component or repository checkout
   product_system_profile/     composition and authorization policy
   product_system_ui/          native role providers and renderer assets
   product_device_services/    sensors, storage, audio and board services

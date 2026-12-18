@@ -1,10 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
 
-if(COMMAND idf_component_register)
-    include("${CMAKE_CURRENT_LIST_DIR}/platforms/esp-idf/PxaSystemAggregate.cmake")
-    return()
-endif()
-
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/PxaSystemSources.cmake")
 option(PXA_ENABLE_PERMISSIONS "Build permission policy, persistence and prompts" ON)
 
@@ -77,8 +72,8 @@ if(PXSYS_BUILD_TESTS)
                 "${PXSYS_ROOT}/tools/wamr/test_source_pin.py")
     add_test(NAME pxsys_esp_idf_component_registration_test
         COMMAND ${CMAKE_COMMAND}
-                "-DTEST_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/idf-component-registration"
-                -P "${PXSYS_ROOT}/platforms/esp-idf/tests/test_component_registration.cmake")
+                -S "${PXSYS_ROOT}/platforms/esp-idf/tests/component_registration"
+                -B "${CMAKE_CURRENT_BINARY_DIR}/idf-component-registration")
 endif()
 
 if(PXSYS_BUILD_LIBPXA)

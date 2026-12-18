@@ -2,15 +2,23 @@
 
 [简体中文](README.zh-CN.md)
 
-For a backend-neutral aggregate ESP-IDF component, add the repository root to
-`EXTRA_COMPONENT_DIRS`. It includes libpxa, core, both runtimes, the standard
-system, the reference layout and the headless renderer.
+Add the desired directories under `platforms/esp-idf/components/` to
+`EXTRA_COMPONENT_DIRS` before calling ESP-IDF's `project()`. Each directory
+uses the product-facing component name. For example, the native runtime
+and standard composition use these entries.
 
-For a product that composes the system, add the desired directories under
-`platforms/esp-idf/components/` to `EXTRA_COMPONENT_DIRS`. Each directory
-uses the product-facing component name. The `pxa_system_pxa` component
-requires the product's `pxa` component, which builds libpxa and can supply the
-ESP-specific adapters. Select either integration in a given build.
+```cmake
+set(pxsys_components "${PXA_SYSTEM_ROOT}/platforms/esp-idf/components")
+list(APPEND EXTRA_COMPONENT_DIRS
+    "${pxsys_components}/pxa_system_core"
+    "${pxsys_components}/pxa_system_native"
+    "${pxsys_components}/pxa_system_standard")
+```
+
+Add `pxa_system_pxa` for Guest apps and provide the product's `pxa` component,
+which builds libpxa and supplies the ESP adapters. Add the renderer and UI
+components used by the product. The repository root and portable module paths
+serve standalone CMake builds and `add_subdirectory()` consumers.
 
 The Host and reference UI share `pxa_lvgl_ime`. Its Kconfig controls the built-in dictionaries independently of the desktop.
 

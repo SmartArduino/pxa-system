@@ -35,8 +35,6 @@ def outputs(workspace=None, backend=None):
 
 #endif
 '''}
-    idf = ROOT / 'idf_component.yml'
-    result[idf] = re.sub(r'^version:.*$', f'version: "{version}"', idf.read_text(), count=1, flags=re.M)
     browser = ROOT / 'simulator/browser/capabilities.json'
     if browser.is_file():
         # Browser release numbers and backend feature subsets are independent.

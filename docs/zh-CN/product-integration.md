@@ -15,9 +15,11 @@ Home、Settings、状态栏、导航栏、锁屏、权限提示、安装器、�
 都通过角色注册。参考布局与 LVGL 实现在 `ui/reference/`。产品通过更高优先级且
 已授权的候选覆盖，不替换符号、不 patch 核心，也不新增第二套导航协议。
 
+ESP 产品从 [`platforms/esp-idf/components/`](../../platforms/esp-idf/README.zh-CN.md)
+选择需要的系统组件。产品在自己的组件目录中维护组合及板级服务。
+
 ```text
 components/
-  pxa_system/                 本仓库
   product_system_profile/     组合、容量与授权策略
   product_system_ui/          产品 Native 角色与 renderer 资源
   product_device_services/    板级传感器、存储、音频和网络
