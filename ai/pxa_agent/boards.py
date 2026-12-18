@@ -50,13 +50,15 @@ def board_id(value):
 
 def contract(workspace):
     root = Path(workspace).resolve()
-    api = root / 'firmware/components/pxa_board_api/include/pxa_board_api.h'
-    if not api.is_file() or not (root / 'tools/firmware.sh').is_file():
-        raise ToolError('Choose a PXA firmware workspace with the existing board-port API')
+    api = root / 'host/esp-idf/components/pxa_product/include/pxa/pxa_board_port.h'
+    selection = root / 'firmware/components/pxa_board_common/include/pxa_board_common/selected.h'
+    if not all(path.is_file() for path in (api, selection, root / 'tools/firmware.sh')):
+        raise ToolError('Choose a PXA firmware workspace with the product and board selection headers')
+    required_types = ('pxa_board_port_t', 'display_profile', 'initialize')
     text = api.read_text()
-    for symbol in ('pxa_board_port_t', 'pxa_board_register', 'display_profile', 'initialize'):
-        if symbol not in text:
-            raise ToolError('Unsupported board-port contract; read its current API instead of modifying it')
+    if (any(symbol not in text for symbol in required_types) or
+            'pxa_board_selected' not in selection.read_text()):
+        raise ToolError('Unsupported board-port contract; inspect the current declaration in this checkout')
     return root, api
 
 
@@ -79,11 +81,10 @@ def initialize(workspace, name, *, target, reference=None):
             'pins': {}, 'input': [], 'power': None, 'storage': None}
     files = {
         'board.cmake': f'set(PXA_BOARD_TARGET "{target}")\nset(PXA_BOARD_COMPONENT "{name}")\n',
-        'CMakeLists.txt': 'idf_component_register(SRCS "src/board.cc" INCLUDE_DIRS "include"\n    PRIV_REQUIRES lvgl pxa_board_api)\n',
+        'CMakeLists.txt': 'idf_component_register(SRCS "src/board.cc"\n    PRIV_REQUIRES lvgl pxa_product pxa_board_common)\n',
         'idf_component.yml': 'dependencies: {}\n# Add only this board\'s physical driver dependencies here.\n',
-        'include/pxa_board.h': '#pragma once\n#include <stdbool.h>\n#ifdef __cplusplus\nextern "C" {\n#endif\nbool pxa_board_register_selected(void);\n#ifdef __cplusplus\n}\n#endif\n',
-        'src/board.cc': '''#include "pxa_board.h"
-#include "pxa_board_api.h"
+        'src/board.cc': '''#include <pxa/pxa_board_port.h>
+#include <pxa_board_common/selected.h>
 
 // Bring-up gate: no GPIO, power rail or flash layout is guessed.
 #error PXA_BOARD_BRINGUP_REQUIRED: implement verified hardware before building
@@ -92,13 +93,14 @@ static bool initialize(void*) { return false; }
 static lv_display_t* display(void*) { return nullptr; }
 static void display_profile(void*, pxsys_display_profile_t*) {}
 
-extern "C" bool pxa_board_register_selected(void) {
-    static pxa_board_port_t port = {};
-    port.struct_size = sizeof(port);
-    port.initialize = initialize;
-    port.display = display;
-    port.display_profile = display_profile;
-    return pxa_board_register(&port);
+extern "C" const pxa_board_port_t* pxa_board_selected(void) {
+    static const pxa_board_port_t port = {
+        .struct_size = sizeof(pxa_board_port_t),
+        .initialize = initialize,
+        .display = display,
+        .display_profile = display_profile,
+    };
+    return &port;
 }
 ''',
         'board-port.json': json.dumps(spec, ensure_ascii=False, indent=2) + '\n',
@@ -131,13 +133,20 @@ def inspect(workspace, name):
     directory = root / 'firmware/boards' / name
     if directory.resolve() != directory or not directory.is_dir():
         raise ToolError('Choose an existing board directory without symlinks')
-    required = ('board.cmake', 'CMakeLists.txt', 'idf_component.yml', 'include/pxa_board.h',
-                'sdkconfig.defaults', 'partitions.csv')
+    required = ('board.cmake', 'CMakeLists.txt', 'idf_component.yml', 'sdkconfig.defaults', 'partitions.csv')
     missing = [p for p in required if not (directory / p).is_file()]
     gates = []
-    for path in (directory / 'src').glob('*'):
-        if path.is_file() and 'PXA_BOARD_BRINGUP_REQUIRED' in path.read_text(errors='replace'):
+    has_selector = False
+    for path in (directory / 'src').rglob('*'):
+        if path.suffix not in ('.c', '.cc', '.cpp', '.cxx') or not path.is_file():
+            continue
+        source = path.read_text(errors='replace')
+        if 'PXA_BOARD_BRINGUP_REQUIRED' in source:
             gates.append(str(path))
+        if re.search(r'\bpxa_board_selected\s*\(\s*(?:void)?\s*\)\s*\{', source):
+            has_selector = True
+    if not has_selector:
+        missing.append('pxa_board_selected() implementation')
     spec = directory / 'board-port.json'
     unknown = []
     if spec.exists():

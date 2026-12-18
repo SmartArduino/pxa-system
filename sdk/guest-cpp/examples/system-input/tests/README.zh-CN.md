@@ -30,7 +30,7 @@ Host 还跳过状态绑定写回的相同文本，避免重复分配、排版和
 
 ```sh
 bash deps/pxa-system/tools/package/test_guest_cpp.sh
-bash firmware/components/pxa/tests/test_host.sh
+bash host/esp-idf/components/pxa/tests/test_host.sh
 ctest --test-dir build/resource-checks/lvgl --output-on-failure
 ctest --test-dir build/simulator/pai-touch --output-on-failure
 ```

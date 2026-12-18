@@ -299,7 +299,7 @@ uv run --python 3.12 https://pxa.doit.am/setup.py --workspace . --mode board
 .pxa/pxa board build my-board
 ```
 
-脚手架包含现有 board-port 注册入口、待填写的硬件清单和构建阻断提示；没有猜测 GPIO、供电或 Flash 分区。完成真实驱动前检查不会通过。允许修改本板 BSP、模拟器 Profile 和依赖管理器生成的本板 lock；SDK、ABI、共享板级层与其他设备仍只读。提供 `pxa-board-port` skill、可选 `pxa-board-developer` 角色以及对应 MCP 工具。新 CPU 或缺失的平台接口应作为独立平台任务，不能在板适配中偷偷改接口。
+脚手架包含板型选择入口 `pxa_board_selected()`、待填写的硬件清单和构建阻断提示；没有猜测 GPIO、供电或 Flash 分区。完成真实驱动前检查不会通过。允许修改本板 BSP、模拟器 Profile 和依赖管理器生成的本板 lock；SDK、ABI、共享板级层与其他设备仍只读。提供 `pxa-board-port` skill、可选 `pxa-board-developer` 角色以及对应 MCP 工具。新 CPU 或缺失的平台接口应作为独立平台任务，不能在板适配中偷偷改接口。
 
 ## 更直接的查询与商城截图
 

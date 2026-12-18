@@ -264,7 +264,7 @@ Wasm/AOT、代码/data 段与线性内存下限/上限清单由最终产物生�
   和推迟执行原地更新条目；存储失败会保留旧条目供重试。跨启动 epoch 的单调
   时间戳会重新设为立即到期，要求 job 按幂等方式处理可能重复执行的任务。
   `pxa_core_test`、`pxa_adapters_test`、`pxa_scheduler_engine_test` 及
-  `firmware/components/pxa/tests/test_host.sh` 通过。产品模拟器改用同一 POSIX
+  `host/esp-idf/components/pxa/tests/test_host.sh` 通过。产品模拟器改用同一 POSIX
   KV Scheduler store。以 `examples/work` 的 Later 按钮入队 15 秒任务，首次
   退出时状态文件仅含 `work.v1` 和 `sync.job`；用同一 `--state-root` 重启后，
   状态文件出现 `sync.completed.1` 且最新 `work.v1` 记录计数为零。测试产物

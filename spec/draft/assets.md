@@ -389,7 +389,7 @@ and allocator overhead still require separate instrumentation.
   resource-scenes AOT through WAMR and the desktop loop, with slow reads,
   checked texture pixels over 100 scenes and normal teardown. Build the app
   before running this integration target; it is not an implicit core test.
-- Platform repository `firmware/components/pxa/tests/test_host.sh` includes the
+- Platform repository `host/esp-idf/components/pxa/tests/test_host.sh` includes the
   actual ESP worker running with pthread FreeRTOS stubs, real mbedTLS and files:
   100 scenes, read/cancel/retry, malformed-file failure/retry, frame-held shutdown and
   reuse of one task across activations. Requires system mbedTLS development

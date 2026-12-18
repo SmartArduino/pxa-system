@@ -107,7 +107,7 @@ JPEG 原生解码前共用一个小型结构检查器，仅检查元数据、尺
 默认继续使用 ROM，保持现有 SRAM 与峰值预算。该库目前没有公开的逐实例工作区分配器；
 直接接入会使原生分配绕过应用预算。也不为此复用截图服务的私有分配符号包装。
 未来能满足预算的实现仍只需增加平台 codec，ABI 和应用 SDK 无需变化。
-可复现诊断位于工作区 `firmware/components/pxa/tests/jpeg_benchmark`；
+可复现诊断位于工作区 `host/esp-idf/components/pxa/tests/jpeg_benchmark`；
 库的格式、对齐和模式限制参见 [Espressif 的实现说明](https://github.com/espressif/esp-adf-libs/blob/master/esp_new_jpeg/README.md)。
 
 RGB565 tile 写入 RGB565 目标时直接保留原生样本，避免三通道展开后再量化。

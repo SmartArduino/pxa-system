@@ -20,9 +20,9 @@ def main():
     if args.manufacturer:
         vendor = args.manufacturer/'components/mz79_interaction'
         pairs.extend((workspace/source, vendor/destination) for source, destination in (
-            ('firmware/components/pxa/include/pxa/pxa_host_interaction.h', 'include/pxa/pxa_host_interaction.h'),
-            ('firmware/components/pxa/src/runtime/pxa_host_interaction.c', 'pxa_host_interaction.c'),
-            ('firmware/components/pxadb/include/pxadb/pxadb_interaction_handler.inc', 'include/pxadb/pxadb_interaction_handler.inc')))
+            ('host/esp-idf/components/pxa/include/pxa/pxa_host_interaction.h', 'include/pxa/pxa_host_interaction.h'),
+            ('host/esp-idf/components/pxa/src/runtime/pxa_host_interaction.c', 'pxa_host_interaction.c'),
+            ('host/esp-idf/components/pxadb/include/pxadb/pxadb_interaction_handler.inc', 'include/pxadb/pxadb_interaction_handler.inc')))
     mismatches = []
     for source, destination in pairs:
         data = source.read_bytes()

@@ -85,7 +85,7 @@ Begin `scope begin --mode app --project apps/name` before editing an existing ap
 For board work, read https://pxa.doit.am/board-agent.md and use a separate firmware checkout:
 `uv run --python 3.12 https://pxa.doit.am/setup.py --workspace . --mode board`.
 This installs skills/MCP without installing an app DevKit or ESP-IDF. Use that checkout's documented firmware toolchain.
-`board init my-board --target esp32s3 --reference pai-touch` generates board-local callbacks and an explicit bring-up gate. Complete schematic-backed hardware facts and real drivers/partitions before `board check` and `board build` can pass. The pxa-board-port skill and optional pxa-board-developer role restrict writes to the selected BSP/profile/generated dependency lock. Keep SDK, PXA interfaces and shared code unchanged; new CPU backends are separate platform work. Static readiness is not physical acceptance.
+`board init my-board --target esp32s3 --reference pai-touch` generates `pxa_board_selected()`, board-local callbacks and an explicit bring-up gate. Complete schematic-backed hardware facts and real drivers/partitions before `board check` and `board build` can pass. The pxa-board-port skill and optional pxa-board-developer role restrict writes to the selected BSP/profile/generated dependency lock. Keep SDK, PXA interfaces and shared code unchanged; new CPU backends are separate platform work. Static readiness is not physical acceptance.
 
 ## Context and store captures
 
