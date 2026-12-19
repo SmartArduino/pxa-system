@@ -19,4 +19,4 @@ bash tools/package/package_app.sh declarative-ui simulator out/packages/pxa-decl
 自动测试调用 `tools/package/test_cpp_declarative_ui.sh <pxsys_declarative_ui_test>`，
 它构建真实 AOT，创建临时存储，点击/滚动原生控件、切换前后台并重复启动。
 设置 `PXA_SDK_TEST_ARTIFACT_DIR` 可保留显示缓冲区 BGRA 与指标 JSON。
-[验证报告及截图](validation/REPORT.zh-CN.md)记录本轮实测。
+[tests](tests/) 提供 SDK 对比、内存占用及计数器测试程序。运行 `python3 tests/compare_sdk.py --help` 查看所需参数。

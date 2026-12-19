@@ -288,7 +288,7 @@ foreach(_test ime audio audio_sdk audio_app i18n_app sdk_patterns declarative_ui
     elseif(_test STREQUAL "declarative_ui")
         set(_source tests/declarative_ui_test.c)
     elseif(_test STREQUAL "cpp_service_safety")
-        set(_source ../../sdk/guest-cpp/examples/service-safety/validation/host_probe.c)
+        set(_source ../../sdk/guest-cpp/examples/service-safety/tests/host_probe.c)
     elseif(_test STREQUAL "resource_budget")
         set(_source tests/resource_budget_test.c)
     elseif(_test STREQUAL "resource_app")

@@ -72,6 +72,6 @@ exercise 32 concurrent tokens with identical low halves, insufficient event
 buffers, stale consumption and stop cleanup. The optional ABI control benchmark
 measures import+dispatch; it is not a game FPS benchmark.
 
-See [the 2026-10-11 audit](../../docs/zh-CN/abi-audit-20261011.md) for paired
-firmware, actual display timing, memory and remaining limitations. Desktop
-microbenchmarks do not establish device frame latency or PSRAM/SRAM peaks.
+Measure device frame completion and memory under the same application workload
+when comparing firmware. Desktop microbenchmarks cannot establish device frame
+latency or PSRAM/SRAM peaks.

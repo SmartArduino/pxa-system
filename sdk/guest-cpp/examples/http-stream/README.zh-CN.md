@@ -25,7 +25,7 @@ bash tools/package/package_app.sh http-stream simulator /tmp/http-stream
 
 构建时设置 `PXA_HTTP_TEST_CASE=buffered` 或 `streamed`，可对比同一个 256 KiB 数据源。两个对比包保留相同代码路径、UI、文件记录和 128 KiB 线性内存，只改变选择的路径。使用不同的构建缓存目录，避免同时构建时覆盖输出。设置 `PXA_HTTP_TEST_CASE=paired` 可在同一次启动中交替运行旧、新路径，首对用于预热，随后各六次用于比较吞吐。该模式最终也输出 `HTTP_STREAM ALL PASS`，测量脚本使用 `--case full --repeat 1`。每轮分别记录响应头、首次正文及完成时间。数据源在响应头后固定等待 80 ms 才发送正文。
 
-产品仓库的 `tools/measure-device-http.py --port PORT --case full --output DIR` 会重复启动三次，通过日志、结果文件和截图核对结果，并使用 `MEMORY START/STOP` 记录本轮真实分配峰值。`--case buffered/streamed` 用于对应的对比包。截图在内存统计窗口结束后抓取，不混入网络峰值；首次初始化应与后续启动分开列出。
+产品仓库的 `tools/device/measure-http.py --port PORT --case full --output DIR` 会重复启动三次，通过日志、结果文件和截图核对结果，并使用 `MEMORY START/STOP` 记录本轮真实分配峰值。`--case buffered/streamed` 用于对应的对比包。截图在内存统计窗口结束后抓取，不混入网络峰值；首次初始化应与后续启动分开列出。
 
 正文总量和缓冲预算是独立的。4 KiB 缓冲不表示最多只能下载 4 KiB；应用仍通过 `max_body_bytes` 限制整个传输。读取返回暂时不可用时，SDK 挂起当前协程，通过资源等待唤醒；不会创建每块数据一个协程，也不会用游戏帧轮询网络。
 

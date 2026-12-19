@@ -5,10 +5,7 @@
 发布包包含匹配的工具链、运行环境和模拟器，不要求克隆产品源码或安装 ESP-IDF。
 已有 CMake 项目仍可直接消费 SDK，项目锁定和发布包可并用。
 
-应用接口边界与最近的封装改进见 [API_AUDIT.zh-CN.md](API_AUDIT.zh-CN.md)；
-输入框、启动语言、UI 能力及通知的补齐见 [INPUT_API_AUDIT.zh-CN.md](INPUT_API_AUDIT.zh-CN.md)。
-服务所有权、C++26 编译诊断、请求编码优化及前后实测见
-[SDK_RELIABILITY.zh-CN.md](SDK_RELIABILITY.zh-CN.md)，可运行示例见
+服务所有权、类型化接口与请求编码见[服务使用指南](docs/service-usage.zh-CN.md)。可运行示例见
 [Service safety](examples/service-safety/README.zh-CN.md)。
 
 后续接口与性能优化以 C++ SDK 为主要维护方向。此 SDK 是独立的 C++26
@@ -488,8 +485,6 @@ auto independent = session.effect(layers); // 独立播放，不替换命名轨�
 会话关闭或移走后，合法的同步操作返回 `bad_state`，不进行 Host I/O。
 协议操作码、分组布局和数量限制由 `pxa-audio.json` 生成，统一通过
 `spec/draft/tools/generate_service_codecs.py --check` 检查。
-接口取舍、编译器内存对比及模拟器验证见
-[音效接口迭代报告](docs/audio-effects-20261012.zh-CN.md)。
 
 Audio 0.12 增加 `AudioPsgVoice` 与 `AudioSession::psg_render`，批量合成
 可调占空比脉冲、波表、7/15 位 LFSR 和阶梯包络，直接累加到应用的 S32LE
@@ -747,9 +742,7 @@ python3 spec/draft/tools/generate_service_codecs.py --language cpp --check
 以及 GameRender 的上下文创建、清屏、矩形、精灵批次、纹理四边形和三角形批次 DrawList。
 动态 keyed list、VirtualList、条件分支与常用控件 Ref 已有实现；
 Canvas 直接绘制与拥有数据的触摸输入、位图协程池、资源绑定和 3D 裁剪已补齐。
-15 个示例提供 Wasm 与 Linux/S3/S31 构建；当前仍是开发包，支持范围、设备验证和
-性能数据见 `VALIDATION.zh-CN.md`。S31 本轮只做交叉构建；未验证的设备与显示组合
-不能作为完整发布版的承诺。
+构建示例时按目标架构分别打包。发布前在目标设备上核对屏幕组合、输入和内存预算。
 
 若游戏和 HUD 都绘制在 Surface 中，可设置 `RenderOptions::direct_scanout=true`
 并使用输入专用 Canvas，让 Host 选择直接显示。该选项是偏好，系统覆盖层及
@@ -1013,7 +1006,7 @@ WASI SDK 35 链接 libc++ 后，当前最小应用也会导入 `clock_time_get`�
 国际化可选模块支持静态翻译目录、类型化具名参数、复数、数字格式、动态字符串与固定缓冲区、系统语言切换及 UI 绑定：[国际化 SDK](I18N.zh-CN.md)。
 
 自定义存档 codec、有进度的短读写、可重试资源关闭、任务错误钩子及状态更新约束：
-[接口完善与模拟器验证](API_POLISH.zh-CN.md)。这些能力按需使用，不扩大默认池或服务状态。
+[服务使用指南](docs/service-usage.zh-CN.md)。这些能力按需使用，不扩大默认池或服务状态。
 
 需要控制 AOT 启动临时内存的应用可显式启用
 [有界 libc++ 诊断](BOUNDED_DIAGNOSTICS.zh-CN.md)，保留硬化检查、错误上下文和异常终止，

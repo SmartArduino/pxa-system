@@ -4,3 +4,12 @@
 /.pxa/
 __pycache__/
 *.py[cod]
+
+# Keep generated reports and captures out of SDK sources and documentation.
+/local/artifacts/
+/docs/**/benchmarks/
+/docs/**/validation/
+/docs/**/reports/
+/docs/**/*.log
+/sdk/guest-cpp/examples/*/validation/
+/sdk/guest-cpp/examples/*/measurements/

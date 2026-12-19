@@ -78,4 +78,12 @@ Linux 额外跟踪可执行映射的回收，并比较同一模块的分段/整�
 Wasm、标准 AOT、自定义段回退、事件、停止和错误清理，并核对打开/关闭次数。
 原有整文件嵌入路径仍由 `pxa_wamr_engine_test` 回归。
 
-本轮实际设备与模拟器记录见工作区 `docs/benchmarks/aot-stream-20261015.zh-CN.md`。
+## WAMR 辅助栈
+
+启用 pthread 及线程管理器后，如果按最大线程数预留子线程栈，主线程可用的辅助栈会小于链接器声明值。
+各平台通过 [pxa_configure_wamr_runtime](../../cmake/PxaWamrRuntime.cmake) 为整个 WAMR 目标启用
+`WASM_ENABLE_HEAP_AUX_STACK_ALLOCATION=1`。主线程可以使用完整声明栈，子线程创建时才分配栈，结束时释放。
+这项配置会改变 `WASMCluster` 的内部布局，切换时需完整重编 WAMR。应用仍须通过导入和权限校验。
+
+[辅助栈回归测试](../../libpxa/adapters/tests/wamr_aux_stack/README.md)说明如何比较解释器、AOT 及历史对照组。
+定位栈溢出时，同时核实模块声明大小、实际运行时边界和栈使用水位。

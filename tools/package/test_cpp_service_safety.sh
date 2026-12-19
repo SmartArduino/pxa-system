@@ -15,6 +15,6 @@ openssl pkey -in "$key" -pubout -outform DER -out "$work_dir/publisher.der"
 PXA_APP_SOURCE_ROOT="$system_dir/sdk/guest-cpp/examples" \
 PXA_SIGNING_KEY="$key" PXA_PACKAGE_OUTPUT_ROOT="$work_dir" \
   bash "$script_dir/package_app.sh" service-safety simulator "$work_dir/pxa-service-safety"
-python3 "$system_dir/sdk/guest-cpp/examples/service-safety/validation/run_host.py" \
+python3 "$system_dir/sdk/guest-cpp/examples/service-safety/tests/run_host.py" \
   --simulator-build "$1" --package "$work_dir/pxa-service-safety" \
   --publisher-key "$work_dir/publisher.der" --output "$artifacts"

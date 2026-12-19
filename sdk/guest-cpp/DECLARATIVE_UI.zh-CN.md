@@ -4,9 +4,7 @@
 视图在挂载时构造，之后按显式 State 绑定发送属性 PATCH；没有每帧重建视图、
 全树 diff 或自动依赖扫描。完整可运行示例在
 [examples/declarative-ui/main.cpp](examples/declarative-ui/main.cpp)，
-实测与复现方法见 [validation/REPORT.zh-CN.md](examples/declarative-ui/validation/REPORT.zh-CN.md)。
-2026-10-11 的正确性修复、默认开销对照及独立包验证见
-[validation/REPAIR-20261011.zh-CN.md](examples/declarative-ui/validation/REPAIR-20261011.zh-CN.md)。
+[示例说明](examples/declarative-ui/README.zh-CN.md)包含构建和测试方法。
 
 ## 基本写法
 

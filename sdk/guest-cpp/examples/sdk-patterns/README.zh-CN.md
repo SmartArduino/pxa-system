@@ -6,5 +6,4 @@
 
 点击 Add and save 保存计数；退出重启会读回。File round trip 写入、关闭、重新
 打开并严格解码。Fail task 触发真实文件 not_found，显示 Task error handled，
-随后仍可执行其他按钮。完整接口说明与模拟器验证见
-[API_POLISH.zh-CN.md](../../API_POLISH.zh-CN.md)。
+随后仍可执行其他按钮。接口说明见[服务使用指南](../../docs/service-usage.zh-CN.md)。

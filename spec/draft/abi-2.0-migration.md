@@ -43,8 +43,8 @@ and package linear-memory budgets already have explicit configurable capacities.
 A larger control-plane input limit must not implicitly enlarge every completion
 pool block. No extra default lookup table, cache, queue or worker is introduced.
 
-Historical Core 1 measurements are in `docs/zh-CN/abi-audit-20261011.md`; they
-must not be reported as measurements of this Core 2 implementation.
+Measure Core 2 with its own firmware and fixtures. Keep results from earlier
+Core versions separate.
 
 Service admission uses the Host capability profile (ID, version range and feature
 bits), not a second fixed list of service IDs in the package loader. An unknown
