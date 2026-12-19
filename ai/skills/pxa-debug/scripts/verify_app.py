@@ -20,11 +20,11 @@ import time
 import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from pxa_agent.boards import SIMULATOR_PROFILES as ALL_PROFILES
 from pxa_agent.simulator_input import inject as simulator_input
 from pxa_agent.ui import query_arguments
 
 PROFILES = ('pai-touch', 'sensecap-watcher', 'esp-mosaico', 'esp32s31-korvo-1', 'generic')
-ALL_PROFILES = (*PROFILES, 'doit-gamekit', 'doit-gamekit-1', 'doit-gamekit-2', 'doit-esp32s31-devkit', 'espp4-a')
 NAME = re.compile(r'[a-z][a-z0-9-]{0,47}')
 
 

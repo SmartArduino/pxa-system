@@ -17,6 +17,14 @@ spec.loader.exec_module(debug)
 
 
 class AuthoringTest(unittest.TestCase):
+    def test_hello_covers_each_supported_simulator_profile(self):
+        from .firmware import BOARDS
+        scenario = json.loads((KIT.parent / 'sdk/templates/hello/tests/basic.json').read_text())
+        self.assertEqual(set(debug.ALL_PROFILES), {*BOARDS, 'generic'})
+        self.assertTrue(set(debug.PROFILES) <= set(debug.ALL_PROFILES))
+        self.assertEqual(set(scenario), set(debug.ALL_PROFILES))
+        debug.validate_scenario(scenario, {profile: (320, 240) for profile in scenario})
+
     def test_project_context_provides_readable_guidance_without_changing_project(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

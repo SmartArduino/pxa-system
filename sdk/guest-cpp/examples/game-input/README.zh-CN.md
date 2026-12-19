@@ -7,10 +7,10 @@
 输入回调更新状态，`on_update` 处理持续移动，`on_frame` 只负责 GameRender 绘制。
 后台清空按键，避免松开事件丢失后持续移动。
 
-在 pxa-projects 中构建 DOIT GameKit 包：
+在 pxa-projects 中构建 DOIT GameKit 2 包：
 
 ```sh
-tools/app.sh build game-input --board doit-gamekit \
+tools/app.sh build game-input --board doit-gamekit-2 \
   --source-root deps/pxa-system/sdk/guest-cpp/examples --aot-only
 ```
 

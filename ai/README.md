@@ -120,8 +120,8 @@ MCP 长操作返回 job_id，通过 `pxa_job_status` 获取结果，`pxa_screens
 .pxa/pxa device info --port /dev/ttyACM0 --baud 2000000
 .pxa/pxa install apps/counter --port /dev/ttyACM0
 .pxa/pxa firmware status --port /dev/ttyACM0
-.pxa/pxa firmware prepare --board doit-gamekit-1
-.pxa/pxa firmware upgrade --board doit-gamekit-1 --port /dev/ttyACM0
+.pxa/pxa firmware prepare --board doit-gamekit-2
+.pxa/pxa firmware upgrade --board doit-gamekit-2 --port /dev/ttyACM0
 ```
 
 先发现串口并核对 INFO 的板型、CPU，再构建匹配的 S3/S31/P4 AOT；安装保留已有应用数据。截图、按键、内存使用 host 端 PXADB，无需给容器转发 USB。控制器注入在操作后自动 `INPUT CANCEL`，模拟按键不声称为机械按压。

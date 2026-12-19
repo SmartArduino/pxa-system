@@ -4,8 +4,20 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+from typing import Literal, get_args
 
 from .common import ToolError, atomic_json, evidence, run
+
+
+# The standalone agent kit has no firmware checkout. Keep the CLI, the MCP
+# schema and scenario validation on the same set of published profiles.
+FirmwareBoard = Literal[
+    'pai-touch', 'doit-gamekit-2', 'esp32s31-korvo-1', 'esp-mosaico', 'sensecap-watcher',
+    'doit-esp32s31-devkit', 'espp4-a', 'm5stack-tab5', 'lilygo-t-deck',
+]
+SimulatorProfile = Literal[FirmwareBoard, 'generic']
+FIRMWARE_BOARDS = get_args(FirmwareBoard)
+SIMULATOR_PROFILES = get_args(SimulatorProfile)
 
 
 def setup(workspace, platform='all'):

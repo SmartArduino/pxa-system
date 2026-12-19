@@ -46,7 +46,7 @@ class FirmwareSessionTest(unittest.TestCase):
                             sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
                             partitions={'factory': {'offset': 0x10000, 'size': 0x400000}})
             with patch.dict(sys.modules, {'esptool': SimpleNamespace(detect_chip=detect, cmds=cmds)}):
-                write(prepared, 'doit-gamekit', 'test-port', 2000000, root)
+                write(prepared, 'doit-gamekit-2', 'test-port', 2000000, root)
             detect.assert_called_once_with('test-port', baud=115200, connect_mode='no-reset')
             esp.change_baud.assert_called_once_with(2000000)
             self.assertEqual([name for name, _ in calls], ['baud', 'attach', 'read', 'write'])
@@ -57,7 +57,7 @@ class FirmwareSessionTest(unittest.TestCase):
             prepared['partitions']['factory']['size'] = 0x500000
             with patch.dict(sys.modules, {'esptool': SimpleNamespace(detect_chip=detect, cmds=cmds)}):
                 with self.assertRaisesRegex(ToolError, 'layouts differ'):
-                    write(prepared, 'doit-gamekit', 'test-port', 2000000, root)
+                    write(prepared, 'doit-gamekit-2', 'test-port', 2000000, root)
             self.assertEqual([name for name, _ in calls], ['baud', 'attach', 'read'])
             self.assertFalse(json.loads((root / 'flash-session.json').read_text())['flash_completed'])
             # A ROM without baud negotiation remains usable at its initial
@@ -70,11 +70,11 @@ class FirmwareSessionTest(unittest.TestCase):
             calls.clear()
             esp.change_baud.side_effect = UnsupportedBaud()
             with patch.dict(sys.modules, {'esptool': module}):
-                write(prepared, 'doit-gamekit', 'test-port', 2000000, root)
+                write(prepared, 'doit-gamekit-2', 'test-port', 2000000, root)
             self.assertEqual([name for name, _ in calls], ['attach', 'read', 'write'])
             calls.clear()
             esp.change_baud.side_effect = OSError('link lost')
             with patch.dict(sys.modules, {'esptool': module}):
                 with self.assertRaisesRegex(ToolError, 'link lost'):
-                    write(prepared, 'doit-gamekit', 'test-port', 2000000, root)
+                    write(prepared, 'doit-gamekit-2', 'test-port', 2000000, root)
             self.assertEqual(calls, [])

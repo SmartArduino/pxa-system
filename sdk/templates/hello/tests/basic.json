@@ -164,40 +164,7 @@
       "action": "screenshot"
     }
   ],
-  "doit-gamekit": [
-    {
-      "name": "initial-zero",
-      "action": "expect",
-      "selector": {
-        "type": "text",
-        "text": "0"
-      },
-      "expected": {}
-    },
-    {
-      "name": "increment",
-      "action": "tap-node",
-      "selector": {
-        "type": "button",
-        "text": "+1"
-      }
-    },
-    {
-      "name": "count-one",
-      "action": "wait-for",
-      "selector": {
-        "type": "text",
-        "text": "1"
-      },
-      "expected": {},
-      "timeout_ms": 3000
-    },
-    {
-      "name": "after-input",
-      "action": "screenshot"
-    }
-  ],
-  "doit-gamekit-1": [
+  "doit-gamekit-2": [
     {
       "name": "initial-zero",
       "action": "expect",
@@ -264,6 +231,72 @@
     }
   ],
   "espp4-a": [
+    {
+      "name": "initial-zero",
+      "action": "expect",
+      "selector": {
+        "type": "text",
+        "text": "0"
+      },
+      "expected": {}
+    },
+    {
+      "name": "increment",
+      "action": "tap-node",
+      "selector": {
+        "type": "button",
+        "text": "+1"
+      }
+    },
+    {
+      "name": "count-one",
+      "action": "wait-for",
+      "selector": {
+        "type": "text",
+        "text": "1"
+      },
+      "expected": {},
+      "timeout_ms": 3000
+    },
+    {
+      "name": "after-input",
+      "action": "screenshot"
+    }
+  ],
+  "m5stack-tab5": [
+    {
+      "name": "initial-zero",
+      "action": "expect",
+      "selector": {
+        "type": "text",
+        "text": "0"
+      },
+      "expected": {}
+    },
+    {
+      "name": "increment",
+      "action": "tap-node",
+      "selector": {
+        "type": "button",
+        "text": "+1"
+      }
+    },
+    {
+      "name": "count-one",
+      "action": "wait-for",
+      "selector": {
+        "type": "text",
+        "text": "1"
+      },
+      "expected": {},
+      "timeout_ms": 3000
+    },
+    {
+      "name": "after-input",
+      "action": "screenshot"
+    }
+  ],
+  "lilygo-t-deck": [
     {
       "name": "initial-zero",
       "action": "expect",

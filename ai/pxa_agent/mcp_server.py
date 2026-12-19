@@ -17,12 +17,10 @@ from mcp.types import ImageContent, TextContent, ToolAnnotations
 from PIL import Image
 
 from . import VERSION
+from .boards import SimulatorProfile as Profile
 from .common import KIT, ToolError, evidence
 from .workbench import Jobs, verification
 from .authoring import AUTHORING_BRIEF
-
-Profile = Literal['pai-touch', 'sensecap-watcher', 'esp-mosaico', 'esp32s31-korvo-1',
-                  'doit-gamekit', 'doit-gamekit-1', 'doit-gamekit-2', 'doit-esp32s31-devkit', 'espp4-a', 'generic']
 
 
 def create_server(env):

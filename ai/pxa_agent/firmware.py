@@ -11,11 +11,9 @@ import tempfile
 import time
 import re
 
+from .boards import FIRMWARE_BOARDS as BOARDS
 from .common import ToolError, artifact, atomic_json, data_root, evidence, digest, request, signed_document
 from .workbench import info_fields
-
-BOARDS = ('pai-touch', 'doit-gamekit', 'doit-gamekit-1', 'doit-gamekit-2', 'esp32s31-korvo-1', 'esp-mosaico', 'sensecap-watcher', 'doit-esp32s31-devkit', 'espp4-a',
-          'm5stack-tab5', 'lilygo-t-deck')
 
 
 def partition_table(data):

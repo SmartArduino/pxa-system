@@ -8,7 +8,7 @@
 构建：
 
 ```sh
-tools/app.sh build clock-timing --board doit-gamekit --target esp32s31 \
+tools/app.sh build clock-timing --board doit-gamekit-2 --target esp32s31 \
   --source-root deps/pxa-system/sdk/guest-c/examples --output local/clock-test --aot-only
 ```
 
