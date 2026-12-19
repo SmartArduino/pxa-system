@@ -233,21 +233,23 @@ def create_server(env):
         return finish(env.workspace, allow_violations=allow_violations)
 
     @tool()
-    def pxa_board_init(board: str, target: Literal['esp32s3', 'esp32s31', 'esp32p4'], reference: str | None = None) -> dict:
+    def pxa_board_init(board: str, target: Literal['esp32s3', 'esp32s31', 'esp32p4'],
+                       reference: str | None = None, template: str = 'minimal',
+                       layout: Literal['blank-16m'] | None = None) -> dict:
         """Create board-local callback scaffolding with a bring-up gate; never guess GPIO or flash hardware."""
         from .boards import initialize
-        return initialize(env.workspace, board, target=target, reference=reference)
+        return initialize(env.workspace, board, target=target, reference=reference, template=template, layout=layout)
 
-    @tool(annotations=read)
+    @tool()
     def pxa_board_check(board: str) -> dict:
         """Inspect existing port API, missing hardware data and forbidden edits; not hardware acceptance."""
         from .boards import inspect
         return inspect(env.workspace, board)
 
     @tool()
-    def pxa_board_build(board: str) -> dict:
+    def pxa_board_build(board: str, profile: Literal['balanced', 'low-memory', 'performance'] = 'balanced') -> dict:
         """Build the selected board after boundary/static checks, using its installed ESP-IDF. Never flash."""
-        return host_job(['board', 'build', board], timeout=1900)
+        return host_job(['board', 'build', board, '--profile', profile], timeout=1900)
 
     @tool()
     def pxa_build(project: str, target: Literal['simulator', 'windows-simulator', 'esp32s3', 'esp32s31', 'esp32p4', 'wasm'] = 'simulator',

@@ -1,6 +1,6 @@
 ---
 name: pxa-board-port
-description: Adapt a new ESP32-S3/S31 board to the existing PXA board port, with hardware inventory, board-local scaffolding, boundary checks and staged device acceptance. Use for a new BSP or board bring-up, not app development or SDK/ABI changes.
+description: Adapt a new ESP32-S3/S31/P4 board to the existing PXA board port, with hardware inventory, board-local scaffolding, boundary checks and staged device acceptance. Use for a new BSP or board bring-up, not app development or SDK/ABI changes.
 ---
 
 # PXA board adaptation
@@ -20,16 +20,19 @@ components or another board. The allowed writes are
 writes the matching `idf-<major.minor>.lock` in the board directory.
 Do not hand-edit dependency locks.
 
-For a new board, `board init <id> --target esp32s3|esp32s31|esp32p4 --reference <id>`
+The firmware checkout must provide `tools/board.sh`. Read `docs/zh-CN/boards/README.md`.
+For a new board, `board init <id> --target esp32s3|esp32s31|esp32p4 --template spi-lcd`
 creates the directory and starts its change scope. It deliberately contains a
 compile-time bring-up gate, empty partitions and no guessed GPIO. For an
-existing port, begin `scope begin --mode board --board <id>` before editing.
+explicitly verified blank 16 MiB device only, `--layout blank-16m` supplies a
+non-OTA example. Choose `existing-lvgl` for a BSP that owns LVGL. Use
+`--reference <id>` for a link to an existing port. For an existing port, begin `scope begin --mode board --board <id>` before editing.
 Reference drivers are for reading; copying their GPIO/power defaults is not
 hardware verification. A new CPU backend or missing platform API is separate
 platform work, not a reason to change SDK contracts in a BSP task.
 
 Fill `board-port.json` from the schematic/datasheets: chip/Flash/PSRAM, panel
-controller/bus/size/rotation/RGB565 order, pin map, input, power and storage.
+controller/bus/logical size/DPI/rotation/RGB565 order, pin map, input, power and storage.
 Ask only for hardware facts that cannot be found in supplied materials. Record
 unknowns explicitly. Do not energize an unknown rail or guess a backlight GPIO.
 

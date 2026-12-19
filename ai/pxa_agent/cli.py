@@ -84,8 +84,12 @@ def parser():
     scaffold.add_argument('board')
     scaffold.add_argument('--target', choices=('esp32s3', 'esp32s31', 'esp32p4'), required=True)
     scaffold.add_argument('--reference')
-    for action in ('check', 'build'):
-        board_sub.add_parser(action).add_argument('board')
+    scaffold.add_argument('--template', default='minimal', help='Template provided by tools/board.sh new')
+    scaffold.add_argument('--layout', choices=('blank-16m',))
+    board_sub.add_parser('check').add_argument('board')
+    board_build = board_sub.add_parser('build')
+    board_build.add_argument('board')
+    board_build.add_argument('--profile', default='balanced', choices=('balanced', 'low-memory', 'performance'))
     for name in ('build', 'run', 'clean', 'sdk', 'device'):
         command = commands.add_parser(name)
         command.add_argument('arguments', nargs=argparse.REMAINDER)
@@ -206,9 +210,10 @@ def main():
             if args.action == 'setup':
                 result = boards.setup(args.workspace, args.platform)
             elif args.action == 'init':
-                result = boards.initialize(args.workspace, args.board, target=args.target, reference=args.reference)
+                result = boards.initialize(args.workspace, args.board, target=args.target, reference=args.reference,
+                                           template=args.template, layout=args.layout)
             elif args.action == 'build':
-                result = boards.build(args.workspace, args.board)
+                result = boards.build(args.workspace, args.board, profile=args.profile)
             else:
                 result = boards.inspect(args.workspace, args.board)
         elif args.command == 'setup':

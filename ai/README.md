@@ -294,12 +294,14 @@ Agent Kit 0.3.3 可直接创建 C 或 C++ 项目。SDK、ABI、运行时与板�
 
 ```sh
 uv run --python 3.12 https://pxa.doit.am/setup.py --workspace . --mode board
-.pxa/pxa board init my-board --target esp32s3 --reference pai-touch
+.pxa/pxa board init my-board --target esp32s3 --template spi-lcd --reference pai-touch
 .pxa/pxa board check my-board
 .pxa/pxa board build my-board
 ```
 
-脚手架包含板型选择入口 `pxa_board_selected()`、待填写的硬件清单和构建阻断提示；没有猜测 GPIO、供电或 Flash 分区。完成真实驱动前检查不会通过。允许修改本板 BSP、模拟器 Profile 和依赖管理器生成的本板 lock；SDK、ABI、共享板级层与其他设备仍只读。提供 `pxa-board-port` skill、可选 `pxa-board-developer` 角色以及对应 MCP 工具。新 CPU 或缺失的平台接口应作为独立平台任务，不能在板适配中偷偷改接口。
+板级 CLI 和 MCP 共用固件工作区的 `tools/board.sh`，模板和检查规则随工作区维护。先用 `tools/board.sh list` 和 `tools/board.sh inspect pai-touch` 查看参考板。已有 LVGL 的 BSP 选 `--template existing-lvgl`。仅当设备是空白 16 MiB 且无 OTA 时，才可显式选择 `--layout blank-16m`。按工作区 `docs/zh-CN/boards/README.md` 完成清单、驱动和分区，移除编译阻断后检查。构建前必须通过本板的范围检查。提供调优配置的板可以用 `board build my-board --profile low-memory`。静态检查和构建通过后还需真机验收。
+
+允许修改本板 BSP、模拟器 Profile 和依赖管理器生成的本板 lock；SDK、ABI、共享板级层与其他设备仍只读。提供 `pxa-board-port` skill、可选 `pxa-board-developer` 角色以及对应 MCP 工具。新 CPU 或缺失的平台接口应作为独立平台任务，不能在板适配中偷偷改接口。
 
 ## 更直接的查询与商城截图
 

@@ -150,6 +150,24 @@ class WorkflowTests(unittest.TestCase):
         selection.write_text('const pxa_board_port_t* pxa_board_selected(void);')
         (self.ws / 'tools').mkdir()
         (self.ws / 'tools/firmware.sh').write_text('#!/bin/sh\nexit 0\n')
+        # The firmware workspace tests actual source generation and validation.
+        tool = self.ws / 'tools/board.sh'
+        tool.write_text("""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+action, board, *options = sys.argv[1:]
+assert options[-1] == '--json'
+folder = Path('firmware/boards') / board
+if action == 'new':
+    folder.mkdir(parents=True)
+    (folder / 'options.json').write_text(json.dumps(options))
+    print(json.dumps(dict(board=board, buildable=False)))
+else:
+    assert action == 'inspect'
+    print(json.dumps(dict(board=board, static_ready=(folder / 'ready').exists(),
+                          missing=[], unknown_hardware=['display.rotation'], bringup_gates=['hardware.cc'])))
+""")
+        tool.chmod(0o755)
         return api
 
     def test_unicode_app_names_keep_distinct_publisher_scoped_ids(self):
@@ -165,30 +183,18 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(scope.check(self.ws)['passed'])
         self.assertEqual(len(set(ids)), 4)
 
-    def test_p4_board_scaffold_uses_existing_backend_and_preserves_bringup_gate(self):
-        api = self.board_workspace()
-        before = api.read_bytes()
-        result = boards.initialize(self.ws, 'p4-custom', target='esp32p4')
-        self.assertFalse(result['buildable'])
-        folder = self.ws / 'firmware/boards/p4-custom'
-        self.assertIn('PXA_BOARD_TARGET "esp32p4"', (folder / 'board.cmake').read_text())
-        self.assertFalse(boards.inspect(self.ws, 'p4-custom')['static_ready'])
-        self.assertEqual(api.read_bytes(), before)
-
-    def test_board_scaffold_keeps_api_and_is_not_falsely_buildable(self):
+    def test_board_scaffold_delegates_to_workspace_without_bypassing_gates(self):
         api = self.board_workspace()
         original = api.read_bytes()
-        result = boards.initialize(self.ws, 'test-board', target='esp32s3')
+        result = boards.initialize(self.ws, 'test-board', target='esp32p4', template='mipi-dsi',
+                                   reference='other-board', layout='blank-16m')
         self.assertFalse(result['buildable'])
         folder = Path(result['directory'])
-        source = folder / 'src/board.cc'
-        self.assertIn('const pxa_board_port_t* pxa_board_selected(void)', source.read_text())
-        self.assertIn('#include <pxa_board_common/selected.h>', source.read_text())
-        self.assertIn('PRIV_REQUIRES lvgl pxa_product pxa_board_common',
-                      (folder / 'CMakeLists.txt').read_text())
+        self.assertEqual(json.loads((folder / 'options.json').read_text()),
+                         ['--target', 'esp32p4', '--template', 'mipi-dsi',
+                          '--reference', 'other-board', '--layout', 'blank-16m', '--json'])
         status = boards.inspect(self.ws, 'test-board')
         self.assertFalse(status['static_ready'])
-        self.assertNotIn('pxa_board_selected() implementation', status['missing'])
         self.assertTrue(status['bringup_gates'])
         self.assertIn('display.rotation', status['unknown_hardware'])
         self.assertTrue(status['scope']['passed'])
@@ -197,11 +203,18 @@ class WorkflowTests(unittest.TestCase):
             boards.initialize(self.ws, 'test-board', target='esp32s3')
         with self.assertRaises(ToolError):
             boards.build(self.ws, 'test-board')
-        source.write_text('const pxa_board_port_t* pxa_board_selected(void);')
-        self.assertIn('pxa_board_selected() implementation',
-                      boards.inspect(self.ws, 'test-board')['missing'])
-        api.write_text('modified contract')
-        self.assertFalse(scope.check(self.ws)['passed'])
+        (folder / 'ready').touch()
+        self.assertTrue(boards.inspect(self.ws, 'test-board')['static_ready'])
+        api.write_text(original.decode() + ' changed')
+        self.assertFalse(boards.inspect(self.ws, 'test-board')['static_ready'])
+
+    def test_missing_workspace_tool_cannot_start_scope_or_create_a_board(self):
+        self.board_workspace()
+        (self.ws / 'tools/board.sh').unlink()
+        with self.assertRaisesRegex(ToolError, 'tools/board.sh'):
+            boards.initialize(self.ws, 'test-board', target='esp32s3')
+        self.assertFalse(scope.check(self.ws)['active'])
+        self.assertFalse((self.ws / 'firmware/boards/test-board').exists())
 
     def test_board_changes_do_not_allow_other_boards_or_sdk(self):
         self.board_workspace()
@@ -215,16 +228,15 @@ class WorkflowTests(unittest.TestCase):
         (other / 'driver.cc').write_text('different board')
         self.assertFalse(scope.check(self.ws)['passed'])
 
-    def test_board_profile_can_select_a_shared_board_port(self):
+    def test_ready_workspace_still_requires_matching_scope(self):
         self.board_workspace()
-        shared = self.ws / 'firmware/boards/shared-board/src'
-        shared.mkdir(parents=True)
-        (shared / 'port.cc').write_text('const pxa_board_port_t* pxa_board_selected(void) { return &port; }')
         folder = Path(boards.initialize(self.ws, 'test-profile', target='esp32p4')['directory'])
-        (folder / 'src/board.cc').write_text('void configure_peripherals(void) {}')
-        (folder / 'board.cmake').write_text('set(PXA_BOARD_COMPONENT "shared-board")\n')
+        (folder / 'ready').touch()
+        self.assertTrue(boards.inspect(self.ws, 'test-profile')['static_ready'])
+        scope.begin(self.ws, mode='board', board='different-board')
         status = boards.inspect(self.ws, 'test-profile')
-        self.assertNotIn('pxa_board_selected() implementation', status['missing'])
+        self.assertFalse(status['static_ready'])
+        self.assertFalse(status['scope_matches_board'])
         self.assertTrue(status['scope']['passed'])
 
     def test_context_exact_sdk_declaration_and_bounded_output(self):
